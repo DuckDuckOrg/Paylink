@@ -1,0 +1,70 @@
+{
+  "name": "paylink",
+  "version": "0.0.1",
+  "private": true,
+  "description": "PayLink backend skeleton: DevOps foundation",
+  "engines": {
+    "node": "24.21.0"
+  },
+  "scripts": {
+    "build": "nest build core-service && nest build biller-integration-hub && nest build reconciliation-service",
+    "format": "prettier --write \"{apps,libs,test}/**/*.ts\"",
+    "format:check": "prettier --check \"{apps,libs,test}/**/*.ts\"",
+    "lint": "eslint \"{apps,libs,test}/**/*.ts\" --max-warnings 0",
+    "test": "jest",
+    "test:cov": "jest --coverage",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate:dev": "prisma migrate dev",
+    "prisma:migrate:deploy": "prisma migrate deploy",
+    "start": "tsx apps/core-service/src/main.ts",
+    "start:dev": "tsx watch apps/core-service/src/main.ts",
+    "start:prod": "node dist/core-service/src/main.js"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/config": "^4.0.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "@prisma/client": "^6.0.0",
+    "ioredis": "^5.4.0",
+    "joi": "^17.13.0",
+    "prisma": "^6.0.0",
+    "reflect-metadata": "^0.2.0",
+    "rxjs": "^7.8.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "@nestjs/cli": "^11.0.0",
+    "@nestjs/schematics": "^11.0.0",
+    "@nestjs/testing": "^11.0.0",
+    "@types/express": "^5.0.0",
+    "@types/jest": "^29.5.0",
+    "@types/node": "^24.0.0",
+    "@types/supertest": "^6.0.0",
+    "eslint": "^9.0.0",
+    "eslint-config-prettier": "^10.0.0",
+    "globals": "^15.0.0",
+    "jest": "^29.0.0",
+    "prettier": "^3.4.0",
+    "supertest": "^7.0.0",
+    "ts-jest": "^29.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.0.0"
+  },
+  "jest": {
+    "moduleFileExtensions": ["js", "json", "ts"],
+    "rootDir": ".",
+    "testRegex": ".*\\.spec\\.ts$",
+    "transform": {
+      "^.+\\.(t|j)s$": ["ts-jest", { "tsconfig": "tsconfig.json" }]
+    },
+    "collectCoverageFrom": ["apps/**/*.ts", "!apps/**/*.module.ts", "!apps/**/main.ts"],
+    "coverageDirectory": "./coverage",
+    "testEnvironment": "node",
+    "moduleNameMapper": {
+      "^@app/(.*)$": "<rootDir>/apps/core-service/src/$1",
+      "^@libs/(.*)$": "<rootDir>/libs/$1"
+    }
+  }
+}
