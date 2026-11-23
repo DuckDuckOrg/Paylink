@@ -1,0 +1,87 @@
+name: paylink
+
+# Infrastructure is deliberately independent of core-service: rebuilding or
+# restarting the app with `--no-deps` leaves these containers (and their data
+# volumes) untouched. All service-to-service traffic uses the named network
+# below, so it can be inspected/attached without touching the default network.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-paylink}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paylink}
+      POSTGRES_DB: ${POSTGRES_DB:-paylink}
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - paylink-net
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-paylink} -d ${POSTGRES_DB:-paylink}']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis-data:/data
+    networks:
+      - paylink-net
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  core-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: production
+      args:
+        APP: core-service
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@postgres:5432/${POSTGRES_DB:-paylink}?schema=public
+      REDIS_URL: redis://redis:6379
+    ports:
+      - '3000:3000'
+    networks:
+      - paylink-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3000/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      # Dependencies are already healthy via depends_on, so a long grace
+      # period would only delay detection of a broken app.
+      start_period: 10s
+
+networks:
+  paylink-net:
+    name: paylink-net
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:

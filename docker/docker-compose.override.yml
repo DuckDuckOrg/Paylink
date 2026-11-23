@@ -1,0 +1,14 @@
+services:
+  core-service:
+    build:
+      target: development
+    # The development stage already CMDs `npm run start:dev` (tsx watch);
+    # kept explicit here so the override is self-documenting.
+    command: npm run start:dev
+    volumes:
+      # Source is bind-mounted; node_modules stays in an anonymous volume
+      # seeded from the image so host node_modules never shadow it.
+      - ..:/app
+      - /app/node_modules
+    environment:
+      NODE_ENV: development
