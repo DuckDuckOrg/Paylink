@@ -1,0 +1,192 @@
+# PayLink — DevOps foundation
+
+NestJS monorepo skeleton with a minimal `core-service`, PostgreSQL, Redis, an
+optimized multi-stage Docker image, and GitHub Actions CI. No business logic is
+included.
+
+## Repository layout
+
+```text
+backend/
+  apps/
+    core-service/            # only app that boots; GET /health lives here
+    biller-integration-hub/  # compile-only stub
+    reconciliation-service/  # compile-only stub
+  libs/                      # placeholder shared libraries
+  prisma/                    # schema + committed initial migration
+  test/unit/                 # health endpoint unit test
+  package.json               # all backend scripts and dependencies
+docker/                      # Dockerfile + compose files
+scripts/verification/        # verify.sh
+scripts/github/              # protect-main.sh
+docs/, prompts/              # design documents (excluded from image context)
+```
+
+`backend/apps/core-service/src/` contains `config/`, `health/`,
+`infrastructure/` and the seven subsystem placeholders. Empty directories keep
+`.gitkeep` files.
+
+## Local setup
+
+Prerequisites: Node **24.21.0** (see `backend/.nvmrc`) and npm. All npm commands
+run from `backend/`.
+
+```bash
+cd backend
+cp .env.example .env
+npm ci
+npm run prisma:generate
+npm run prisma:migrate:dev       # needs a running Postgres from .env
+npm run start:dev                # core-service with tsx watch
+```
+
+`GET http://localhost:3000/health` returns `{"status":"ok"}` without touching
+external services. `GET /health/ready` checks PostgreSQL and Redis and returns
+HTTP 503 when either is unavailable.
+
+The `.env` file is gitignored. `.env.example` contains development-only values.
+
+If Prisma cannot detect OpenSSL on your host (for example on NixOS), generate the
+client inside the pinned Node image instead:
+
+```bash
+cd backend
+docker run --rm -v "$PWD":/app -w /app \
+  -e DATABASE_URL='postgresql://build:build@localhost:5432/build?schema=public' \
+  node:24-alpine sh -c 'apk add --no-cache openssl >/dev/null && npx prisma generate'
+```
+
+## Docker
+
+The compose file lives in `docker/`, uses the repository root as build context,
+and places all three services on the named `paylink-net` bridge network. Service
+names (`postgres`, `redis`, `core-service`) resolve on that network.
+
+```bash
+# inspect the resolved config / network
+docker compose -f docker/docker-compose.yml config
+docker network inspect paylink-net
+
+# production-style stack (builds image, runs migrations at startup)
+docker compose -f docker/docker-compose.yml up --build -d
+docker compose -f docker/docker-compose.yml logs -f core-service
+
+# tear down (volumes included)
+docker compose -f docker/docker-compose.yml down -v
+```
+
+Hot-reload development stack (bind mount + `tsx watch`, no rebuild on source edit):
+
+```bash
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.override.yml up --build
+```
+
+Because `-f` is used, the override file is **not** loaded implicitly — pass it
+explicitly as shown.
+
+### Rebuild / restart only the app
+
+`--no-deps` is the key flag: it prevents Compose from recreating Postgres or
+Redis when you rebuild or restart the application.
+
+```bash
+COMPOSE='docker compose -f docker/docker-compose.yml'
+
+# rebuild + recreate only core-service; DB and cache keep running
+$COMPOSE up -d --no-deps --build core-service
+
+# restart only core-service (no rebuild)
+$COMPOSE restart core-service
+
+# recreate only core-service without rebuilding
+$COMPOSE up -d --no-deps --force-recreate core-service
+
+# stop/start infrastructure if needed
+$COMPOSE stop postgres redis
+$COMPOSE start postgres redis
+
+# follow only one service
+$COMPOSE logs -f core-service
+```
+
+## Testing and CI
+
+Run from `backend/`:
+
+```bash
+npm run format:check
+npm run lint
+npm run build
+npm test
+npm run test:cov
+```
+
+From the repository root:
+
+```bash
+./scripts/verification/verify.sh
+```
+
+`verify.sh` runs format, lint, build and unit tests, validates the compose file,
+and — when a Docker daemon is available — starts the stack and polls
+`/health/ready` before tearing it down.
+
+`.github/workflows/ci.yml` runs on **every push and pull request**. It checks out
+the repo, sets up Node from `backend/.nvmrc` with `backend/package-lock.json`
+as the npm cache key, then runs `npm ci` → Prisma generate → format check →
+lint → build all three apps → Jest, all with `working-directory: backend`. The
+job is named `build`, which is the status check referenced by branch protection.
+
+## Branch protection
+
+See [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md) for the exact GitHub
+Settings steps and `scripts/github/protect-main.sh` for the CLI equivalent.
+Protection is **not** active until an admin applies it in GitHub and verifies
+it there.
+
+## Benchmarking the Docker changes
+
+```bash
+COMPOSE='docker compose -f docker/docker-compose.yml'
+
+# 0. guaranteed cold build (clears ALL builder caches -- expensive, run once)
+docker builder prune -af
+/usr/bin/time -f 'cold build: %e s' $COMPOSE build core-service
+
+# 1. warm cache hit, no source change
+/usr/bin/time -f 'cache-hit build: %e s' $COMPOSE build core-service
+
+# 2. source-only change: only COPY backend/ + nest build should re-run
+printf '\n// cache probe\n' >> backend/apps/core-service/src/main.ts
+/usr/bin/time -f 'source-change build: %e s' $COMPOSE build core-service
+sed -i '$ d' backend/apps/core-service/src/main.ts
+
+# verify which steps were cached
+$COMPOSE build --progress=plain core-service 2>&1 \
+  | grep -E 'npm ci|npm prune|prisma generate|nest build|CACHED'
+```
+
+Expected cache-hit output: `npm ci`, `npm ci --omit=dev`, `npx prisma generate`
+and `nest build` all show `CACHED`; only metadata/copy checks run.
+
+Measure container startup separately from image build:
+
+```bash
+$COMPOSE up -d --no-deps --force-recreate core-service
+/usr/bin/time -f 'time to ready: %e s' sh -c \
+  'until curl -fs http://localhost:3000/health/ready >/dev/null; do sleep 0.2; done'
+docker inspect --format 'started={{.State.StartedAt}} health={{.State.Health.Status}}' \
+  paylink-core-service-1
+```
+
+## Verification checklist
+
+| Command | Expected result |
+| --- | --- |
+| `cd backend && npm ci` | Clean install from `package-lock.json` |
+| `npm run format:check` / `npm run lint` / `npm run build` / `npm test` | All pass |
+| `docker compose -f docker/docker-compose.yml config --quiet` | Valid compose config |
+| `docker network inspect paylink-net` | Named network with three attached services |
+| `./scripts/verification/verify.sh` | All checks pass; `/health/ready` becomes healthy |
+| `$COMPOSE up -d --no-deps --build core-service` | App rebuilt; Postgres/Redis status unchanged |
+| Push to any branch / open a PR | CI workflow starts and reports the `build` check |
