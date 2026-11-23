@@ -1,0 +1,822 @@
+@startuml PayLink_ER_Diagram
+title Entity-Relationship Diagram - PayLink Wallet & Bill Payment Database
+
+' -------------------------------------------------------------------
+' Financial invariants (FR-5, FR-11, FR-12, FR-25, FR-31, C1, C5, C7)
+' - Money is EGP stored as DECIMAL(14,2) exact decimals; never floating point.
+' - Balances are derived from immutable double-entry LEDGER_LINE rows;
+'   WALLET_BALANCE_PROJECTION is a rebuildable cache, never authoritative.
+' - Every state transition writes history + ledger + audit + outbox
+'   + idempotency record in one ACID transaction (CAS on state_version).
+' - Every financial event table carries payment_ref and audit_id FKs.
+' - Core DB unique constraints are authoritative; Redis is cache only.
+' -------------------------------------------------------------------
+skinparam shadowing false
+skinparam linetype ortho
+skinparam fontSize 9
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+' ===================================================================
+' Identity, access and account control
+' ===================================================================
+entity "Customer" as CUSTOMER {
+  * customer_id : UUID <<PK>>
+  --
+  phone : VARCHAR(20) <<UQ>>
+  full_name : VARCHAR(120)
+  national_id_hash : CHAR(64)
+  verification_tier : ENUM(BASIC,VERIFIED)
+  account_status : ENUM(ACTIVE,BLOCKED)
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+  row_version : INTEGER
+}
+
+entity "Agent" as AGENT {
+  * agent_id : UUID <<PK>>
+  --
+  terminal_id : VARCHAR(40) <<UQ>>
+  business_name : VARCHAR(120)
+  phone : VARCHAR(20)
+  account_status : ENUM(ACTIVE,BLOCKED)
+  created_at : TIMESTAMP
+}
+
+entity "Staff User" as STAFF_USER {
+  * staff_id : UUID <<PK>>
+  --
+  email : VARCHAR(120) <<UQ>>
+  full_name : VARCHAR(120)
+  role : ENUM(ADMIN,SUPPORT,AUDITOR,SYSTEM)
+  account_status : ENUM(ACTIVE,DISABLED)
+  created_at : TIMESTAMP
+}
+
+entity "Account Block" as ACCOUNT_BLOCK {
+  * block_id : UUID <<PK>>
+  --
+  subject_type : ENUM(CUSTOMER,AGENT)
+  customer_id : UUID <<FK>>
+  agent_id : UUID <<FK>>
+  reason_code : VARCHAR(40)
+  reason_text : VARCHAR(255)
+  blocked_until : TIMESTAMP
+  active : BOOLEAN
+  created_by_staff_id : UUID <<FK>>
+  created_at : TIMESTAMP
+}
+
+' ===================================================================
+' Wallets, chart of accounts and append-only double-entry ledger
+' ===================================================================
+entity "Wallet" as WALLET {
+  * wallet_id : UUID <<PK>>
+  --
+  customer_id : UUID <<FK>>
+  agent_id : UUID <<FK>>
+  wallet_type : ENUM(CUSTOMER_WALLET,AGENT_FLOAT)
+  currency : CHAR(3)
+  account_status : ENUM(ACTIVE,FROZEN)
+  created_at : TIMESTAMP
+  row_version : INTEGER
+}
+
+entity "Wallet Balance Projection" as WALLET_BALANCE_PROJECTION {
+  * wallet_id : UUID <<PK, FK>>
+  --
+  available_egp : DECIMAL(14,2)
+  held_egp : DECIMAL(14,2)
+  source_position : BIGINT
+  rebuilt_at : TIMESTAMP
+}
+
+entity "Ledger Account" as LEDGER_ACCOUNT {
+  * ledger_account_id : UUID <<PK>>
+  --
+  account_code : VARCHAR(40) <<UQ>>
+  account_type : ENUM(CUSTOMER_WALLET,AGENT_FLOAT,CLEARING,FEE_REVENUE,COMMISSION_PAYABLE,SUSPENSE)
+  wallet_id : UUID <<FK, UQ>>
+  currency : CHAR(3)
+  account_status : ENUM(ACTIVE,CLOSED)
+}
+
+entity "Ledger Transaction" as LEDGER_TRANSACTION {
+  * transaction_id : UUID <<PK>>
+  --
+  reference : VARCHAR(60) <<UQ>>
+  transaction_type : ENUM(TOPUP,HOLD,HOLD_RELEASE,SETTLEMENT,FEE,COMMISSION,COMMISSION_REVERSAL,REFUND)
+  payment_ref : VARCHAR(40) <<FK>>
+  audit_id : UUID <<FK>>
+  total_egp : DECIMAL(14,2)
+  reversal_of : UUID <<FK>>
+  actor_type : ENUM(CUSTOMER,AGENT,STAFF,SYSTEM)
+  actor_id : UUID
+  occurred_at : TIMESTAMP
+}
+
+entity "Ledger Line" as LEDGER_LINE {
+  * line_id : UUID <<PK>>
+  --
+  transaction_id : UUID <<FK>>
+  ledger_account_id : UUID <<FK>>
+  payment_ref : VARCHAR(40) <<FK>>
+  audit_id : UUID <<FK>>
+  direction : ENUM(DEBIT,CREDIT)
+  effect : ENUM(PRINCIPAL,HOLD,FEE,COMMISSION)
+  amount_egp : DECIMAL(14,2)
+  sequence_no : BIGINT
+  created_at : TIMESTAMP
+}
+
+' ===================================================================
+' Explicit financial events (ledger lines remain authoritative)
+' ===================================================================
+entity "Fund Hold" as FUND_HOLD {
+  * hold_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK, UQ>>
+  wallet_id : UUID <<FK>>
+  ledger_transaction_id : UUID <<FK>>
+  amount_egp : DECIMAL(14,2)
+  status : ENUM(ACTIVE,RELEASED,SETTLED)
+  audit_id : UUID <<FK>>
+  created_at : TIMESTAMP
+  resolved_at : TIMESTAMP
+}
+
+entity "Hold Release" as HOLD_RELEASE {
+  * release_id : UUID <<PK>>
+  --
+  hold_id : UUID <<FK, UQ>>
+  refund_id : UUID <<FK, UQ>>
+  payment_ref : VARCHAR(40) <<FK>>
+  ledger_transaction_id : UUID <<FK>>
+  amount_egp : DECIMAL(14,2)
+  reason : VARCHAR(255)
+  audit_id : UUID <<FK>>
+  released_at : TIMESTAMP
+}
+
+entity "Settlement" as SETTLEMENT {
+  * settlement_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK, UQ>>
+  hold_id : UUID <<FK, UQ>>
+  settlement_record_id : UUID <<FK>>
+  ledger_transaction_id : UUID <<FK>>
+  principal_egp : DECIMAL(14,2)
+  fee_egp : DECIMAL(14,2)
+  audit_id : UUID <<FK>>
+  settled_at : TIMESTAMP
+}
+
+entity "Agent Commission" as AGENT_COMMISSION {
+  * commission_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK>>
+  agent_id : UUID <<FK>>
+  settlement_id : UUID <<FK>>
+  ledger_transaction_id : UUID <<FK>>
+  base_fee_egp : DECIMAL(14,2)
+  rate_bps : INTEGER
+  amount_egp : DECIMAL(14,2)
+  status : ENUM(ACCRUED,REVERSED)
+  reversal_of : UUID <<FK>>
+  audit_id : UUID <<FK>>
+  accrued_at : TIMESTAMP
+}
+
+' ===================================================================
+' Biller catalog and versioned runtime rules
+' ===================================================================
+entity "Biller" as BILLER {
+  * biller_id : UUID <<PK>>
+  --
+  code : VARCHAR(30) <<UQ>>
+  name : VARCHAR(120)
+  protocol : ENUM(REST_JSON,SOAP_XML,ASYNC_REST,CSV_BATCH)
+  adapter_key : VARCHAR(60)
+  enabled : BOOLEAN
+  timeout_ms : INTEGER
+  settlement_cycle : ENUM(REAL_TIME,BATCH)
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+}
+
+entity "Biller Service" as BILLER_SERVICE {
+  * service_id : UUID <<PK>>
+  --
+  biller_id : UUID <<FK>>
+  code : VARCHAR(40)
+  name : VARCHAR(120)
+  enabled : BOOLEAN
+}
+
+entity "Service Input Field" as SERVICE_INPUT_FIELD {
+  * field_id : UUID <<PK>>
+  --
+  service_id : UUID <<FK>>
+  field_name : VARCHAR(60)
+  data_type : ENUM(STRING,NUMBER,PHONE)
+  required : BOOLEAN
+  validation_regex : VARCHAR(255)
+  display_order : INTEGER
+}
+
+entity "Fee Rule" as FEE_RULE {
+  * fee_rule_id : UUID <<PK>>
+  --
+  biller_id : UUID <<FK>>
+  version : INTEGER
+  formula_type : ENUM(FLAT,PERCENT_WITH_FLOOR,TIERED,ZERO)
+  flat_amount_egp : DECIMAL(14,2)
+  rate_bps : INTEGER
+  min_fee_egp : DECIMAL(14,2)
+  max_fee_egp : DECIMAL(14,2)
+  tier_threshold_egp : DECIMAL(14,2)
+  effective_from : TIMESTAMP
+  effective_to : TIMESTAMP
+  created_by_staff_id : UUID <<FK>>
+}
+
+entity "Promotion" as PROMOTION {
+  * promotion_id : UUID <<PK>>
+  --
+  biller_id : UUID <<FK>>
+  name : VARCHAR(120)
+  starts_at : TIMESTAMP
+  ends_at : TIMESTAMP
+  fee_override_egp : DECIMAL(14,2)
+  status : ENUM(SCHEDULED,ACTIVE,ENDED,DISABLED)
+  created_by_staff_id : UUID <<FK>>
+}
+
+entity "Limit Rule" as LIMIT_RULE {
+  * limit_rule_id : UUID <<PK>>
+  --
+  verification_tier : ENUM(BASIC,VERIFIED)
+  version : INTEGER
+  min_payment_egp : DECIMAL(14,2)
+  max_payment_egp : DECIMAL(14,2)
+  single_payment_cap_egp : DECIMAL(14,2)
+  daily_allowance_egp : DECIMAL(14,2)
+  effective_from : TIMESTAMP
+  effective_to : TIMESTAMP
+  created_by_staff_id : UUID <<FK>>
+}
+
+entity "Daily Allowance" as DAILY_ALLOWANCE {
+  * customer_id : UUID <<PK, FK>>
+  * business_date : DATE <<PK>>
+  --
+  limit_rule_id : UUID <<FK>>
+  consumed_egp : DECIMAL(14,2)
+  last_payment_ref : VARCHAR(40) <<FK>>
+  audit_id : UUID <<FK>>
+  row_version : INTEGER
+}
+
+' ===================================================================
+' Quotes, payments and lifecycle history
+' ===================================================================
+entity "Quote" as QUOTE {
+  * quote_id : UUID <<PK>>
+  --
+  customer_id : UUID <<FK>>
+  biller_service_id : UUID <<FK>>
+  fee_rule_id : UUID <<FK>>
+  fee_rule_version : INTEGER
+  promotion_id : UUID <<FK>>
+  amount_egp : DECIMAL(14,2)
+  fee_egp : DECIMAL(14,2)
+  total_egp : DECIMAL(14,2)
+  currency : CHAR(3)
+  payload_hash : CHAR(64)
+  created_at : TIMESTAMP
+  expires_at : TIMESTAMP
+  consumed_at : TIMESTAMP
+}
+
+entity "Payment" as PAYMENT {
+  * payment_ref : VARCHAR(40) <<PK>>
+  --
+  customer_id : UUID <<FK>>
+  agent_id : UUID <<FK>>
+  wallet_id : UUID <<FK>>
+  quote_id : UUID <<FK>>
+  biller_id : UUID <<FK>>
+  service_id : UUID <<FK>>
+  amount_egp : DECIMAL(14,2)
+  fee_egp : DECIMAL(14,2)
+  total_egp : DECIMAL(14,2)
+  currency : CHAR(3)
+  state : ENUM(INITIATED,FUNDSHELD,SENTTOBILLER,UNKNOWN,PENDINGBATCH,COMPLETED,FAILED,REFUNDREQUESTED,REFUNDED,REJECTED)
+  state_version : INTEGER
+  actor_type : ENUM(CUSTOMER,AGENT,SYSTEM)
+  actor_id : UUID
+  rejection_reason : VARCHAR(255)
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+  completed_at : TIMESTAMP
+}
+
+entity "Payment State History" as PAYMENT_STATE_HISTORY {
+  * history_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK>>
+  from_state : VARCHAR(24)
+  to_state : VARCHAR(24)
+  transition_event : VARCHAR(40)
+  expected_state_version : INTEGER
+  actor_type : VARCHAR(20)
+  actor_id : UUID
+  reason : VARCHAR(255)
+  occurred_at : TIMESTAMP
+}
+
+entity "Payment Retry" as PAYMENT_RETRY {
+  * retry_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK>>
+  retry_kind : ENUM(TIMEOUT_REQUERY,BATCH_RESULT)
+  attempt_no : INTEGER
+  max_attempts : INTEGER
+  next_due_at : TIMESTAMP
+  status : ENUM(PENDING,DONE,EXHAUSTED)
+  last_result : VARCHAR(255)
+  created_at : TIMESTAMP
+}
+
+entity "Idempotency Record" as IDEMPOTENCY_RECORD {
+  * idempotency_id : UUID <<PK>>
+  --
+  actor_type : ENUM(CUSTOMER,AGENT,STAFF,SYSTEM)
+  actor_id : UUID
+  endpoint : VARCHAR(80)
+  idempotency_key : VARCHAR(120)
+  payload_hash : CHAR(64)
+  response_snapshot : JSON
+  status : ENUM(IN_FLIGHT,COMPLETED,CONFLICT)
+  payment_ref : VARCHAR(40) <<FK>>
+  created_at : TIMESTAMP
+  expires_at : TIMESTAMP
+}
+
+' ===================================================================
+' Biller interaction, async events and batch finality
+' ===================================================================
+entity "Biller Call" as BILLER_CALL {
+  * call_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK>>
+  biller_id : UUID <<FK>>
+  direction : ENUM(INQUIRY,PAYMENT,STATUS_QUERY)
+  external_reference : VARCHAR(80)
+  request_hash : CHAR(64)
+  response_hash : CHAR(64)
+  outcome : ENUM(SUCCESS,REFUSAL,TIMEOUT,ERROR)
+  attempted_at : TIMESTAMP
+  latency_ms : INTEGER
+}
+
+entity "Biller Event" as BILLER_EVENT {
+  * biller_id : UUID <<PK, FK>>
+  * event_id : VARCHAR(80) <<PK>>
+  --
+  nonce : VARCHAR(80)
+  payload_hash : CHAR(64)
+  payment_ref : VARCHAR(40) <<FK>>
+  status : ENUM(RECEIVED,CONSUMED,IGNORED,DISCREPANCY)
+  received_at : TIMESTAMP
+  consumed_at : TIMESTAMP
+}
+
+entity "Batch File" as BATCH_FILE {
+  * batch_id : UUID <<PK>>
+  --
+  biller_id : UUID <<FK>>
+  file_name : VARCHAR(120)
+  business_date : DATE
+  checksum : CHAR(64)
+  submitted_at : TIMESTAMP
+  result_received_at : TIMESTAMP
+  status : ENUM(OPEN,SUBMITTED,RESULT_RECEIVED,ESCALATED)
+}
+
+entity "Batch Item" as BATCH_ITEM {
+  * batch_item_id : UUID <<PK>>
+  --
+  batch_id : UUID <<FK>>
+  payment_ref : VARCHAR(40) <<FK, UQ>>
+  row_status : ENUM(SUBMITTED,SUCCESS,FAILURE)
+  result_code : VARCHAR(40)
+  result_received_at : TIMESTAMP
+}
+
+' ===================================================================
+' Refunds, settlement statements, reconciliation and audit
+' ===================================================================
+entity "Refund Request" as REFUND_REQUEST {
+  * refund_request_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK>>
+  requested_by_customer_id : UUID <<FK>>
+  reason : VARCHAR(255)
+  status : ENUM(REQUESTED,APPROVED,REJECTED)
+  approval_id : VARCHAR(80) <<UQ>>
+  approved_by_staff_id : UUID <<FK>>
+  audit_id : UUID <<FK>>
+  requested_at : TIMESTAMP
+  decided_at : TIMESTAMP
+}
+
+entity "Refund Record" as REFUND_RECORD {
+  * refund_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK>>
+  refund_request_id : UUID <<FK>>
+  refund_type : ENUM(HOLD_RELEASE,FULL_REVERSAL)
+  principal_egp : DECIMAL(14,2)
+  fee_egp : DECIMAL(14,2)
+  commission_egp : DECIMAL(14,2)
+  status : ENUM(POSTED,REVERSAL_POSTED)
+  ledger_transaction_id : UUID <<FK>>
+  audit_id : UUID <<FK>>
+  reason : VARCHAR(255)
+  created_at : TIMESTAMP
+}
+
+entity "Settlement Record" as SETTLEMENT_RECORD {
+  * settlement_record_id : UUID <<PK>>
+  --
+  biller_id : UUID <<FK>>
+  file_name : VARCHAR(120)
+  business_date : DATE
+  checksum : CHAR(64)
+  total_egp : DECIMAL(14,2)
+  imported_at : TIMESTAMP
+  status : ENUM(IMPORTED,PROCESSED,REJECTED)
+}
+
+entity "Reconciliation Run" as RECONCILIATION_RUN {
+  * run_id : UUID <<PK>>
+  --
+  run_no : INTEGER
+  settlement_record_id : UUID <<FK>>
+  biller_id : UUID <<FK>>
+  business_date : DATE
+  status : ENUM(RUNNING,COMPLETED,FAILED)
+  started_by_staff_id : UUID <<FK>>
+  started_at : TIMESTAMP
+  completed_at : TIMESTAMP
+}
+
+entity "Reconciliation Discrepancy" as RECONCILIATION_DISCREPANCY {
+  * discrepancy_id : UUID <<PK>>
+  --
+  run_id : UUID <<FK>>
+  settlement_record_id : UUID <<FK>>
+  biller_id : UUID <<FK>>
+  payment_ref : VARCHAR(40) <<FK>>
+  discrepancy_type : ENUM(MISSING,AMOUNT_MISMATCH,STATUS_MISMATCH,STALE_SUCCESS,LATE_CAPTURE)
+  status : ENUM(OPEN,RESOLVED)
+  detected_at : TIMESTAMP
+  resolved_by_staff_id : UUID <<FK>>
+  resolution_notes : VARCHAR(500)
+}
+
+entity "Audit Record" as AUDIT_RECORD {
+  * audit_id : UUID <<PK>>
+  --
+  actor_type : ENUM(CUSTOMER,AGENT,STAFF,SYSTEM)
+  actor_id : UUID
+  actor_label : VARCHAR(80)
+  action : VARCHAR(80)
+  entity_type : VARCHAR(60)
+  entity_id : VARCHAR(60)
+  payment_ref : VARCHAR(40) <<FK>>
+  reason : VARCHAR(255)
+  occurred_at : TIMESTAMP
+  retention_until : TIMESTAMP
+}
+
+entity "Outbox Event" as OUTBOX_EVENT {
+  * event_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK>>
+  event_type : VARCHAR(60)
+  aggregate_type : VARCHAR(60)
+  aggregate_id : VARCHAR(60)
+  payload : JSON
+  occurred_at : TIMESTAMP
+  published_at : TIMESTAMP
+  status : ENUM(PENDING,PUBLISHED,FAILED)
+  attempts : INTEGER
+}
+
+entity "Notification Task" as NOTIFICATION_TASK {
+  * notification_id : UUID <<PK>>
+  --
+  payment_ref : VARCHAR(40) <<FK>>
+  event_id : UUID <<FK>>
+  event_key : VARCHAR(80)
+  channel : ENUM(SMS,PUSH)
+  dedup_key : VARCHAR(120) <<UQ>>
+  status : ENUM(PENDING,SENT,UNDELIVERED)
+  attempts : INTEGER
+  next_due_at : TIMESTAMP
+  delivered_at : TIMESTAMP
+}
+
+entity "Notification Delivery" as NOTIFICATION_DELIVERY {
+  * delivery_id : UUID <<PK>>
+  --
+  notification_id : UUID <<FK>>
+  event_id : UUID <<FK>>
+  channel : ENUM(SMS,PUSH)
+  attempt_no : INTEGER
+  provider_status : VARCHAR(40)
+  error_code : VARCHAR(40)
+  attempted_at : TIMESTAMP
+  delivered_at : TIMESTAMP
+}
+
+' ===================================================================
+' Relationships and cardinalities
+' (left marker = count of left entity per right entity;
+'  right marker = count of right entity per left entity)
+' ===================================================================
+
+' Identity and account control
+CUSTOMER |o--o{ WALLET : "owns"
+AGENT |o--o{ WALLET : "float account"
+CUSTOMER |o--o{ ACCOUNT_BLOCK : "subject of"
+AGENT |o--o{ ACCOUNT_BLOCK : "subject of"
+STAFF_USER |o--o{ ACCOUNT_BLOCK : "blocks / unblocks"
+
+' Wallets and ledger
+WALLET |o--|| LEDGER_ACCOUNT : "posted to"
+WALLET ||--o| WALLET_BALANCE_PROJECTION : "cached by"
+LEDGER_ACCOUNT ||--o{ LEDGER_LINE : "is account on"
+LEDGER_TRANSACTION ||--|{ LEDGER_LINE : "zero-sum postings"
+PAYMENT |o--o{ LEDGER_TRANSACTION : "produces"
+PAYMENT |o--o{ LEDGER_LINE : "traced on"
+AUDIT_RECORD |o--o{ LEDGER_TRANSACTION : "authorizes"
+AUDIT_RECORD |o--o{ LEDGER_LINE : "authorizes"
+
+' Explicit financial events
+PAYMENT ||--o| FUND_HOLD : "funded by hold"
+WALLET ||--o{ FUND_HOLD : "debited by"
+LEDGER_TRANSACTION |o--o| FUND_HOLD : "posted as"
+AUDIT_RECORD |o--o{ FUND_HOLD : "authorizes"
+FUND_HOLD |o--o| HOLD_RELEASE : "released by"
+REFUND_RECORD |o--o| HOLD_RELEASE : "refund row for"
+PAYMENT |o--o{ HOLD_RELEASE : "traced on"
+LEDGER_TRANSACTION |o--o| HOLD_RELEASE : "posted as"
+AUDIT_RECORD |o--o{ HOLD_RELEASE : "authorizes"
+PAYMENT ||--o| SETTLEMENT : "settled by"
+FUND_HOLD ||--o| SETTLEMENT : "consumed by"
+SETTLEMENT_RECORD |o--o{ SETTLEMENT : "matched in"
+LEDGER_TRANSACTION |o--o| SETTLEMENT : "posted as"
+AUDIT_RECORD |o--o{ SETTLEMENT : "authorizes"
+PAYMENT |o--o{ AGENT_COMMISSION : "accrues"
+AGENT |o--o{ AGENT_COMMISSION : "earns"
+SETTLEMENT |o--o{ AGENT_COMMISSION : "computed from"
+LEDGER_TRANSACTION |o--o{ AGENT_COMMISSION : "posted as"
+AGENT_COMMISSION |o--o{ AGENT_COMMISSION : "reversal of"
+AUDIT_RECORD |o--o{ AGENT_COMMISSION : "authorizes"
+
+' Biller catalog and versioned rules
+BILLER ||--|{ BILLER_SERVICE : "offers"
+BILLER_SERVICE ||--|{ SERVICE_INPUT_FIELD : "requires"
+BILLER ||--o{ FEE_RULE : "versioned fees"
+BILLER ||--o{ PROMOTION : "promotions"
+STAFF_USER ||--o{ FEE_RULE : "edits"
+STAFF_USER ||--o{ PROMOTION : "edits"
+STAFF_USER ||--o{ LIMIT_RULE : "edits"
+LIMIT_RULE ||--o{ DAILY_ALLOWANCE : "governs"
+CUSTOMER ||--o{ DAILY_ALLOWANCE : "daily usage"
+PAYMENT |o--o{ DAILY_ALLOWANCE : "last update"
+AUDIT_RECORD |o--o{ DAILY_ALLOWANCE : "authorizes"
+
+' Quotes and payments
+CUSTOMER ||--o{ QUOTE : "requests"
+BILLER_SERVICE ||--o{ QUOTE : "quoted for"
+FEE_RULE ||--o{ QUOTE : "fee version locked"
+PROMOTION |o--o{ QUOTE : "zero-fee window"
+QUOTE |o--o| PAYMENT : "consumed by"
+CUSTOMER ||--o{ PAYMENT : "bill owner"
+AGENT |o--o{ PAYMENT : "assisted payment"
+WALLET ||--o{ PAYMENT : "funds"
+BILLER ||--o{ PAYMENT : "receives"
+BILLER_SERVICE ||--o{ PAYMENT : "billed service"
+PAYMENT ||--|{ PAYMENT_STATE_HISTORY : "state history"
+PAYMENT ||--o{ PAYMENT_RETRY : "scheduled retries"
+PAYMENT |o--|| IDEMPOTENCY_RECORD : "deduplicated by"
+
+' Biller interaction and batch finality
+BILLER ||--o{ BILLER_CALL : "adapter calls"
+PAYMENT |o--o{ BILLER_CALL : "dispatched via"
+BILLER ||--o{ BILLER_EVENT : "signed events"
+PAYMENT |o--o{ BILLER_EVENT : "resolved by"
+BILLER ||--o{ BATCH_FILE : "batch exchange"
+BATCH_FILE ||--|{ BATCH_ITEM : "contains"
+PAYMENT ||--o| BATCH_ITEM : "queued as"
+
+' Refunds, statements, reconciliation, audit and notifications
+PAYMENT ||--o{ REFUND_REQUEST : "refund requested on"
+CUSTOMER |o--o{ REFUND_REQUEST : "requests"
+STAFF_USER |o--o{ REFUND_REQUEST : "decides"
+AUDIT_RECORD |o--o{ REFUND_REQUEST : "authorizes"
+PAYMENT ||--o{ REFUND_RECORD : "refunded by"
+REFUND_REQUEST |o--o| REFUND_RECORD : "fulfilled by"
+LEDGER_TRANSACTION |o--o| REFUND_RECORD : "posted as"
+AUDIT_RECORD |o--o{ REFUND_RECORD : "authorizes"
+BILLER ||--o{ SETTLEMENT_RECORD : "statement"
+SETTLEMENT_RECORD ||--o| RECONCILIATION_RUN : "reconciled by"
+BILLER ||--o{ RECONCILIATION_RUN : "runs"
+STAFF_USER |o--o{ RECONCILIATION_RUN : "starts"
+RECONCILIATION_RUN ||--o{ RECONCILIATION_DISCREPANCY : "flags"
+SETTLEMENT_RECORD |o--o{ RECONCILIATION_DISCREPANCY : "flags"
+BILLER ||--o{ RECONCILIATION_DISCREPANCY : "about"
+PAYMENT |o--o{ RECONCILIATION_DISCREPANCY : "reported on"
+STAFF_USER |o--o{ RECONCILIATION_DISCREPANCY : "resolves"
+PAYMENT |o--o{ AUDIT_RECORD : "audited by"
+PAYMENT |o--o{ OUTBOX_EVENT : "publishes"
+OUTBOX_EVENT |o--o{ NOTIFICATION_TASK : "dispatches"
+PAYMENT |o--o{ NOTIFICATION_TASK : "notifies"
+NOTIFICATION_TASK ||--o{ NOTIFICATION_DELIVERY : "attempted by"
+OUTBOX_EVENT |o--o{ NOTIFICATION_DELIVERY : "traces"
+
+' ===================================================================
+' Semantic notes (after referenced entities)
+' ===================================================================
+note right of WALLET
+  C1 / FR-5: balance columns are NOT stored here.
+  available = credits - debits - active holds
+  and held = active holds, both from LEDGER_LINE.
+  customer_id / agent_id are exclusive (one owner).
+end note
+
+note right of WALLET_BALANCE_PROJECTION
+  Rebuildable cache only; never a source of truth.
+  available_egp / held_egp are DECIMAL(14,2) snapshots
+  rebuilt by replaying LEDGER_LINE rows in order.
+end note
+
+note right of LEDGER_TRANSACTION
+  Immutable, append-only. Debit total = credit total
+  (zero-sum check after each commit, FR-31). Every
+  money row here and in LEDGER_LINE carries both
+  payment_ref and audit_id for full traceability.
+end note
+
+note right of FUND_HOLD
+  One hold per payment, posted before any biller call.
+  amount_egp is DECIMAL(14,2) EGP; status moves
+  ACTIVE -> RELEASED or ACTIVE -> SETTLED once.
+end note
+
+note right of HOLD_RELEASE
+  Ledger reversal, never a second credit. refund_id
+  points at the REFUND_RECORD row of type HOLD_RELEASE
+  so the release always traces to a refund record.
+end note
+
+note right of SETTLEMENT
+  One settlement per hold/payment. Settles the hold to
+  clearing, captures fee_egp and triggers commission.
+  settlement_record_id links the biller statement row.
+end note
+
+note right of AGENT_COMMISSION
+  Fixed 40% commission: rate_bps = 4000 snapshotted on
+  each row; no mutable rate on AGENT. Reversal rows use
+  reversal_of and status = REVERSED.
+end note
+
+note right of DAILY_ALLOWANCE
+  Egypt-local business date; atomically locked counter.
+  consumed_egp is reserved when a hold is placed and
+  restored by release or refund. Rejected attempts
+  never consume it. No separate velocity table: velocity
+  is derived from PAYMENT + IDEMPOTENCY_RECORD.
+end note
+
+note right of PAYMENT
+  FR-11 / C2: CAS on (payment_ref, state_version).
+  Only the Section 2.5 transitions are legal. The
+  globally unique reference is reused on every biller
+  call, callback, ledger line, audit row and lookup.
+  quote_id is the only pricing link; the fee-rule
+  version is snapshotted on QUOTE.
+end note
+
+note right of QUOTE
+  Locks amount_egp, fee_egp, total_egp, fee_rule_version
+  and promotion ID for a 5-minute Egypt-local window.
+  Half-up rounding to 2 decimals happens once here.
+end note
+
+note right of IDEMPOTENCY_RECORD
+  Durable in Core DB and written with the first payment
+  commit; Redis is only a non-authoritative cache.
+  Payload hash conflict is rejected, never overwritten.
+end note
+
+note right of BILLER_EVENT
+  Durable UQ (biller_id, event_id) deduplicates signed
+  callbacks. A stale success on a released payment
+  becomes a RECONCILIATION_DISCREPANCY, never a credit.
+end note
+
+note right of REFUND_REQUEST
+  T15/T16 open the request; T17 approves it and T18
+  rejects it back to the prior terminal state. approval_id
+  is a unique durable decision id for dedup.
+end note
+
+note right of REFUND_RECORD
+  Umbrella financial record: HOLD_RELEASE is posted at
+  T6/T11/T13 and linked from HOLD_RELEASE; FULL_REVERSAL
+  is support-approved at T17 and reverses principal,
+  fee and commission together.
+end note
+
+note right of RECONCILIATION_RUN
+  One run per SETTLEMENT_RECORD; it flags discrepancies
+  that reference both the run and the settlement row.
+end note
+
+note right of NOTIFICATION_DELIVERY
+  Append-only attempt log for each NOTIFICATION_TASK
+  (channel, attempt_no, provider_status, error_code).
+end note
+
+note right of AUDIT_RECORD
+  Covers mutations, auth events (login, OTP, step-up,
+  role change, token revocation) and system actions.
+  SYSTEM actors use actor_label = system:<worker> and
+  always carry a causing payment_ref.
+end note
+
+' ===================================================================
+' Key unique constraints and indexes
+' ===================================================================
+note as IntegrityAndIndexes
+  UQ / indexes (Core DB is authoritative):
+  PAYMENT: PK(payment_ref), IDX(customer_id,created_at DESC),
+    IDX(biller_id,state,created_at), IDX(state,updated_at), IDX(quote_id)
+  IDEMPOTENCY_RECORD: UQ(actor_type,actor_id,endpoint,idempotency_key),
+    IDX(expires_at)
+  BILLER_EVENT: UQ(biller_id,event_id), IDX(payment_ref,status)
+  LEDGER_LINE: IDX(transaction_id), IDX(ledger_account_id,sequence_no)
+  LEDGER_TRANSACTION: UQ(reference), IDX(payment_ref), IDX(audit_id)
+  FUND_HOLD: UQ(payment_ref), IDX(wallet_id,status)
+  HOLD_RELEASE: UQ(hold_id), UQ(refund_id), IDX(payment_ref)
+  SETTLEMENT: UQ(payment_ref), UQ(hold_id), IDX(settlement_record_id)
+  AGENT_COMMISSION: UQ(payment_ref) WHERE status = ACCRUED,
+    IDX(agent_id,accrued_at), IDX(reversal_of)
+  REFUND_REQUEST: UQ(payment_ref) WHERE status = REQUESTED,
+    UQ(approval_id), IDX(requested_by_customer_id,requested_at)
+  REFUND_RECORD: UQ(payment_ref,refund_type), IDX(refund_request_id)
+  SETTLEMENT_RECORD: UQ(biller_id,business_date,file_name), IDX(status)
+  RECONCILIATION_RUN: UQ(biller_id,business_date,run_no),
+    UQ(settlement_record_id)
+  RECONCILIATION_DISCREPANCY: IDX(run_id,status),
+    IDX(settlement_record_id), UQ(payment_ref,discrepancy_type,run_id)
+  DAILY_ALLOWANCE: PK(customer_id,business_date), IDX(limit_rule_id)
+  OUTBOX_EVENT: IDX(status,occurred_at), IDX(payment_ref)
+  NOTIFICATION_TASK: UQ(dedup_key), IDX(status,next_due_at)
+  NOTIFICATION_DELIVERY: IDX(notification_id,attempt_no), IDX(event_id)
+  ACCOUNT_BLOCK: IDX(subject_type,customer_id,agent_id,active)
+  AUDIT_RECORD: IDX(payment_ref,occurred_at),
+    IDX(actor_type,actor_id,occurred_at), IDX(retention_until)
+end note
+
+' ===================================================================
+' Design assumptions
+' ===================================================================
+note as DesignAssumptions
+  [ASSUMPTION] All monetary columns are EGP DECIMAL(14,2);
+  half-up rounding is applied once when the quote is created,
+  and the same rounded figures are copied to payment, hold,
+  settlement, refund and audit rows.
+  [ASSUMPTION] Financial event rows are immutable; corrections
+  are reversing rows (reversal_of), never in-place edits.
+  [ASSUMPTION] At most one active FUND_HOLD, one HOLD_RELEASE
+  and one SETTLEMENT per payment.
+  [ASSUMPTION] Agent commission is fixed at 40% (4000 bps);
+  the effective rate is snapshotted on AGENT_COMMISSION.
+  [ASSUMPTION] HOLD_RELEASE always has a REFUND_RECORD of type
+  HOLD_RELEASE; automatic failure releases need no REFUND_REQUEST.
+  [ASSUMPTION] SETTLEMENT_RECORD is a biller statement file and
+  RECONCILIATION_RUN is one reconciliation pass over that file.
+  [ASSUMPTION] Redis caches idempotency, blocks and velocity flags;
+  Core DB constraints are the source of truth.
+  [ASSUMPTION] AUDIT_RECORD.retention_until is set when the row is
+  written, using the regulator-configured retention window.
+end note
+
+@enduml

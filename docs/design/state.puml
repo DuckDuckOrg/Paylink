@@ -1,0 +1,98 @@
+@startuml payment_state_machine
+title State Diagram - PayLink Payment Lifecycle (Section 2.5 / FR-11)
+
+state "Initiated" as Initiated
+state "FundsHeld" as FundsHeld
+state "SentToBiller" as SentToBiller
+state "Unknown" as Unknown
+state "PendingBatch" as PendingBatch
+state "Completed" as Completed
+state "Failed" as Failed
+state "RefundRequested" as RefundRequested
+state "Refunded" as Refunded
+state "Rejected" as Rejected
+
+[*] --> Initiated : T1 request accepted\n(durable idempotency record)
+
+Initiated --> FundsHeld : T2 checks pass, available >= quoted total
+Initiated --> Rejected : T3 check/funds fail\n(no ledger line)
+
+FundsHeld --> SentToBiller : T4 dispatch\n(unique payment reference)
+
+SentToBiller --> Completed : T5 success response /\nvalid callback / status query
+SentToBiller --> Failed : T6 explicit refusal\nrelease + RefundRecord(HOLD_RELEASE)
+SentToBiller --> Unknown : T7 live-biller timeout (10 s)
+SentToBiller --> PendingBatch : T8 NetCo enqueued\n(file sent at cut-off)
+
+Unknown --> Unknown : T9 re-query at +1/+5/+15 min\n(CAS, attempt < 3)
+Unknown --> Completed : T10 success found\n(callback / re-query / file)
+Unknown --> Failed : T11 refusal or no payment\nby T+1 reconciliation
+
+PendingBatch --> Completed : T12 result file says success
+PendingBatch --> Failed : T13 result file says failure
+PendingBatch --> Unknown : T14 no result by T+2\n(support escalation, funds stay held)
+
+Completed --> RefundRequested : T15 refund requested
+Failed --> RefundRequested : T16 only if funds were captured
+
+RefundRequested --> Refunded : T17 support approves\n(reverse principal, fee, commission)
+RefundRequested --> Completed : T18 support rejects\n(restore prior state)
+RefundRequested --> Failed : T18 support rejects\n(restore prior state)
+
+Rejected --> [*]
+Completed --> [*]
+Failed --> [*]
+Refunded --> [*]
+
+note right of Initiated
+  FR-10 / C8: scoped (actor, endpoint, key)
+  idempotency record is written atomically
+  with the payment. Redis is cache only.
+end note
+
+note right of SentToBiller
+  Every transition is compare-and-set on
+  (payment_reference, expected_state).
+  A callback or batch row applies only if
+  its event ID is unconsumed AND the move
+  is legal from the current state (FR-30).
+end note
+
+note left of Unknown
+  FR-13 / QA7: bounded 1/5/15 min re-queries
+  via queryStatus(reference), then T+1
+  reconciliation. A stale success after a
+  released Failed payment never settles:
+  it becomes a discrepancy (FR-26).
+end note
+
+note left of PendingBatch
+  NetCo is batch-only: no real-time timeout
+  and no inquiry. Funds stay held until the
+  result file or T+2 escalation. Notify on
+  batch submit and final result (FR-22).
+end note
+
+note bottom of Failed
+  FR-27: hold release is a ledger
+  reversal, not a second credit. Write
+  RefundRecord(type=HOLD_RELEASE) as an
+  audit record only. A real refund occurs
+  here only if funds were actually captured.
+end note
+
+note bottom of Refunded
+  T17: support-approved reversal of
+  principal, service fee and agent
+  commission, with audit and notification.
+end note
+
+note as CommitRule
+  FR-31 / C7: each accepted transition writes
+  state history, audit record and outbox event
+  in the same atomic transaction as its ledger
+  effect. Terminal states: Rejected, Completed,
+  Failed, Refunded (except explicit refund paths).
+end note
+
+@enduml

@@ -1,0 +1,305 @@
+@startuml seq_pay_a_bill
+title Sequence Diagram - Pay a Bill (FR-9, FR-11..FR-14, FR-22, FR-29, FR-31)
+
+actor Customer
+participant "API Gateway" as GW
+participant "Core Service" as Core
+participant "Payment Processing" as PP
+participant "Wallet / Ledger" as Ledger
+database "Core Database" as DB
+participant "Biller Integration Hub" as Hub
+participant "External Biller\nElectroCo / AquaCo / TopUpNet / NetCo" as Biller
+participant "Notification Worker" as Notify
+
+== 1. Confirm, authenticate, authorize and check idempotency ==
+
+Customer -> GW : confirmPayment(quoteId, billerFields, idempotencyKey)
+GW -> GW : validate 2FA session token and default-deny RBAC (owner or assisted agent)
+GW -> Core : route pay(request, quoteId, idempotencyKey, actorId)
+Core -> Core : recheck role and actor/owner scope before any money movement
+Core -> PP : pay(request, quoteId, idempotencyKey, actorId)
+PP -> PP : compute payloadHash over (actorId, endpoint, billerFields, quoteId)
+PP -> DB : lookup idempotency (actorId, endpoint, key) in Core DB; Redis is cache only
+
+alt existing key and stored hash equals payloadHash
+    DB --> PP : stored response (paymentRef, state, reason)
+    PP --> Core : original result
+    Core --> GW : original result
+    GW --> Customer : original status - no duplicate charge or biller call
+else existing key and stored hash differs
+    DB --> PP : clear conflict reason
+    PP --> Core : conflict
+    Core --> GW : conflict
+    GW --> Customer : error - key reuse with different payload rejected
+else no durable record
+    DB --> PP : none
+
+    == 2. Validate quote and open Initiated (T1) ==
+
+    PP -> DB : read quote(quoteId): amount, fee, total, fee-rule version, promotion ID, createdAt
+    DB --> PP : quote with locked fee-rule version and promotion ID
+    PP -> PP : verify actor scope, exact EGP DECIMAL(14,2) amounts and half-up rounded total
+    PP -> DB : T1 atomic commit: generate paymentRef; insert payment in Initiated; lock quote version; payment + history + audit + outbox + idempotency record with payloadHash
+    DB --> PP : paymentRef, Initiated
+
+    == 3. Fraud, limits, quote expiry and funds checks (T2 / T3) ==
+
+    PP -> DB : blocked-account filter (durable block state)
+    PP -> DB : amount filter 5.00-10,000.00 EGP; tier daily 5,000 / 30,000 via atomically locked per-customer counter
+    PP -> DB : velocity filter: 6th accepted attempt in rolling 60 s blocks 10 min; retries and rejected attempts excluded
+    PP -> Ledger : get ledger-derived available and held; check available >= quoted total
+    Ledger --> PP : available, held
+    PP -> PP : recheck quote not expired (Egypt-local 5-minute window)
+
+    alt any guard fails (blocked, limit, velocity, expired quote, insufficient funds)
+        PP -> DB : T3 atomic commit: CAS (paymentRef, Initiated) -> Rejected; reason; history; audit; outbox; no ledger line
+        PP --> Core : Rejected (reason; re-quote required if quote expired)
+        Core --> GW : Rejected
+        GW --> Customer : Rejected with reason - no funds moved
+    else all guards pass
+        PP -> Ledger : prepare double-entry hold lines for quotedTotal in current transaction
+        Ledger --> PP : hold lines (wallet debited, hold credited, exact EGP DECIMAL(14,2))
+        PP -> DB : T2 atomic commit: CAS (paymentRef, Initiated) -> FundsHeld; hold lines; reserve daily allowance on locked counter; history; audit; outbox; idempotency update
+
+        == 4. Dispatch after both commits (T4) ==
+
+        PP -> DB : T4 atomic commit: CAS (paymentRef, FundsHeld) -> SentToBiller using stored paymentRef; history; audit; outbox
+        PP -> Hub : pay(biller, service, paymentRef, quotedTotal)
+        Hub -> Hub : select adapter and resilience guard (10 s timeout for live billers, none for NetCo)
+
+        alt ElectroCo - REST/JSON, immediate final response
+            Hub -> Biller : pay(reference, amount) - REST/JSON
+            alt authoritative answer received
+                Biller --> Hub : immediate final response
+                Hub --> PP : success or explicit refusal
+                alt success
+                    PP -> Ledger : prepare settle: hold to clearing, capture 2.50 EGP fee, accrue 40% of collected service fee if agent-assisted
+                    Ledger --> PP : double-entry settlement lines
+                    PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settlement lines; fee capture; commission if agent; history; audit; outbox
+                    PP --> Core : Completed
+                else explicit refusal
+                    PP -> Ledger : prepare releaseHold(reference) - reverse hold, never a second credit
+                    Ledger --> PP : release lines
+                    PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                    PP --> Core : Failed
+                end
+            else no authoritative answer within 10 s
+                Biller --x Hub : timeout
+                Hub --> PP : timeout
+                PP -> DB : T7 atomic commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; audit; outbox; retry state
+                PP --> Core : Unknown - funds held
+            end
+        else AquaCo - SOAP-style XML, validate before exact payment
+            Hub -> Biller : validateAccount(accountRef) - SOAP/XML
+            Biller --> Hub : validated amount or validation error
+            alt validation error
+                Hub --> PP : explicit validation refusal
+                PP -> Ledger : prepare releaseHold(reference)
+                Ledger --> PP : release lines
+                PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                PP --> Core : Failed
+            else account validated
+                Hub -> Biller : pay(paymentRef, validatedAmount) - SOAP/XML
+                alt authoritative answer received
+                    Biller --> Hub : immediate final response
+                    Hub --> PP : success or explicit refusal
+                    alt success
+                        PP -> Ledger : prepare settle: hold to clearing, capture 2.50 EGP fee, accrue 40% of collected service fee if agent-assisted
+                        Ledger --> PP : double-entry settlement lines
+                        PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settlement lines; fee capture; commission if agent; history; audit; outbox
+                        PP --> Core : Completed
+                    else explicit refusal
+                        PP -> Ledger : prepare releaseHold(reference)
+                        Ledger --> PP : release lines
+                        PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                        PP --> Core : Failed
+                    end
+                else no authoritative answer within 10 s
+                    Biller --x Hub : timeout
+                    Hub --> PP : timeout
+                    PP -> DB : T7 atomic commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; audit; outbox; retry state
+                    PP --> Core : Unknown - funds held
+                end
+            end
+        else TopUpNet - REST/JSON non-blocking, final by signed callback or queryStatus
+            Hub -> Biller : submit payment (paymentRef, amount) - 10 s submission timeout
+            Biller --> Hub : accepted - pending, no final answer
+            Hub --> PP : submission accepted - state stays SentToBiller, funds held
+            Biller -> GW : signed callback (biller, event_id, signature, nonce, timestamp)
+            GW -> DB : verify signature, nonce freshness, timestamp and durable replay store
+            alt valid first occurrence and transition legal from SentToBiller
+                GW -> Hub : forward verified callback
+                Hub --> PP : callback result
+                alt success callback
+                    PP -> Ledger : prepare settle: hold to clearing, capture max(0.015 x amount, 1.00 EGP) fee, accrue 40% of collected service fee if agent-assisted
+                    Ledger --> PP : double-entry settlement lines
+                    PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settle lines; fee; commission if agent; consume event ID; history; audit; outbox
+                    PP --> Core : Completed
+                else failure callback
+                    PP -> Ledger : prepare releaseHold(reference)
+                    Ledger --> PP : release lines
+                    PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); consume event ID; history; audit; outbox
+                    PP --> Core : Failed
+                end
+            else replay, bad signature or stale after terminal state
+                GW -> DB : ignore event; audit rejection; flag reconciliation discrepancy (no money movement)
+            end
+            opt no callback and status queried
+                PP -> Hub : queryStatus(paymentRef)
+                Hub -> Biller : queryStatus(reference)
+                alt final success
+                    Biller --> Hub : success
+                    Hub --> PP : success
+                    PP -> Ledger : prepare settle: clear hold, capture service fee and accrue 40% of it if agent-assisted
+                    PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settle lines; fee; commission; history; audit; outbox
+                    PP --> Core : Completed
+                else final refusal
+                    Biller --> Hub : refusal
+                    Hub --> PP : refusal
+                    PP -> Ledger : prepare releaseHold(reference)
+                    PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                    PP --> Core : Failed
+                else status call times out at 10 s
+                    Biller --x Hub : timeout
+                    Hub --> PP : timeout
+                    PP -> DB : T7 atomic commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; audit; outbox; retry state
+                    PP --> Core : Unknown - funds held
+                end
+            end
+        else NetCo - CSV batch, no real-time inquiry or timeout
+            PP -> Hub : enqueue(paymentRef, amount)
+            Hub --> PP : enqueued for Egypt-local cut-off
+            PP -> DB : T8 atomic commit: CAS (paymentRef, SentToBiller) -> PendingBatch; schedule T+1 result pickup and T+2 deadline; history; audit; outbox; retry state - funds stay held
+            Hub -> Biller : add row and send one CSV file at cut-off
+            Biller --> Hub : batch accepted - no real-time finality
+            Hub --> PP : batch submitted event outbox notification
+            alt result file at T+1 has row matching paymentRef
+                Biller --> Hub : result file row (success or failure)
+                Hub -> DB : consume batch event ID and verify legal transition from PendingBatch
+                alt result success
+                    Hub --> PP : success
+                    PP -> Ledger : prepare settle: clear hold, capture 2.00 or 4.00 EGP fee, accrue 40% of collected service fee if agent-assisted
+                    Ledger --> PP : double-entry settlement lines
+                    PP -> DB : T12 atomic commit: CAS (paymentRef, PendingBatch) -> Completed; settle lines; fee; commission; history; audit; outbox
+                    PP --> Core : Completed
+                else result failure
+                    Hub --> PP : failure
+                    PP -> Ledger : prepare releaseHold(reference)
+                    Ledger --> PP : release lines
+                    PP -> DB : T13 atomic commit: CAS (paymentRef, PendingBatch) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                    PP --> Core : Failed
+                else duplicate or stale row
+                    Hub -> DB : event ID consumed or transition illegal - ignore, audit, flag discrepancy (no money movement)
+                end
+            else no result file by T+2
+                PP -> DB : T14 atomic commit: CAS (paymentRef, PendingBatch) -> Unknown; support escalation; history; audit; outbox; retry state - funds remain held
+                PP --> Core : Unknown - escalated, no auto-release
+            end
+        end
+
+        == 5. Unknown resolution - live billers (ElectroCo / AquaCo / TopUpNet) ==
+
+        opt state is Unknown after T7, funds held
+            loop re-query due at +1, +5 and +15 minutes (attempt < 3, CAS)
+                PP -> Hub : queryStatus(paymentRef)
+                Hub -> Biller : queryStatus(reference)
+                Biller --> Hub : status
+                Hub --> PP : status result
+                alt success found by re-query, callback or settlement file
+                    PP -> Ledger : prepare settle: clear hold, capture service fee and accrue 40% of it if agent-assisted
+                    Ledger --> PP : double-entry settlement lines
+                    PP -> DB : T10 atomic commit: CAS (paymentRef, Unknown) -> Completed; settle lines; fee; commission; consume callback event ID; history; audit; outbox
+                    PP --> Core : Completed
+                else explicit refusal found
+                    PP -> Ledger : prepare releaseHold(reference)
+                    Ledger --> PP : release lines
+                    PP -> DB : T11 atomic commit: CAS (paymentRef, Unknown) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                    PP --> Core : Failed
+                else still unknown
+                    PP -> DB : T9 atomic commit: CAS (paymentRef, Unknown) -> Unknown with attempt+1 and nextDue; history; audit; retry state - funds stay held
+                end
+            end
+            opt still Unknown at T+1 with no payment confirmed
+                PP -> Ledger : prepare releaseHold(reference)
+                Ledger --> PP : release lines
+                PP -> DB : T11 atomic commit: CAS (paymentRef, Unknown) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                PP --> Core : Failed
+            end
+            opt still unresolved after T+1
+                PP -> DB : support escalation record with audit; state Unknown; funds stay held; never auto-released
+            end
+        end
+
+        note over PP, DB
+          T14 NetCo Unknown is support-owned:
+          no queryStatus re-queries. A later
+          support or settlement decision
+          resolves it via T10 or T11.
+        end note
+
+        == 6. Outbox relay, notifications and response ==
+
+        DB --> Notify : Outbox Relay publishes rows written in each transition commit
+        Notify -> Notify : deduplicate per (event, channel) and create SMS + push tasks
+        Notify -> Customer : SMS + push on Completed, Failed, PendingBatch submit, NetCo final result and TopUpNet pending
+        opt gateway failure
+            Notify -> Notify : retry 3 times (4 attempts) with backoff, then mark undelivered; payment state unchanged
+        end
+        Core --> GW : resolved or pending state with paymentRef
+        GW --> Customer : response: state + paymentRef
+    end
+end
+
+note over Customer, Core
+  FR-29 / 2.3: 2FA session and default-deny RBAC at the
+  Gateway, rechecked in Core before any money movement.
+  Agent-assisted payments are allowed; a customer cannot
+  pay from another customer's wallet.
+end note
+
+note over PP, Ledger
+  FR-8 / 2.6: money is EGP in DECIMAL(14,2) exact decimals. Rounding is
+  half-up to 2 decimals once at quote creation; the same
+  rounded total is used for inquiry, hold, settlement,
+  refund and audit. Quote: amount, fee, total, fee-rule
+  version, promotion ID; 5-minute Egypt-local validity.
+  Admin edits affect only quotes created after the change.
+end note
+
+note over PP, DB
+  FR-31 / C7: each accepted transition is one atomic commit
+  containing CAS on (paymentRef, expectedState), state,
+  history, ledger lines, audit, outbox and idempotency or
+  retry state where applicable. Illegal or concurrent CAS
+  is rejected and audited; no money moves. Event IDs are
+  consumed in the same commit and only when the transition
+  is legal from the current state.
+end note
+
+note over PP, DB
+  FR-16 / FR-18 / FR-19: fees are 2.50 EGP flat for
+  ElectroCo and AquaCo, max(0.015 x amount, 1.00) for
+  TopUpNet, 2.00 or 4.00 for NetCo, and 0.00 during a
+  promotion. Agent commission is 40% of the collected
+  service fee; a zero-fee promotion yields zero commission.
+  Daily allowance is reserved on hold and restored only by
+  release or refund. The velocity block is durable in Core
+  DB; Redis only caches flags.
+end note
+
+note over Ledger, Biller
+  C3 / C9: no biller call before the T1, T2 and T4 commits.
+  The same paymentRef is reused in every biller call,
+  callback, ledger line, audit record and support lookup.
+  Failure is a hold reversal plus RefundRecord(HOLD_RELEASE),
+  never a second credit. Live holds resolve by T+1 and
+  NetCo by T+2; unresolved holds escalate to support with
+  audit and are never auto-released.
+end note
+
+note right of Notify
+  FR-22: no notification is sent for Rejected or Unknown.
+  Notifications never change payment state.
+end note
+
+@enduml

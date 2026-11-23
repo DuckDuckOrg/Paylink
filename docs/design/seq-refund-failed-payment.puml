@@ -1,0 +1,147 @@
+@startuml seq_refund_failed_payment
+title Sequence Diagram - Refund of a Failed Bill Payment (FR-12, FR-25, FR-27, US-27, T16/T17/T18, FR-29, FR-31)
+
+actor Customer
+actor "Support Employee" as Support
+participant "API Gateway" as GW
+participant "Payment Processing" as PP
+participant "Wallet / Ledger" as Ledger
+database "Core Database" as DB
+participant "Notification Worker" as Notify
+
+== Preconditions: two different fund positions, both with payment state Failed ==
+
+note over Customer, DB
+  A - Ordinary failure (T6/T11/T13): hold released,
+  RefundRecord(type=HOLD_RELEASE) written, no captured
+  funds, payment Failed.
+  B - Funds actually captured (late success T5/T10/T12
+  or reconciliation mismatch FR-26): principal, fee and
+  commission were settled while the payment is now Failed.
+  Only case B is eligible for a real refund.
+end note
+
+== 1. Customer refund request, authorization and idempotency ==
+
+Customer -> GW : requestRefund(paymentRef, idempotencyKey)
+GW -> GW : validate 2FA session token + default-deny RBAC (own payment only)
+GW -> PP : requestRefund(paymentRef, customerActorId, endpoint, idempotencyKey, payloadHash)
+PP -> PP : recheck actor/owner scope before any money movement
+PP -> DB : lookup durable idempotency (actorId, endpoint, key) and read payment by reference
+DB --> PP : idempotency record (if any) + payment state + state history
+
+alt same key and stored hash equals payloadHash
+    PP --> GW : original stored result - no duplicate state change, ledger line or biller call
+    GW --> Customer : original status (idempotent replay)
+else same key and stored hash differs
+    PP -> DB : audit conflict (who, when, why) - no money movement
+    PP --> GW : conflict
+    GW --> Customer : error - key reuse with different payload rejected
+else no durable record
+    DB --> PP : none
+
+    == 2. Payment lookup and verification of actual ledger entries ==
+
+    PP -> Ledger : read immutable lines for paymentRef: hold, settlement/clearing, fee, commission, RefundRecord(HOLD_RELEASE)
+    Ledger --> PP : actual lines (exact EGP DECIMAL(14,2)), active hold amount, captured principal/fee/commission
+
+    alt hold already released and no funds captured (case A)
+        PP -> PP : T16 guard fails - no captured principal, fee or commission
+        PP -> DB : audit-only explanation "hold already released"; preserve existing RefundRecord(HOLD_RELEASE) and audit history; no credit line, no state change (stays Failed)
+        PP --> GW : explanation - nothing to refund
+        GW --> Customer : hold was already released at T6; no captured charge exists; no second credit created
+    else funds actually captured (case B - late success or reconciliation mismatch)
+        PP -> PP : guard T16: state = Failed (CAS prerequisite), captured = true
+        PP -> Ledger : verify settled principal + service fee + agent commission lines
+        Ledger --> PP : captured amounts (exact EGP DECIMAL(14,2))
+
+        == 3. Open refund request (T16) ==
+
+        PP -> DB : T16 atomic commit: CAS (paymentRef, Failed) -> RefundRequested; insert RefundRequest + discrepancy record (FR-26); state history; audit (who, when, why); outbox; idempotency record with payloadHash
+        DB --> PP : RefundRequested, refundRequestId
+        PP --> GW : 202 Accepted - awaiting support approval
+        GW --> Customer : refund request received (payment state = RefundRequested)
+
+        == 4. Support lookup by reference (FR-20 / US-20) ==
+
+        Support -> GW : searchPayment(paymentRef)
+        GW -> GW : validate support 2FA session + default-deny RBAC (support role)
+        GW -> PP : lookupPayment(paymentRef, supportActorId)
+        PP -> DB : read payment, full state history, ledger lines and audit records
+        DB --> PP : full history
+        PP --> GW : payment + history + ledger entries
+        GW --> Support : full payment history for review
+
+        alt support approves with step-up 2FA (T17)
+            Support -> GW : approveRefund(paymentRef, approvalId, step-up OTP, reason)
+            GW -> GW : verify step-up 2FA and default-deny RBAC (support role only)
+            GW -> PP : approveRefund(paymentRef, approvalId, supportActorId, reason)
+            PP -> PP : recheck support role and unique approvalId before any money movement
+            PP -> DB : read state and durable approval dedup
+            DB --> PP : RefundRequested; approvalId unused
+
+            == 5. Financial reversal + terminal state (T17) ==
+
+            PP -> Ledger : prepare reversing double-entry lines: principal, service fee, agent commission (if any); restore daily allowance; zero-sum
+            Ledger --> PP : reversing lines (exact EGP DECIMAL(14,2); no direct balance mutation)
+            PP -> DB : T17 atomic commit: CAS (paymentRef, RefundRequested) -> Refunded; reversing lines; refund reversal record; state history; audit (who, when, why); outbox; approvalId consumed; idempotency
+            PP --> GW : Refunded (approvalId consumed)
+            GW --> Support : approval applied - payment state = Refunded
+            DB --> Notify : outbox relay publishes Refunded event
+            Notify -> Notify : deduplicate per (event, channel); create SMS + push tasks
+            Notify --> Customer : SMS + push - refund completed
+        else support rejects (T18)
+            Support -> GW : rejectRefund(paymentRef, decisionId, step-up OTP, reason)
+            GW -> GW : verify step-up 2FA and default-deny RBAC (support role only)
+            GW -> PP : rejectRefund(paymentRef, decisionId, supportActorId, reason)
+            PP -> PP : recheck support role and unique decisionId
+            PP -> DB : read state and durable decision dedup
+            DB --> PP : RefundRequested; decisionId unused
+            PP -> DB : T18 atomic commit: CAS (paymentRef, RefundRequested) -> Failed (prior terminal state); no ledger lines; state history; audit (who, when, why, reason); outbox; decisionId consumed
+            PP --> GW : Failed restored - no financial movement
+            GW --> Support : rejection applied - payment state = Failed
+            DB --> Notify : outbox relay publishes rejection event
+            Notify --> Customer : notification - refund request rejected, no money moved
+        end
+    end
+end
+
+note over Customer, DB
+  FR-27 / US-27 / A5: two cases only.
+  A - hold released with RefundRecord(HOLD_RELEASE)
+  and audit history: explain, create no credit, do not
+  write a second HOLD_RELEASE record, payment stays Failed.
+  B - funds actually captured: T16 opens the request; only
+  support approval (T17) moves money. No automatic refund
+  in either case.
+end note
+
+note over GW, PP
+  FR-29 / 2.1 / 2.3: default-deny RBAC at the Gateway,
+  rechecked in Payment Processing before any money movement.
+  Customer may request only for own payment; approval and
+  rejection require the support role and step-up 2FA. All
+  denials are audit logged.
+end note
+
+note over PP, Ledger
+  FR-12 / FR-25 / FR-27: a hold release is a reversal plus
+  RefundRecord(type=HOLD_RELEASE) audit only - never a second
+  credit. A captured refund posts reversing double-entry lines
+  for principal, service fee and agent commission; balances
+  are derived from those lines and are never mutated directly.
+end note
+
+note over PP, DB
+  FR-11 / FR-31: T16, T17 and T18 are compare-and-set on
+  (paymentRef, expectedState). Each commit contains state,
+  state history, ledger effect (none on T18), audit with
+  who/when/why, outbox, and idempotency or approval/decision
+  dedup. Illegal or concurrent CAS is rejected and audited
+  with no money movement.
+  FR-26: a stale success or reconciliation mismatch on a
+  released Failed payment creates a discrepancy record,
+  never an automatic credit.
+end note
+
+@enduml

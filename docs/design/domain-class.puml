@@ -1,0 +1,548 @@
+@startuml PayLink_Domain_Class_Diagram
+title Domain Class Diagram - PayLink Payment & Wallet System
+
+' -------------------------------------------------------------------
+' Layout / styling
+' -------------------------------------------------------------------
+left to right direction
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+' ===================================================================
+' Accounts and Wallets
+' ===================================================================
+package "Accounts and Wallets" as AccountsWallets {
+
+  class Account <<Entity>> {
+    - accountId: UUID
+    - createdAt: Instant
+    - active: Boolean
+  }
+
+  class Customer <<Entity>> {
+    - customerId: UUID
+    - fullName: String
+    - phone: String
+  }
+
+  class Agent <<Entity>> {
+    - agentId: UUID
+    - terminalId: String
+  }
+
+  class Wallet <<Entity>> {
+    - walletId: UUID
+    - currency: String
+    - active: Boolean
+    - createdAt: Instant
+    +deriveBalance(): WalletBalance
+  }
+
+  class LedgerEntry <<Entity>> {
+    - entryId: UUID
+    - entryType: String
+    - amount: Money
+    - reference: String
+    - occurredAt: Instant
+    - immutable: Boolean
+  }
+
+  class Hold <<Entity>> {
+    - holdId: UUID
+    - reference: String
+    - amount: Money
+    - createdAt: Instant
+    - releasedAt: Instant
+    - settledAt: Instant
+  }
+
+  class TopUp <<Entity>> {
+    - topUpId: UUID
+    - reference: String
+    - amount: Money
+    - requestedAt: Instant
+    - confirmedAt: Instant
+    - status: String
+  }
+
+  class Refund <<Entity>> {
+    - refundId: UUID
+    - amount: Money
+    - reason: String
+    - requestedAt: Instant
+    - approvedAt: Instant
+    - approvedBy: UUID
+    - status: String
+  }
+
+  class AuditRecord <<Entity>> {
+    - auditId: UUID
+    - actorId: UUID
+    - action: String
+    - targetType: String
+    - targetId: UUID
+    - reason: String
+    - occurredAt: Instant
+    - immutable: Boolean
+  }
+
+  class Money <<ValueObject>> {
+    - amount: Decimal
+    - currency: String
+    +add(other: Money): Money
+    +compareTo(other: Money): Integer
+  }
+
+  class VerificationLevel <<ValueObject>> {
+    - code: String
+    - label: String
+  }
+
+  class Limits <<ValueObject>> {
+    - minimumPayment: Money
+    - maxSinglePayment: Money
+    - dailyBasic: Money
+    - dailyVerified: Money
+  }
+
+  class BlockStatus <<ValueObject>> {
+    - blocked: Boolean
+    - reason: String
+    - blockedUntil: Instant
+  }
+
+  class ActorRole <<ValueObject>> {
+    - code: String
+  }
+
+  class WalletBalance <<ValueObject>> {
+    - available: Money
+    - held: Money
+    - asOf: Instant
+  }
+
+  class HoldStatus <<ValueObject>> {
+    - code: String
+  }
+
+  class TopUpSource <<ValueObject>> {
+    - code: String
+  }
+
+  class RefundKind <<ValueObject>> {
+    - code: String
+  }
+
+  Account <|-- Customer
+  Account <|-- Agent
+
+  Account "0..*" --> "1" ActorRole : has
+  Account "1" --> "1" BlockStatus : status
+  Account "1" --> "1" Wallet : owns
+  Customer "0..*" --> "1" VerificationLevel : tier
+  Customer "0..*" --> "1" Limits : enforced
+
+  Wallet "1" ..> "1" WalletBalance : derives
+  Wallet "1" o-- "0..*" LedgerEntry : records
+
+  Customer "1" --> "0..*" TopUp : requests
+  Wallet "1" --> "0..*" TopUp : receives
+  TopUp "0..*" --> "1" TopUpSource : source
+  TopUp "0..1" --> "1" LedgerEntry : credits
+
+  Hold "0..*" --> "1" Wallet : reservesOn
+  Hold "0..*" --> "1" HoldStatus : status
+  Hold "0..1" --> "0..*" LedgerEntry : evidencedBy
+
+  Refund "0..*" --> "1" RefundKind : kind
+  Refund "0..1" --> "1" LedgerEntry : reversingEntry
+
+  Account "1" --> "0..*" AuditRecord : performs
+}
+
+note right of Money
+  Exact decimal value, never floating point.
+  EGP amounts use fixed scale, rounded half-up
+  to 2 decimal places (Section 2.2).
+end note
+
+note right of LedgerEntry
+  Immutable, append-only record. Entry types include
+  TOP_UP, HOLD, SETTLE, RELEASE, FEE, COMMISSION,
+  REFUND (FR-5, C1, QA5). Balances are derived
+  from these entries, never mutated directly.
+end note
+
+note right of Limits
+  FR-18 / section 2.6: minimum 5 EGP, maximum
+  maxSinglePayment 10,000 EGP, Basic daily 5,000 EGP,
+  Verified daily 30,000 EGP. A separate
+  singlePaymentLimit attribute is intentionally absent.
+  FR-19: the 6th accepted attempt in a rolling
+  60 seconds blocks for 10 minutes with durable
+  state; threshold configurable (default max 5).
+end note
+
+note right of VerificationLevel
+  BASIC and VERIFIED. FR-1 starts a customer at BASIC;
+  FR-2 upgrades to VERIFIED and raises daily limits.
+end note
+
+note right of Hold
+  FR-5 / FR-12 / C3: a hold is a reservation posted as
+  double-entry ledger lines before the biller call,
+  settled on success, released on failure (never a
+  second credit).
+end note
+
+note right of TopUpSource
+  FR-4: CARD and AGENT_CASH are the top-up sources;
+  both create atomic double-entry top-up lines.
+end note
+
+note right of Refund
+  FR-27: completed payments are
+  reversed only with support approval (principal,
+  fee and commission). A failed payment gets a
+  hold release plus RefundRecord(HOLD_RELEASE)
+  audit record, not a second credit; a real reversal
+  occurs only if funds were actually captured.
+end note
+
+note right of AuditRecord
+  FR-25 / C5 / QA5: mandatory who, when and why for
+  money movements and admin actions. targetType and
+  targetId are polymorphic references to affected
+  domain entities; no infrastructure log is modelled.
+end note
+
+' ===================================================================
+' Biller Catalog
+' ===================================================================
+package "Biller Catalog" as BillerCatalog {
+
+  class Biller <<Entity>> {
+    - billerId: UUID
+    - name: String
+    - enabled: Boolean
+  }
+
+  class Service <<Entity>> {
+    - serviceId: UUID
+    - name: String
+    - enabled: Boolean
+  }
+
+  class FeeRule <<ValueObject>> {
+    - ruleId: UUID
+    - kind: String
+    - fixedFee: Money
+    - percentRate: Decimal
+    - minimumFee: Money
+  }
+
+  class FeeTier <<ValueObject>> {
+    - upToAmount: Money
+    - fixedFee: Money
+    - percentRate: Decimal
+  }
+
+  class PromotionWindow <<ValueObject>> {
+    - promotionId: UUID
+    - name: String
+    - startAt: Instant
+    - endAt: Instant
+    - active: Boolean
+  }
+
+  class RequiredInputField <<ValueObject>> {
+    - fieldCode: String
+    - label: String
+    - dataType: String
+    - required: Boolean
+  }
+
+  Biller "1" *-- "1..*" Service : offers
+  Biller "1" --> "1" FeeRule : feeRule
+  Biller "1" --> "0..*" PromotionWindow : promotions
+  FeeRule "1" *-- "0..*" FeeTier : tiers
+  Service "1" *-- "0..*" RequiredInputField : requires
+}
+
+note right of FeeRule
+  Section 2.6 / FR-16: electricity and water 2.50 EGP;
+  mobile 1.5 percent with 1 EGP minimum; internet
+  2 EGP up to 200 EGP and 4 EGP above 200 EGP.
+  Promotions are separate windows, not a ZERO_PROMOTION
+  fee kind. Admin edits rules at runtime (FR-24).
+end note
+
+note right of PromotionWindow
+  Section 2.6: during an event window the chosen biller
+  has no fee. The biller is represented by the owning
+  Biller association, not by a redundant biller attribute.
+end note
+
+note right of RequiredInputField
+  FR-7: a service exposes 0..* required input fields.
+  No separate service validationRule is modelled;
+  field metadata supplies the required/type information.
+end note
+
+' ===================================================================
+' Payment Processing
+' ===================================================================
+package "Payment Processing" as PaymentProcessing {
+
+  class Payment <<Entity>> {
+    - paymentId: UUID
+    - reference: String
+    - amount: Money
+    - fee: Money
+    - total: Money
+    - requestedAt: Instant
+    - resolvedAt: Instant
+    - failureReason: String
+    +transition(to: PaymentState, reason: String): void
+  }
+
+  class PaymentTransition <<Entity>> {
+    - transitionId: UUID
+    - fromState: PaymentState
+    - toState: PaymentState
+    - occurredAt: Instant
+    - actor: String
+    - reason: String
+  }
+
+  class NotificationTask <<Entity>> {
+    - taskId: UUID
+    - paymentRef: String
+    - channel: String
+    - address: String
+    - attempts: Integer
+    - maxAttempts: Integer
+    - status: String
+    - createdAt: Instant
+  }
+
+  class SettlementRecord <<Entity>> {
+    - settlementRecordId: UUID
+    - externalRef: String
+    - billerReference: String
+    - amount: Money
+    - status: String
+    - settlementDate: LocalDate
+    - sourceFile: String
+  }
+
+  class DiscrepancyReport <<Entity>> {
+    - reportId: UUID
+    - reportDate: LocalDate
+    - createdAt: Instant
+    - status: String
+    - reviewedBy: UUID
+    - notes: String
+  }
+
+  class PaymentState <<ValueObject>> {
+    - value: String
+    +isFinal(): Boolean
+  }
+
+  class IdempotencyKey <<ValueObject>> {
+    - value: String
+    - scope: String
+    - firstResultRef: String
+    - expiresAt: Instant
+  }
+
+  class RequerySchedule <<ValueObject>> {
+    - attemptCount: Integer
+    - nextDueAt: Instant
+    - intervals: String
+    - exhausted: Boolean
+  }
+
+  class CallbackResult <<ValueObject>> {
+    - callbackId: String
+    - outcome: String
+    - receivedAt: Instant
+    - duplicate: Boolean
+  }
+
+  class Commission <<ValueObject>> {
+    - amount: Money
+    - rate: Decimal
+    - calculatedAt: Instant
+    +derive(serviceFee: Money): Money
+  }
+
+  class BillQuote <<ValueObject>> {
+    - quoteId: UUID
+    - amount: Money
+    - fee: Money
+    - total: Money
+    - quotedAt: Instant
+    - expiresAt: Instant
+  }
+
+  class FieldValue <<ValueObject>> {
+    - fieldCode: String
+    - value: String
+  }
+
+  class Discrepancy <<ValueObject>> {
+    - code: String
+    - severity: String
+    - expected: String
+    - actual: String
+    - description: String
+    - resolved: Boolean
+  }
+
+  class DailyTotals <<ValueObject>> {
+    - date: LocalDate
+    - paymentCount: Integer
+    - paymentVolume: Money
+    - feesEarned: Money
+    - commissionsPaid: Money
+    - failuresByBiller: Map~String,Integer~
+  }
+
+  Payment "1" *-- "1..*" PaymentTransition : history
+  Payment "0..*" --> "1" PaymentState : currentState
+  Payment "1" --> "1" IdempotencyKey : deduplicatedBy
+  Payment "1" --> "1" BillQuote : basedOn
+  Payment "1" --> "0..*" FieldValue : inputs
+  Payment "1" --> "0..1" RequerySchedule : unknownRetry
+  Payment "1" --> "0..*" CallbackResult : asyncResults
+  Payment "1" --> "0..1" Commission : agentCommission
+  Payment "1" --> "0..*" NotificationTask : notifications
+
+  DiscrepancyReport "1" *-- "1..*" Discrepancy : findings
+  SettlementRecord "0..*" --> "0..1" DiscrepancyReport : flaggedIn
+}
+
+note right of PaymentState
+  Section 2.5 / FR-11 / C2: legal transitions (CAS):
+  Initiated -> FundsHeld or Rejected;
+  FundsHeld -> SentToBiller;
+  SentToBiller -> Completed, Failed, Unknown or PendingBatch;
+  Unknown -> Unknown (1/5/15 min), Completed or Failed (T+1);
+  PendingBatch -> Completed, Failed or Unknown (T+2);
+  Completed/Failed -> RefundRequested -> Refunded or prior state.
+  Final: Rejected, Completed, Failed, Refunded.
+  No automatic refund of Unknown/PendingBatch.
+end note
+
+note right of IdempotencyKey
+  FR-10 / QA1: a duplicate request with the same key
+  returns the original result with no duplicate ledger
+  entry or biller call. FR-10/FR-15: the key also
+  applies to NetCo; duplicate batch rows are ignored.
+end note
+
+note right of RequerySchedule
+  FR-13: timed-out live biller payments become
+  Unknown and are re-queried at 1, 5 and 15 minutes,
+  then wait for T+1 reconciliation. NetCo uses
+  PendingBatch with T+2 escalation. No adapter
+  protocol is asserted in the domain model.
+end note
+
+note right of CallbackResult
+  FR-14: signed TopUpNet callbacks are deduplicated;
+  duplicates are ignored and never create another
+  financial effect.
+end note
+
+note right of Commission
+  US-17 / section 2.6: commission is derived as 40
+  percent of the collected service fee; amount is not
+  an independently stored input. Agent eligibility is
+  not a separate attribute.
+end note
+
+note right of BillQuote
+  FR-8: inquiry returns amount, fee and total before
+  payment without deducting funds. The 5-minute quote
+  snapshots the fee rule version and promotion.
+end note
+
+note right of FieldValue
+  FR-7: input values are supplied per required field.
+  Both required fields and supplied values are 0..*
+  because the set is service-specific.
+end note
+
+note right of NotificationTask
+  FR-22 requires SMS and push notifications only,
+  deduplicated per (event, channel).
+  FR-23: 4 attempts total (3 retries), then undelivered.
+  The recipient is mandatory.
+end note
+
+note right of DiscrepancyReport
+  FR-26: a settlement line that disagrees with a
+  recorded payment is flagged for support review.
+  Reconciliation never mutates balances automatically.
+end note
+
+note right of DailyTotals
+  FR-28: daily payment volume, fees earned, commissions
+  paid and failures per biller.
+end note
+
+' ===================================================================
+' Cross-package domain relationships
+' ===================================================================
+Payment "0..*" --> "1" Wallet : debits
+Payment "1" --> "0..1" Hold : reserves
+Payment "0..*" --> "0..1" Agent : assistedBy
+Payment "0..*" --> "1" Service : pays
+Payment "0..1" --> "0..*" LedgerEntry : posts
+Payment "0..*" --> "1" FeeRule : applies
+Payment "0..*" --> "0..1" PromotionWindow : promotionApplied
+
+Refund "0..*" --> "1" Payment : reverses
+Agent "1" --> "0..*" Commission : earns
+NotificationTask "0..*" --> "1" Customer : recipient
+FieldValue "0..*" --> "1" RequiredInputField : satisfies
+
+Biller "1" --> "0..*" SettlementRecord : submits
+SettlementRecord "0..*" --> "0..1" Payment : matches
+Biller "0..1" --> "0..*" DailyTotals : reports
+Biller "1" --> "0..*" DiscrepancyReport : reconciledBy
+
+' ===================================================================
+' Scope and legend
+' ===================================================================
+note as ScopeNote
+  Scope: domain entities and value objects only.
+  Controllers, repositories, DTOs, application services,
+  API clients, databases, queues, workers, adapters and
+  other infrastructure are intentionally excluded.
+
+  All decisions are incorporated as normative
+  requirements in docs/requirements.md.
+end note
+
+legend bottom
+  <<Entity>>       domain concept with identity
+  <<ValueObject>>  immutable descriptive value, no independent identity
+  o--              aggregation: part may outlive the whole
+  *--              composition: part lifecycle is owned by the whole
+  -->              association with role name and multiplicities
+  ..>              derived or dependency relationship
+
+  All Money-typed attributes use exact decimal EGP values;
+  no floating point types are used.
+end legend
+
+@enduml

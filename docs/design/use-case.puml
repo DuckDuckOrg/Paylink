@@ -1,0 +1,203 @@
+@startuml use_case_diagram
+title Use Case Diagram - PayLink Payment & Wallet System
+
+left to right direction
+
+' ============================================================
+' Actors (US-01..US-31 "As a ..." roles)
+' Roles named together in one story use actor generalization:
+' first role = parent, later role(s) = specialization.
+' ============================================================
+actor "Customer" as Customer
+actor "Basic Customer" as BasicCustomer
+actor "Verified Customer" as VerifiedCustomer
+actor "Agent-assisted Customer" as AgentAssistedCustomer
+Customer <|-- BasicCustomer
+Customer <|-- VerifiedCustomer
+Customer <|-- AgentAssistedCustomer
+
+actor "Retail Agent" as RetailAgent
+actor "Admin" as Admin
+
+actor "Support Employee" as SupportEmployee
+actor "Finance Operator" as FinanceOperator
+SupportEmployee <|-- FinanceOperator
+
+actor "Regulator" as Regulator
+actor "Auditor" as Auditor
+Regulator <|-- Auditor
+
+actor "System Operator" as SystemOperator
+actor "Operations Team Member" as OperationsTeam
+actor "System Integrator" as SystemIntegrator
+actor "Developer" as Developer
+actor "Compliance Officer" as ComplianceOfficer
+actor "Fraud Analyst" as FraudAnalyst
+
+' External / time-triggered actors
+actor "Simulated Card Gateway" as CardGateway
+actor "TopUpNet (external biller)" as TopUpNet
+actor "SMS & Push Gateway" as NotifGateway
+actor "Settlement Files" as SettlementFiles
+actor "Clock / Timer" as Timer
+
+' ============================================================
+' Use cases - one per user story of docs/requirements.md
+' ============================================================
+rectangle "PayLink Payment & Wallet System" {
+    usecase "US-01 Register account" as UC01
+    usecase "US-02 Upgrade verification tier" as UC02
+    usecase "US-03 View balance and history" as UC03
+    usecase "US-04 Top up wallet" as UC04
+    usecase "US-05 Ledger-backed balance changes" as UC05
+    usecase "US-06 Manage billers and services" as UC06
+    usecase "US-07 View biller catalog and input fields" as UC07
+    usecase "US-08 Bill inquiry before payment" as UC08
+    usecase "US-09 Pay bill from wallet" as UC09
+    usecase "US-10 Idempotent payment request" as UC10
+    usecase "US-11 Enforce payment lifecycle" as UC11
+    usecase "US-12 Hold funds before biller call" as UC12
+    usecase "US-13 Resolve unknown biller timeout" as UC13
+    usecase "US-14 Handle async callbacks idempotently" as UC14
+    usecase "US-15 Support multiple biller formats" as UC15
+    usecase "US-16 Calculate fees and promotions" as UC16
+    usecase "US-17 Agent-assisted payment and commission" as UC17
+    usecase "US-18 Enforce payment limits" as UC18
+    usecase "US-19 Velocity blocking" as UC19
+    usecase "US-20 Support payment lookup" as UC20
+    usecase "US-21 Block and unblock account" as UC21
+    usecase "US-22 Payment notifications" as UC22
+    usecase "US-23 Notification retry and undelivered status" as UC23
+    usecase "US-24 Runtime configuration" as UC24
+    usecase "US-25 Audit log for money/admin actions" as UC25
+    usecase "US-26 Daily reconciliation report" as UC26
+    usecase "US-27 Refund payment (completed or captured failed)" as UC27
+    usecase "US-28 Daily admin totals" as UC28
+    usecase "US-29 Authenticate with 2FA and RBAC" as UC29
+    usecase "US-30 Verify and order webhooks" as UC30
+    usecase "US-31 Atomic financial commit" as UC31
+}
+
+' ---- Customer / Basic customer -----------------------------
+Customer -- UC01
+BasicCustomer -- UC02
+Customer -- UC03
+Customer -- UC04
+Customer -- UC07
+Customer -- UC08
+Customer -- UC09
+Customer -- UC10
+Customer -- UC12
+Customer -- UC16
+Customer -- UC22
+Customer -- UC27
+
+' ---- Agent, Admin, Support ---------------------------------
+RetailAgent -- UC17
+Admin -- UC06
+Admin -- UC24
+Admin -- UC28
+SupportEmployee -- UC20
+SupportEmployee -- UC21
+SupportEmployee -- UC26
+
+' ---- Oversight / internal roles ----------------------------
+Regulator -- UC05
+Regulator -- UC25
+SystemOperator -- UC11
+OperationsTeam -- UC13
+OperationsTeam -- UC23
+SystemIntegrator -- UC14
+Developer -- UC15
+ComplianceOfficer -- UC18
+FraudAnalyst -- UC19
+
+' ---- Security and integrity (cross-cutting) ----------------
+Customer -- UC29
+RetailAgent -- UC29
+Admin -- UC29
+SupportEmployee -- UC29
+SystemIntegrator -- UC30
+Auditor -- UC31
+
+' ---- External / timer-triggered ----------------------------
+CardGateway -- UC04
+TopUpNet -- UC14
+Timer -- UC13
+Timer -- UC23
+NotifGateway -- UC22
+NotifGateway -- UC23
+SettlementFiles -- UC26
+
+' ---- Use-case relationships --------------------------------
+UC08 ..> UC16 : <<include>>
+UC09 ..> UC11 : <<include>>
+UC09 ..> UC12 : <<include>>
+UC09 ..> UC16 : <<include>>
+UC09 ..> UC18 : <<include>>
+UC09 ..> UC19 : <<include>>
+UC04 ..> UC05 : <<include>>
+UC10 ..> UC09 : <<extend>>
+UC13 ..> UC09 : <<extend>>
+
+' ---- Requirement notes -------------------------------------
+note right of UC04
+  FR-4: simulated card or agent cash.
+  Source charged or agent float debited;
+  atomic double-entry ledger lines (FR-5)
+  precede any available-balance increase.
+end note
+
+note right of UC10
+  FR-10 / C8: durable scoped idempotency
+  in Core DB returns the original response;
+  Redis is cache only. No duplicate ledger
+  entry, biller call or charge.
+end note
+
+note right of UC12
+  FR-12 / C3: hold with double-entry lines
+  before the biller call; settle on success,
+  release on failure with RefundRecord
+  (HOLD_RELEASE) - never a second credit.
+end note
+
+note right of UC13
+  FR-13: live billers time out at 10s ->
+  Unknown (1/5/15 min, T+1); NetCo has no
+  real-time timeout -> PendingBatch (T+2).
+end note
+
+note right of UC14
+  FR-14 / FR-30: signature, nonce and
+  timestamp verified; dedup by durable
+  (biller, event_id); stale callbacks
+  never change settled state.
+end note
+
+note right of UC25
+  FR-25 / C5: every money movement and
+  admin action records who, when, why and
+  reason in the same transaction; 7-year
+  retention.
+end note
+
+note right of UC29
+  FR-29: 2FA for all human roles,
+  default-deny RBAC, step-up for sensitive
+  actions, audit on auth failures.
+end note
+
+note right of UC30
+  FR-30: replayed or out-of-order webhooks
+  are rejected; a stale success on a
+  released payment becomes a discrepancy.
+end note
+
+note right of UC31
+  FR-31 / C7: payment, history, ledger,
+  audit, outbox, idempotency and retry
+  state commit atomically.
+end note
+
+@enduml
