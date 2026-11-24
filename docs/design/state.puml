@@ -32,7 +32,7 @@ PendingBatch --> Completed : T12 result file says success
 PendingBatch --> Failed : T13 result file says failure
 PendingBatch --> Unknown : T14 no result by T+2\n(support escalation, funds stay held)
 
-Completed --> RefundRequested : T15 refund requested
+Completed --> RefundRequested : T15 refund requested\n(within refund window)
 Failed --> RefundRequested : T16 only if funds were captured
 
 RefundRequested --> Refunded : T17 support approves\n(reverse principal, fee, commission)
@@ -92,7 +92,8 @@ note as CommitRule
   state history, audit record and outbox event
   in the same atomic transaction as its ledger
   effect. Terminal states: Rejected, Completed,
-  Failed, Refunded (except explicit refund paths).
+  Failed and Refunded, except for explicit
+  refund paths (T15/T16) and T18 restoration.
 end note
 
 @enduml
