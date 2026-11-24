@@ -1,0 +1,28 @@
+@startuml c4-l3-s6-notification
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Component Diagram (C4 Level 3) - Notification Worker
+
+ContainerQueue_Ext(nf_broker, "Message Broker", "Message queue / event bus", "Payment and OTP events")
+System_Ext(nf_notif_gateway, "SMS & Push Gateway", "Delivers SMS and push messages")
+
+Container_Boundary(nf_notif, "Notification Worker") {
+    Component(consumer, "Event Consumer", "Event consumer", "[S6] Turns events into notification tasks")
+    Component(renderer, "Template Renderer", "Module", "[S6] Builds SMS and push text")
+    Component(sender, "SMS & Push Sender", "Client", "[S6] Delivers through the gateway")
+    Component(retry, "Retry Handler", "Module", "[S6] 3 attempts with backoff, then undelivered")
+    ComponentDb(log, "Notification Log", "Relational DB", "[S6] Delivery status of every task")
+}
+
+Rel(nf_broker, consumer, "C-60: Payment and OTP events", "AMQP / events")
+Rel(consumer, renderer, "C-61: render")
+Rel(consumer, log, "C-62: Record task", "SQL")
+Rel(consumer, sender, "C-63: sendSms, sendPush")
+Rel(sender, nf_notif_gateway, "C-64: Sends message", "HTTPS / API")
+Rel(sender, retry, "C-65: scheduleRetry on failure")
+Rel(retry, sender, "C-66: Re-send")
+Rel(retry, log, "C-67: Delivered or undelivered", "SQL")
+
+@enduml

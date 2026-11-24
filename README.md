@@ -131,11 +131,25 @@ From the repository root:
 and — when a Docker daemon is available — starts the stack and polls
 `/health/ready` before tearing it down.
 
-`.github/workflows/ci.yml` runs on **every push and pull request**. It checks out
-the repo, sets up Node from `backend/.nvmrc` with `backend/package-lock.json`
-as the npm cache key, then runs `npm ci` → Prisma generate → format check →
-lint → build all three apps → Jest, all with `working-directory: backend`. The
-job is named `build`, which is the status check referenced by branch protection.
+`.github/workflows/ci.yml` runs on **every push and pull request**. A `changes`
+job uses `dorny/paths-filter` to detect touched areas, then `lint`, `build`,
+`test` and `verify` run only when their area changed. All job setup lives in the
+reusable `.github/actions/setup-backend` composite action. The always-running
+`ci` job is the single status check referenced by branch protection; it fails if
+any applicable check failed and passes when checks were skipped (for example on
+a documentation-only change).
+
+Change detection groups files as follows:
+
+| Job | Runs when changed files match |
+| --- | --- |
+| `lint`, `build`, `test` | `backend/**`, `.github/workflows/**`, `.github/actions/**`, `scripts/github/protect-main.sh` |
+| `verify` | `docker/**`, `.dockerignore`, `scripts/verification/verify.sh`, `backend/package.json`, `backend/package-lock.json`, `backend/prisma/**`, `backend/tsconfig*.json`, `backend/nest-cli.json`, plus the CI files above |
+| `ci` | Always; it is the required status check |
+
+Docs-only changes (`README.md`, `docs/**`, `prompts/**`, `.github/*.md`,
+`.github/ISSUE_TEMPLATE/**`, `.github/CODEOWNERS`, `.github/dependabot.yml`)
+skip all application jobs.
 
 ## Branch protection
 
@@ -143,6 +157,10 @@ See [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md) for the exact GitHub
 Settings steps and `scripts/github/protect-main.sh` for the CLI equivalent.
 Protection is **not** active until an admin applies it in GitHub and verifies
 it there.
+
+## Documentation
+
+Phase 1 requirements are in `docs/requirements.md` and exported as `docs/requirements.pdf`.
 
 ## Benchmarking the Docker changes
 
@@ -189,4 +207,4 @@ docker inspect --format 'started={{.State.StartedAt}} health={{.State.Health.Sta
 | `docker network inspect paylink-net` | Named network with three attached services |
 | `./scripts/verification/verify.sh` | All checks pass; `/health/ready` becomes healthy |
 | `$COMPOSE up -d --no-deps --build core-service` | App rebuilt; Postgres/Redis status unchanged |
-| Push to any branch / open a PR | CI workflow starts and reports the `build` check |
+| Push to any branch / open a PR | CI workflow starts and reports the `ci` check |

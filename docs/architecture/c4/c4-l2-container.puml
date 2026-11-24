@@ -1,0 +1,75 @@
+@startuml c4-l2-container https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Container Diagram (C4 Level 2) - PayLink Backend
+
+Person(customer, "Customer", "Basic or verified mobile app user")
+Person(agent, "Retail Agent", "Cash top-ups and pays bills on behalf of customers")
+Person(admin, "Admin", "Manages billers, fees, promotions, limits")
+Person(support, "Support Employee", "Payment lookup, block/unblock, refund approval")
+
+System_Ext(card_gateway, "Simulated Card Gateway", "Simulated card top-ups (FR-4)")
+System_Ext(electroco, "ElectroCo", "Electricity biller - REST/JSON, immediate response")
+System_Ext(aquaco, "AquaCo", "Water biller - SOAP-style XML over HTTP")
+System_Ext(topupnet, "TopUpNet", "Mobile top-up biller - REST/JSON, async callbacks")
+System_Ext(netco, "NetCo", "Internet biller - daily CSV batch file")
+System_Ext(notif_gateway, "SMS & Push Gateway", "Delivers SMS and push notifications")
+System_Ext(settlement_files, "Settlement Files", "Daily files listing payments received by billers")
+
+System_Boundary(paylink, "PayLink Payment & Wallet System") {
+
+    Container(gateway, "API Gateway", "Reverse proxy / API gateway", "Single entry point: authentication + 2FA, RBAC, rate limiting, routing, signed webhook ingress")
+
+    Container(core, "PayLink Core Service", "Backend service", "Business core. Modules: Accounts & Wallet (ledger, holds), Payment Processing (state machine, idempotency), Fees & Commissions, Fraud Checks (rule chain), Biller Catalog, Audit Trail")
+
+    Container(integration, "Biller Integration Hub", "Backend service", "One adapter per biller (ElectroCo, AquaCo, TopUpNet, NetCo) with per-biller timeout (10 s live, none for NetCo), circuit breaker and connection pool; async listeners; NetCo batch scheduler.")
+
+    Container(notification, "Notification Worker", "Background worker", "Consumes completion/failure/batch/refund events, dedups per (event, channel), sends SMS/push, 3 retries then marks undelivered")
+
+    Container(recon, "Reconciliation Service", "Scheduled worker", "Compares recorded payments with settlement files, flags discrepancies, produces reports and daily totals")
+
+    ContainerQueue(broker, "Message Broker", "Message queue / event bus", "Transactional outbox events, async biller results, Unknown-retry jobs")
+
+    ContainerDb(redis, "Cache", "Redis", "Non-authoritative cache: idempotency results, velocity counters, block flags, callback dedup ids")
+    ContainerDb(core_db, "Core Database", "Relational DB (ACID)", "Ledger/wallets, payments and history, catalog/config versions, audit log, outbox, durable idempotency and callback dedup, retry state")
+    ContainerDb(recon_db, "Reconciliation Store", "Relational DB / file store", "Settlement records, discrepancy reports, archived cold data")
+}
+
+' Users
+Rel(customer, gateway, "Registers, tops up, inquires, pays, views history", "HTTPS / JSON")
+Rel(agent, gateway, "Cash top-ups, pays on behalf of customers", "HTTPS / JSON")
+Rel(admin, gateway, "Manages billers, fees, limits; views totals", "HTTPS / JSON")
+Rel(support, gateway, "Payment lookup, block/unblock, refund approval", "HTTPS / JSON")
+
+' Gateway
+Rel(gateway, core, "Authorized wallet, catalog, inquiry, payment, admin and support requests", "REST / JSON")
+Rel(gateway, recon, "Authorized reports and daily totals (admin/support)", "REST / JSON")
+Rel(topupnet, gateway, "Payment status callbacks", "HTTPS Webhook")
+Rel(gateway, integration, "Forwards verified callbacks", "REST / JSON")
+
+' Core
+Rel(core, core_db, "Reads/writes ledger, payments, config, audit", "SQL")
+Rel(core, redis, "Idempotency check, velocity counters", "Redis protocol")
+Rel(core, integration, "Bill inquiry and payment (unique reference)", "REST / JSON")
+Rel(core, broker, "Publishes payment events (outbox)", "AMQP / events")
+Rel(core, card_gateway, "Authorizes simulated card top-ups", "HTTPS / JSON")
+
+' Integration
+Rel(integration, electroco, "Inquiry and payment", "REST / JSON")
+Rel(integration, aquaco, "Validate then pay exact amount", "SOAP-style XML / HTTP")
+Rel(integration, topupnet, "Non-blocking payment requests", "REST / JSON (async)")
+Rel(integration, netco, "Daily batch of collected payments", "CSV file")
+Rel(integration, broker, "Publishes async and batch results", "AMQP / events")
+Rel(broker, core, "Delivers async results and Unknown re-query jobs", "AMQP / events")
+
+' Notifications
+Rel(broker, notification, "Consumes payment events", "AMQP / events")
+Rel(notification, notif_gateway, "Sends SMS and push (3 retries)", "HTTPS / API")
+
+' Reconciliation
+Rel(settlement_files, recon, "Daily settlement files", "File upload / batch")
+Rel(recon, core_db, "Reads recorded payments (read-only)", "SQL")
+Rel(recon, recon_db, "Stores settlement data and discrepancy reports", "SQL")
+
+@enduml

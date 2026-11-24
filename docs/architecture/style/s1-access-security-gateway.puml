@@ -1,0 +1,29 @@
+@startuml s1-access-security-gateway
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+LAYOUT_WITH_LEGEND()
+title S1 - Access & Security Gateway (Style)
+
+Person(users, "Users", "Customer/Agent/Admin/Support")
+System_Ext(topupnet, "TopUpNet", "Async callback")
+Container_Ext(core, "Core Service", "Core API")
+Container_Ext(recon, "Reconciliation", "Reports/Totals")
+Container_Ext(hub, "Integration Hub", "Callback forwarding")
+ContainerQueue_Ext(broker, "Message Broker", "OTP/events")
+
+Container_Boundary(gw, "API Gateway") {
+  Component(router, "API Gateway", "Reverse proxy", "TLS, routing, rate limiting")
+  Component(auth, "Auth & RBAC", "Module", "2FA, token, default-deny RBAC")
+  Component(wh, "Webhook Ingress", "Module", "Signature/nonce/timestamp verify")
+}
+
+Rel(users, router, "C-01: requests", "HTTPS/JSON")
+Rel(router, auth, "C-02: authenticate/authorize")
+Rel(auth, core, "C-03: getAccount", "REST/JSON")
+Rel(auth, broker, "C-04: OTP event", "AMQP")
+Rel(router, core, "C-05: authorized requests", "REST/JSON")
+Rel(router, recon, "C-06: authorized reports", "REST/JSON")
+Rel(topupnet, router, "C-07: signed callback", "HTTPS")
+Rel(router, wh, "C-78: receiveCallback")
+Rel(wh, auth, "C-08: verify signature/nonce")
+Rel(wh, hub, "C-09: forward verified callback", "REST/JSON")
+@enduml

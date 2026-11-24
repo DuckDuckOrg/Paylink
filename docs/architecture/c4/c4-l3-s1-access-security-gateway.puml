@@ -1,0 +1,32 @@
+@startuml c4-l3-s1-access-security-gateway
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Component Diagram (C4 Level 3) - API Gateway
+
+Person(gw_users, "Customer, Agent, Admin, Support", "Mobile app, agent terminal, admin and support tools")
+System_Ext(gw_topupnet, "TopUpNet", "Sends payment status callbacks")
+Container_Ext(gw_core, "PayLink Core Service", "Backend service", "Core API")
+Container_Ext(gw_recon, "Reconciliation Service", "Scheduled worker", "Authorized reports and daily totals")
+Container_Ext(gw_hub, "Biller Integration Hub", "Backend service", "Integration Hub Router")
+ContainerQueue_Ext(gw_broker, "Message Broker", "Message queue / event bus", "Events")
+
+Container_Boundary(gw_gw, "API Gateway") {
+    Component(api_gw, "API Gateway", "Reverse proxy", "[S1] Single entry point for users and external callbacks: TLS, routing, rate limiting")
+    Component(auth, "Auth & RBAC", "Module", "[S1] Login, 2FA, token validation, role permission checks")
+    Component(webhook, "Webhook Ingress", "Module", "[S1] Verifies and forwards signed callbacks routed by the API Gateway")
+}
+
+Rel(gw_users, api_gw, "C-01: All user requests", "HTTPS / JSON")
+Rel(api_gw, auth, "C-02: authenticate, authorize")
+Rel(auth, gw_core, "C-03: getAccount", "REST / JSON")
+Rel(auth, gw_broker, "C-04: Publishes OTP event", "AMQP / events")
+Rel(api_gw, gw_core, "C-05: Routes authorized requests", "REST / JSON")
+Rel(api_gw, gw_recon, "C-06: Routes authorized report and daily-total queries (admin/support)", "REST / JSON")
+Rel(gw_topupnet, api_gw, "C-07: Signed status callback", "HTTPS Webhook")
+Rel(api_gw, webhook, "C-78: receiveCallback")
+Rel(webhook, auth, "C-08: Verify signature")
+Rel(webhook, gw_hub, "C-09: handleCallback", "REST / JSON")
+
+@enduml

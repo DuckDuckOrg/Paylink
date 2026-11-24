@@ -1,0 +1,38 @@
+@startuml c4-l1-system-context https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Context.puml
+
+LAYOUT_WITH_LEGEND()
+
+title System Context Diagram (C4 Level 1) - PayLink Backend
+
+Person(customer, "Customer", "Basic or verified mobile user in Egypt who tops up wallets, checks bills, and pays utilities (FR-1..FR-4, FR-7..FR-9, FR-27)")
+Person(agent, "Retail Agent", "Local shop operator with a PayLink terminal accepting cash top-ups and paying bills on behalf of customers for commission (FR-4, FR-17)")
+Person(admin, "Admin", "Internal operator managing billers, services, dynamic fees, promotions, limits, and viewing daily totals (FR-6, FR-24, FR-28)")
+Person(support, "Support Employee", "Customer service staff searching payment history, blocking/unblocking accounts, and approving refunds (FR-20, FR-21, FR-27)")
+
+System(paylink, "PayLink Payment & Wallet System", "Ledger-backed wallet and bill payment backend enforcing strict payment lifecycles, fund holds, idempotency, fault isolation, and 100% auditability")
+
+System_Ext(card_gateway, "Simulated Card Gateway", "Validates mock card details and processes simulated wallet top-ups (FR-4)")
+System_Ext(electroco, "ElectroCo Biller", "Electricity utility API with its own request/response format (FR-15)")
+System_Ext(aquaco, "AquaCo Biller", "Water utility API with its own request/response format (FR-15)")
+System_Ext(topupnet, "TopUpNet Biller", "Telecom/top-up provider supporting asynchronous payment callbacks (FR-14, FR-15)")
+System_Ext(netco, "NetCo Biller (Batch, required)", "Batch-based biller integration via scheduled file/batch exchange; result file on a later day (FR-15)")
+System_Ext(notif_gateway, "SMS & Push Notification Gateway", "Delivers completion, failure, batch and refund alerts with bounded retries (FR-22, FR-23)")
+System_Ext(settlement_files, "Daily Settlement Files", "External daily settlement reports ingested for financial reconciliation (FR-26)")
+
+' User interactions
+Rel(customer, paylink, "Registers, tops up wallet, views balance/history, inquires & pays bills, requests refunds", "HTTPS / JSON")
+Rel(agent, paylink, "Deposits customer cash into wallets and pays bills on behalf of customers", "HTTPS / JSON")
+Rel(admin, paylink, "Configures billers, fees, promotions, and limits; views daily totals", "HTTPS / JSON")
+Rel(support, paylink, "Searches payment history, blocks/unblocks accounts, approves refunds", "HTTPS / JSON")
+
+' External system interactions
+Rel(paylink, card_gateway, "Authorizes simulated card top-ups", "HTTPS / JSON")
+Rel(paylink, electroco, "Sends bill inquiries & payments", "HTTPS / Custom Format")
+Rel(paylink, aquaco, "Sends bill inquiries & payments", "HTTPS / Custom Format")
+Rel(paylink, topupnet, "Submits payment requests & queries status", "HTTPS / Custom Format")
+Rel(topupnet, paylink, "Sends asynchronous payment status callbacks", "HTTPS / Webhook")
+Rel(paylink, netco, "Exchanges batch payment files", "SFTP / Batch File")
+Rel(paylink, notif_gateway, "Sends SMS and push notifications (retried up to 3x)", "HTTPS / API")
+Rel(settlement_files, paylink, "Provides daily settlement files for reconciliation", "File Upload / Batch")
+
+@enduml
