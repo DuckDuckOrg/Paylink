@@ -1,0 +1,31 @@
+name: Set up backend
+description: Check out the repository and prepare the Node backend for CI checks.
+
+runs:
+  using: composite
+  steps:
+    - name: Check out repository
+      uses: actions/checkout@v7
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version-file: backend/.nvmrc
+        cache: npm
+        cache-dependency-path: backend/package-lock.json
+
+    - name: Install dependencies from lockfile
+      shell: bash
+      env:
+        DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+      run: |
+        cd backend
+        npm ci
+
+    - name: Generate Prisma client
+      shell: bash
+      env:
+        DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+      run: |
+        cd backend
+        npm run prisma:generate
