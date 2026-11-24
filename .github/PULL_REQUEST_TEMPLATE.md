@@ -9,4 +9,4 @@
 - [ ] `npm test` passes
 - [ ] `./scripts/verification/verify.sh` passes when Docker is available
 - [ ] No `.env`, credentials, or build artifacts are committed
-- [ ] The CI `ci` check is green
+- [ ] The CI `build` check is green

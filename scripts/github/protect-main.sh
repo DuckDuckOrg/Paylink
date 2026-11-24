@@ -16,7 +16,7 @@ gh api --method PUT "repos/$OWNER/$REPO/branches/main/protection" --input - <<'J
 {
   "required_status_checks": {
     "strict": true,
-    "contexts": ["ci"]
+    "contexts": ["build"]
   },
   "enforce_admins": true,
   "required_pull_request_reviews": {
@@ -36,4 +36,4 @@ JSON
 
 echo 'Branch protection applied.'
 echo 'Verify it in GitHub: Settings -> Branches -> main (look for a shield icon).'
-echo 'The "ci" check must have run at least once on main before it can be required.'
+echo 'The "build" check must have run at least once on main before it can be required.'

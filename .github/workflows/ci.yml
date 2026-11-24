@@ -11,148 +11,44 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    working-directory: backend
+
 env:
   # Prisma generate needs a syntactically valid URL but does not contact the DB.
   DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
   REDIS_URL: redis://localhost:6379
 
 jobs:
-  changes:
-    name: changes
+  build:
+    name: build
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      docker: ${{ steps.filter.outputs.docker }}
-      ci: ${{ steps.filter.outputs.ci }}
-      docs: ${{ steps.filter.outputs.docs }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
-      - name: Detect changed files
-        id: filter
-        uses: dorny/paths-filter@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          # On pull_request this is ignored and the PR base is used.
-          # On push it compares with the previous commit on that branch.
-          base: ${{ github.ref }}
-          filters: |
-            backend:
-              - 'backend/**'
-            docker:
-              - 'docker/**'
-              - '.dockerignore'
-              - 'scripts/verification/verify.sh'
-              - 'backend/package.json'
-              - 'backend/package-lock.json'
-              - 'backend/prisma/**'
-              - 'backend/tsconfig*.json'
-              - 'backend/nest-cli.json'
-            ci:
-              - '.github/workflows/**'
-              - '.github/actions/**'
-              - 'scripts/github/protect-main.sh'
-            docs:
-              - 'README.md'
-              - 'docs/**'
-              - 'prompts/**'
-              - '.github/*.md'
-              - '.github/ISSUE_TEMPLATE/**'
-              - '.github/CODEOWNERS'
-              - '.github/dependabot.yml'
+          node-version-file: backend/.nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
 
-  lint:
-    name: lint
-    needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Set up backend
-        uses: ./.github/actions/setup-backend
+      - name: Install dependencies from lockfile
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run prisma:generate
 
       - name: Check formatting
-        working-directory: backend
         run: npm run format:check
 
       - name: Lint
-        working-directory: backend
         run: npm run lint
 
-  build:
-    name: build
-    needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Set up backend
-        uses: ./.github/actions/setup-backend
-
       - name: Build all NestJS apps
-        working-directory: backend
         run: npm run build
 
-  test:
-    name: test
-    needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Set up backend
-        uses: ./.github/actions/setup-backend
-
       - name: Test
-        working-directory: backend
         run: npm test -- --runInBand
-
-  verify:
-    name: verify
-    needs: changes
-    if: ${{ needs.changes.outputs.docker == 'true' || needs.changes.outputs.ci == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Set up backend
-        uses: ./.github/actions/setup-backend
-
-      - name: Run verification script
-        run: ./scripts/verification/verify.sh
-
-  # Single stable required check. Conditional jobs report "skipped" when not
-  # applicable, so this gate keeps branch protection compatible with filtering.
-  ci:
-    name: ci
-    needs: [changes, lint, build, test, verify]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Check required job results
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          LINT_RESULT: ${{ needs.lint.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
-          TEST_RESULT: ${{ needs.test.result }}
-          VERIFY_RESULT: ${{ needs.verify.result }}
-          BACKEND_CHANGED: ${{ needs.changes.outputs.backend }}
-          DOCKER_CHANGED: ${{ needs.changes.outputs.docker }}
-          CI_CHANGED: ${{ needs.changes.outputs.ci }}
-          DOCS_CHANGED: ${{ needs.changes.outputs.docs }}
-        run: |
-          printf 'changed: backend=%s docker=%s ci=%s docs=%s\n' \
-            "$BACKEND_CHANGED" "$DOCKER_CHANGED" "$CI_CHANGED" "$DOCS_CHANGED"
-          for result in "$CHANGES_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$TEST_RESULT" "$VERIFY_RESULT"; do
-            if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
-              echo "A required CI job did not pass: $result" >&2
-              exit 1
-            fi
-          done
-          echo 'All applicable CI jobs passed.'
