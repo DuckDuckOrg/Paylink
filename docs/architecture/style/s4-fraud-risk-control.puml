@@ -1,0 +1,26 @@
+@startuml s4-fraud-risk-control
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+LAYOUT_WITH_LEGEND()
+title S4 - Fraud & Risk Control Subsystem
+
+Container_Ext(pay, "Payment Processing", "Calls check()")
+Container_Ext(acct, "Accounts & Wallet", "Tier/block status")
+ContainerDb_Ext(redis, "Cache", "Velocity counters")
+ContainerDb_Ext(coredb, "Core Database", "Daily total, limit config")
+
+Container_Boundary(core, "PayLink Core Service") {
+  Component(pipe, "Fraud Check Pipeline", "Module", "Configurable filter chain")
+  Component(f1, "Blocked Account Check", "Filter", "Reject blocked")
+  Component(f2, "Amount & Tier Limit Check", "Filter", "Min/max/single/daily")
+  Component(f3, "Velocity Check", "Filter", "6th/60s -> durable block 10m")
+}
+Rel(pay, pipe, "C-21: check(paymentContext)")
+Rel(pipe, f1, "C-35: apply")
+Rel(pipe, f2, "C-36: apply")
+Rel(pipe, f3, "C-37: apply")
+Rel(f1, acct, "C-38: isBlocked")
+Rel(f2, acct, "C-39: getTier")
+Rel(f2, coredb, "C-40: daily total/limits", "SQL")
+Rel(f3, redis, "C-41: increment 60s", "Redis")
+Rel(f3, acct, "C-42: blockAccount")
+@enduml

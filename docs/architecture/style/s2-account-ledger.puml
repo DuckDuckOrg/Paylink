@@ -1,0 +1,27 @@
+@startuml s2-account-ledger
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+LAYOUT_WITH_LEGEND()
+title S2 - Account & Ledger Subsystem
+
+Container_Ext(gateway, "API Gateway", "Authorized requests")
+System_Ext(card, "Simulated Card Gateway", "Card top-up")
+ContainerDb_Ext(coredb, "Core Database", "ACID")
+
+Container_Boundary(core, "PayLink Core Service") {
+  Component(api, "Core API", "REST controllers", "Routes wallet requests")
+  Component(acct, "Accounts & Wallet", "Module", "Register, tier, top-up, block, refund")
+  Component(ledger, "Ledger", "Module", "Append-only entries, hold/settle/release")
+  Component(cardc, "Card Gateway Client", "Adapter", "Authorize top-up")
+  Component(audit, "Audit Trail", "Module", "Who/when/why")
+}
+Rel(gateway, api, "C-05: authorized", "REST/JSON")
+Rel(api, acct, "C-18: wallet ops")
+Rel(acct, ledger, "C-10: postEntry/getBalances")
+Rel(acct, cardc, "C-11: authorizeTopUp")
+Rel(acct, audit, "C-12: record")
+Rel(ledger, audit, "C-14: record money movement")
+Rel(acct, coredb, "C-13: account tables", "SQL")
+Rel(ledger, coredb, "C-15: ledger entries/balances", "SQL")
+Rel(audit, coredb, "C-17: audit records", "SQL")
+Rel(cardc, card, "C-16: authorize", "HTTPS/JSON")
+@enduml

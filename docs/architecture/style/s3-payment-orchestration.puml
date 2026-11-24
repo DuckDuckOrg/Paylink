@@ -1,0 +1,36 @@
+@startuml s3-payment-orchestration
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+LAYOUT_WITH_LEGEND()
+title S3 - Payment Orchestration Subsystem
+
+Container_Ext(gateway, "API Gateway", "Authorized requests")
+Container_Ext(hub, "Integration Hub", "Biller calls")
+ContainerQueue_Ext(broker, "Message Broker", "Async results/events")
+ContainerDb_Ext(redis, "Cache", "Idempotency keys")
+ContainerDb_Ext(coredb, "Core Database", "Payments/outbox/retry")
+
+Container_Boundary(core, "PayLink Core Service") {
+  Component(api, "Core API", "REST controllers", "Payment endpoints")
+  Component(pay, "Payment Processing", "Module", "Orchestrate inquiry/pay")
+  Component(sm, "Payment State Machine", "Module", "Legal transitions only")
+  Component(idem, "Idempotency Store", "Module", "Durable record + Redis cache")
+  Component(fees, "Fees & Commissions", "Module", "Fees, promo, commission")
+  Component(unk, "Unknown Resolver", "Worker", "1/5/15 min + T+1/T+2 escalation")
+  Component(async, "Async Result Listener", "Worker", "Apply broker results")
+  Component(sched, "Scheduler", "Timer", "Tick")
+}
+Rel(gateway, api, "C-05")
+Rel(api, pay, "C-19: inquire/pay/search")
+Rel(pay, idem, "C-20: get/put")
+Rel(pay, sm, "C-24: transition")
+Rel(pay, fees, "C-22: calculate")
+Rel(pay, hub, "C-26: inquire/pay", "REST/JSON")
+Rel(pay, coredb, "C-27: payment+history+ledger+audit+outbox+idem", "SQL")
+Rel(idem, redis, "C-28: cache only", "Redis")
+Rel(pay, unk, "C-75: scheduleRequery")
+Rel(sched, unk, "C-32: runDue")
+Rel(unk, hub, "C-30: queryStatus", "REST/JSON")
+Rel(unk, pay, "C-31: applyResult")
+Rel(broker, async, "C-33: async result", "AMQP")
+Rel(async, pay, "C-34: applyResult")
+@enduml

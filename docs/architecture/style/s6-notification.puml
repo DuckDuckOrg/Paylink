@@ -1,0 +1,29 @@
+@startuml s6-notification
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+LAYOUT_WITH_LEGEND()
+title S6 - Notification Subsystem (Style)
+
+ContainerQueue_Ext(broker, "Message Broker", "Payment/OTP events")
+ContainerDb_Ext(coredb, "Core Database", "Outbox table")
+System_Ext(notifgw, "SMS & Push Gateway", "External delivery")
+
+Container_Boundary(notif, "Notification Subsystem") {
+  Component(outbox, "Outbox Relay", "Worker", "Publish pending outbox events")
+  Component(consumer, "Event Consumer", "Worker", "Dedup and create tasks")
+  Component(tpl, "Template Renderer", "Component", "Build SMS/push text")
+  Component(sender, "SMS & Push Sender", "Adapter", "Send via gateway")
+  Component(retry, "Retry Handler", "Component", "3 retries, backoff, undelivered")
+  ComponentDb(log, "Notification Log", "Data store", "Delivery status, dedup key")
+}
+
+Rel(outbox, coredb, "C-58: read pending", "SQL")
+Rel(outbox, broker, "C-59: publish events", "AMQP")
+Rel(broker, consumer, "C-60: consume events", "AMQP")
+Rel(consumer, tpl, "C-61: render")
+Rel(consumer, log, "C-62: record task", "SQL")
+Rel(consumer, sender, "C-63: send")
+Rel(sender, notifgw, "C-64: gateway call", "HTTPS/API")
+Rel(sender, retry, "C-65: failure")
+Rel(retry, sender, "C-66: retry")
+Rel(retry, log, "C-67: update status", "SQL")
+@enduml

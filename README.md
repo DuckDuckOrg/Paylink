@@ -158,6 +158,10 @@ Settings steps and `scripts/github/protect-main.sh` for the CLI equivalent.
 Protection is **not** active until an admin applies it in GitHub and verifies
 it there.
 
+## Documentation
+
+Phase 1 requirements are in `docs/requirements.md` and exported as `docs/requirements.pdf`.
+
 ## Benchmarking the Docker changes
 
 ```bash
