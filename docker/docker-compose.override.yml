@@ -12,3 +12,28 @@ services:
       - /app/node_modules
     environment:
       NODE_ENV: development
+
+  # Interactive shell with the full development toolchain (npm, tsx, Prisma).
+  # Profile-gated so it is never started by `up`; use `run --rm shell`.
+  shell:
+    profiles: [tools]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: development
+    # Default bridge keeps this container off paylink-net, so verify.sh's
+    # `compose down -v` can remove that network cleanly. Health checks run
+    # inside core-service instead of via host.docker.internal.
+    working_dir: /app
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://paylink:paylink@postgres:5432/paylink?schema=public
+      REDIS_URL: redis://redis:6379
+      VERIFY_HEALTH_MODE: exec
+    volumes:
+      - ..:/app
+      - /app/node_modules
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    stdin_open: true
+    tty: true
+    command: bash

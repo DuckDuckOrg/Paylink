@@ -4,6 +4,27 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
 COMPOSE_FILE="$ROOT_DIR/docker/docker-compose.yml"
+# Host runs fetch localhost directly. Inside the shell, health checks are
+# executed inside core-service, which works on any Docker host (including
+# rootless, where host.docker.internal cannot reach published ports).
+HEALTH_URL="${VERIFY_HEALTH_URL:-http://localhost:3000}"
+
+health_request() {
+  local path="$1"
+  local show_body="$2"
+  local script
+  if [ "$show_body" = true ]; then
+    script="fetch('$HEALTH_URL$path').then(r => r.text()).then(t => console.log('GET $path ->', t))"
+  else
+    script="fetch('$HEALTH_URL$path').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  fi
+
+  if [ "${VERIFY_HEALTH_MODE:-url}" = exec ]; then
+    docker compose -f "$COMPOSE_FILE" exec -T core-service node -e "$script"
+  else
+    node -e "$script"
+  fi
+}
 
 printf '\n== format check ==\n'
 (cd "$BACKEND_DIR" && npm run format:check)
@@ -39,7 +60,7 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
 
   ready=false
   for _ in $(seq 1 45); do
-    if node -e "fetch('http://localhost:3000/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
+    if health_request /health/ready false 2>/dev/null; then
       ready=true
       break
     fi
@@ -52,7 +73,7 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     exit 1
   fi
 
-  node -e "fetch('http://localhost:3000/health').then(r => r.text()).then(t => console.log('GET /health ->', t))"
+  health_request /health true
 else
   printf '\nDocker daemon unavailable; skipped compose smoke test.\n'
 fi

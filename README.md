@@ -84,6 +84,37 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.override.ym
 Because `-f` is used, the override file is **not** loaded implicitly — pass it
 explicitly as shown.
 
+### Interactive shell (npm available)
+
+The `shell` service uses the `development` stage, so npm, the full dependency
+tree and the source bind mount are all available without installing anything on
+the host. It is profile-gated, so `up` never starts it.
+
+```bash
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.override.yml \
+  --profile tools run --rm shell
+```
+
+Inside the shell you can run `npm ci`, `npm test`, `npm run lint`,
+`npx prisma generate`, `npm run start:dev`, or even
+`./scripts/verification/verify.sh` (bash, the Docker CLI and the socket are
+available). Type `exit` (or press Ctrl-D) to leave; with `--rm` the container is
+removed automatically.
+
+On a rootless Docker host the socket is usually user-owned; set `DOCKER_SOCKET`
+so the smoke test can reach it:
+
+```bash
+DOCKER_SOCKET=/run/user/$(id -u)/docker.sock \
+  docker compose -f docker/docker-compose.yml -f docker/docker-compose.override.yml \
+  --profile tools run --rm shell
+```
+
+`verify.sh` checks `localhost:3000` when run on the host. The `shell` service
+sets `VERIFY_HEALTH_MODE=exec`, so its health checks run inside `core-service`
+instead — this works on rootless hosts where `host.docker.internal` cannot reach
+published ports.
+
 ### Rebuild / restart only the app
 
 `--no-deps` is the key flag: it prevents Compose from recreating Postgres or
