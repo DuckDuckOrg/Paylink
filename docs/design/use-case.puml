@@ -11,10 +11,8 @@ left to right direction
 actor "Customer" as Customer
 actor "Basic Customer" as BasicCustomer
 actor "Verified Customer" as VerifiedCustomer
-actor "Agent-assisted Customer" as AgentAssistedCustomer
 Customer <|-- BasicCustomer
 Customer <|-- VerifiedCustomer
-Customer <|-- AgentAssistedCustomer
 
 actor "Retail Agent" as RetailAgent
 actor "Admin" as Admin
@@ -100,6 +98,8 @@ Admin -- UC28
 SupportEmployee -- UC20
 SupportEmployee -- UC21
 SupportEmployee -- UC26
+SupportEmployee -- UC27
+FinanceOperator -- UC26
 
 ' ---- Oversight / internal roles ----------------------------
 Regulator -- UC05
@@ -171,7 +171,7 @@ end note
 note right of UC14
   FR-14 / FR-30: signature, nonce and
   timestamp verified; dedup by durable
-  (biller, event_id); stale callbacks
+  (biller_id, event_id); stale callbacks
   never change settled state.
 end note
 

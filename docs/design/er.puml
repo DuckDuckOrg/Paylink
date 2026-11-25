@@ -8,7 +8,9 @@ title Entity-Relationship Diagram - PayLink Wallet & Bill Payment Database
 '   WALLET_BALANCE_PROJECTION is a rebuildable cache, never authoritative.
 ' - Every state transition writes history + ledger + audit + outbox
 '   + idempotency record in one ACID transaction (CAS on state_version).
-' - Every financial event table carries payment_ref and audit_id FKs.
+' - Every payment-linked financial event table carries payment_ref
+'   and audit_id FKs; audit-only rows (auth events, blocks with no
+'   payment) carry actor/entity references instead.
 ' - Core DB unique constraints are authoritative; Redis is cache only.
 ' -------------------------------------------------------------------
 skinparam shadowing false
@@ -59,6 +61,8 @@ entity "Account Block" as ACCOUNT_BLOCK {
   subject_type : ENUM(CUSTOMER,AGENT)
   customer_id : UUID <<FK>>
   agent_id : UUID <<FK>>
+  causing_payment_ref : VARCHAR(40) <<FK>>
+  audit_id : UUID <<FK>>
   reason_code : VARCHAR(40)
   reason_text : VARCHAR(255)
   blocked_until : TIMESTAMP
@@ -319,6 +323,7 @@ entity "Payment" as PAYMENT {
   created_at : TIMESTAMP
   updated_at : TIMESTAMP
   completed_at : TIMESTAMP
+  refund_deadline : TIMESTAMP
 }
 
 entity "Payment State History" as PAYMENT_STATE_HISTORY {
@@ -357,10 +362,12 @@ entity "Idempotency Record" as IDEMPOTENCY_RECORD {
   idempotency_key : VARCHAR(120)
   payload_hash : CHAR(64)
   response_snapshot : JSON
+  response_status : INTEGER
   status : ENUM(IN_FLIGHT,COMPLETED,CONFLICT)
   payment_ref : VARCHAR(40) <<FK>>
-  created_at : TIMESTAMP
-  expires_at : TIMESTAMP
+  started_at : TIMESTAMP
+  completed_at : TIMESTAMP
+  retention_until : TIMESTAMP
 }
 
 ' ===================================================================
@@ -384,9 +391,11 @@ entity "Biller Event" as BILLER_EVENT {
   * biller_id : UUID <<PK, FK>>
   * event_id : VARCHAR(80) <<PK>>
   --
-  nonce : VARCHAR(80)
+  nonce : VARCHAR(80) <<UQ>>
   payload_hash : CHAR(64)
   payment_ref : VARCHAR(40) <<FK>>
+  event_at : TIMESTAMP
+  signature_verified_at : TIMESTAMP
   status : ENUM(RECEIVED,CONSUMED,IGNORED,DISCREPANCY)
   received_at : TIMESTAMP
   consumed_at : TIMESTAMP
@@ -422,9 +431,12 @@ entity "Refund Request" as REFUND_REQUEST {
   --
   payment_ref : VARCHAR(40) <<FK>>
   requested_by_customer_id : UUID <<FK>>
+  prior_state : VARCHAR(24)
+  refund_deadline : TIMESTAMP
   reason : VARCHAR(255)
   status : ENUM(REQUESTED,APPROVED,REJECTED)
   approval_id : VARCHAR(80) <<UQ>>
+  decision_id : VARCHAR(80) <<UQ>>
   approved_by_staff_id : UUID <<FK>>
   audit_id : UUID <<FK>>
   requested_at : TIMESTAMP
@@ -504,6 +516,7 @@ entity "Audit Record" as AUDIT_RECORD {
 entity "Outbox Event" as OUTBOX_EVENT {
   * event_id : UUID <<PK>>
   --
+  * sequence_no : BIGINT <<UQ>>
   payment_ref : VARCHAR(40) <<FK>>
   event_type : VARCHAR(60)
   aggregate_type : VARCHAR(60)
@@ -553,6 +566,7 @@ CUSTOMER |o--o{ WALLET : "owns"
 AGENT |o--o{ WALLET : "float account"
 CUSTOMER |o--o{ ACCOUNT_BLOCK : "subject of"
 AGENT |o--o{ ACCOUNT_BLOCK : "subject of"
+PAYMENT |o--o{ ACCOUNT_BLOCK : "triggers"
 STAFF_USER |o--o{ ACCOUNT_BLOCK : "blocks / unblocks"
 
 ' Wallets and ledger
@@ -613,7 +627,7 @@ BILLER ||--o{ PAYMENT : "receives"
 BILLER_SERVICE ||--o{ PAYMENT : "billed service"
 PAYMENT ||--|{ PAYMENT_STATE_HISTORY : "state history"
 PAYMENT ||--o{ PAYMENT_RETRY : "scheduled retries"
-PAYMENT |o--|| IDEMPOTENCY_RECORD : "deduplicated by"
+PAYMENT |o--o{ IDEMPOTENCY_RECORD : "deduplicated by"
 
 ' Biller interaction and batch finality
 BILLER ||--o{ BILLER_CALL : "adapter calls"
@@ -663,6 +677,25 @@ note right of WALLET_BALANCE_PROJECTION
   Rebuildable cache only; never a source of truth.
   available_egp / held_egp are DECIMAL(14,2) snapshots
   rebuilt by replaying LEDGER_LINE rows in order.
+  Read and refreshed inside the same locked ACID
+  transaction as the hold or release (A15); no
+  eligibility decision reads it outside that lock.
+end note
+
+note right of OUTBOX_EVENT
+  sequence_no is globally unique (UQ) and monotonic
+  from a Core DB sequence. The relay publishes in
+  sequence_no order and commits its checkpoint only
+  after broker acknowledgement; delivery is
+  at-least-once and consumers deduplicate by event_id.
+end note
+
+note right of ACCOUNT_BLOCK
+  Manual blocks name the support staff actor; system
+  blocks use STAFF_USER(role = SYSTEM) and an audit
+  record with actor_label system:<worker>. The block
+  carries audit_id plus causing_payment_ref when a
+  payment caused it.
 end note
 
 note right of LEDGER_TRANSACTION
@@ -711,6 +744,11 @@ note right of PAYMENT
   call, callback, ledger line, audit row and lookup.
   quote_id is the only pricing link; the fee-rule
   version is snapshotted on QUOTE.
+  refund_deadline bounds T15/T16; it is set at
+  completion/failure and refreshed on late capture.
+  Closed is derived (state in Completed/Failed,
+  now > refund_deadline, no open REFUND_REQUEST)
+  and is never stored as a state.
 end note
 
 note right of QUOTE
@@ -720,21 +758,32 @@ note right of QUOTE
 end note
 
 note right of IDEMPOTENCY_RECORD
-  Durable in Core DB and written with the first payment
-  commit; Redis is only a non-authoritative cache.
-  Payload hash conflict is rejected, never overwritten.
+  Durable in Core DB. The unique insert claims the key
+  (IN_FLIGHT) before work starts; completion stores the
+  status/body snapshot and COMPLETED in the same commit
+  as the domain effect. A different payload hash is a
+  CONFLICT and never overwrites the original. Refund no-op
+  explanations are stored here so replays return the same
+  answer. retention_until is a compliance date, not a TTL;
+  Redis may evict, the Core DB row may not.
 end note
 
 note right of BILLER_EVENT
-  Durable UQ (biller_id, event_id) deduplicates signed
-  callbacks. A stale success on a released payment
-  becomes a RECONCILIATION_DISCREPANCY, never a credit.
+  Durable UQ (biller_id, event_id) is the intake gate: the
+  row and its outbox event commit once before 200 is
+  returned. Consumption marks CONSUMED in the state-change
+  transaction; duplicate, stale or illegal events become
+  IGNORED or DISCREPANCY, never a credit.
 end note
 
 note right of REFUND_REQUEST
-  T15/T16 open the request; T17 approves it and T18
-  rejects it back to the prior terminal state. approval_id
-  is a unique durable decision id for dedup.
+  T15/T16 open the request inside refund_deadline;
+  T17 approves it and T18 rejects it back to prior_state.
+  The window gates opening a request, not the support
+  decision. A REJECTED request does not block a new
+  request while refund_deadline is open; only one request
+  may be REQUESTED at a time. approval_id is a unique
+  durable decision id for dedup.
 end note
 
 note right of REFUND_RECORD
@@ -767,10 +816,12 @@ end note
 note as IntegrityAndIndexes
   UQ / indexes (Core DB is authoritative):
   PAYMENT: PK(payment_ref), IDX(customer_id,created_at DESC),
-    IDX(biller_id,state,created_at), IDX(state,updated_at), IDX(quote_id)
+    IDX(biller_id,state,created_at), IDX(state,updated_at),
+    IDX(state,refund_deadline), IDX(quote_id)
   IDEMPOTENCY_RECORD: UQ(actor_type,actor_id,endpoint,idempotency_key),
-    IDX(expires_at)
-  BILLER_EVENT: UQ(biller_id,event_id), IDX(payment_ref,status)
+    IDX(status,started_at), IDX(retention_until)
+  BILLER_EVENT: UQ(biller_id,event_id), UQ(nonce),
+    IDX(payment_ref,status), IDX(status,received_at)
   LEDGER_LINE: IDX(transaction_id), IDX(ledger_account_id,sequence_no)
   LEDGER_TRANSACTION: UQ(reference), IDX(payment_ref), IDX(audit_id)
   FUND_HOLD: UQ(payment_ref), IDX(wallet_id,status)
@@ -779,7 +830,8 @@ note as IntegrityAndIndexes
   AGENT_COMMISSION: UQ(payment_ref) WHERE status = ACCRUED,
     IDX(agent_id,accrued_at), IDX(reversal_of)
   REFUND_REQUEST: UQ(payment_ref) WHERE status = REQUESTED,
-    UQ(approval_id), IDX(requested_by_customer_id,requested_at)
+    UQ(approval_id), UQ(decision_id),
+    IDX(requested_by_customer_id,requested_at)
   REFUND_RECORD: UQ(payment_ref,refund_type), IDX(refund_request_id)
   SETTLEMENT_RECORD: UQ(biller_id,business_date,file_name), IDX(status)
   RECONCILIATION_RUN: UQ(biller_id,business_date,run_no),
@@ -787,10 +839,12 @@ note as IntegrityAndIndexes
   RECONCILIATION_DISCREPANCY: IDX(run_id,status),
     IDX(settlement_record_id), UQ(payment_ref,discrepancy_type,run_id)
   DAILY_ALLOWANCE: PK(customer_id,business_date), IDX(limit_rule_id)
-  OUTBOX_EVENT: IDX(status,occurred_at), IDX(payment_ref)
+  OUTBOX_EVENT: UQ(sequence_no), IDX(status,sequence_no),
+    IDX(status,occurred_at), IDX(payment_ref)
   NOTIFICATION_TASK: UQ(dedup_key), IDX(status,next_due_at)
   NOTIFICATION_DELIVERY: IDX(notification_id,attempt_no), IDX(event_id)
-  ACCOUNT_BLOCK: IDX(subject_type,customer_id,agent_id,active)
+  ACCOUNT_BLOCK: IDX(subject_type,customer_id,agent_id,active),
+    IDX(causing_payment_ref), IDX(audit_id)
   AUDIT_RECORD: IDX(payment_ref,occurred_at),
     IDX(actor_type,actor_id,occurred_at), IDX(retention_until)
 end note
@@ -817,6 +871,23 @@ note as DesignAssumptions
   Core DB constraints are the source of truth.
   [ASSUMPTION] AUDIT_RECORD.retention_until is set when the row is
   written, using the regulator-configured retention window.
+  [ASSUMPTION] "Closed" is derived from Completed/Failed,
+  refund_deadline and open REFUND_REQUEST rows; no Closed
+  state is persisted. A rejected request can be resubmitted
+  while refund_deadline remains open.
+  [ASSUMPTION] IDEMPOTENCY_RECORD.retention_until is a
+  compliance retention date, not a TTL. Cleanup never removes
+  a row still needed for replay, dedup or dispute.
+  [ASSUMPTION] WALLET_BALANCE_PROJECTION is refreshed from
+  ledger lines inside the same locked transaction as the
+  movement; it is never used as an eligibility source
+  outside that lock.
+  [ASSUMPTION] OUTBOX_EVENT.sequence_no is a global Core DB
+  sequence with a uniqueness constraint; the relay publishes
+  in that order and checkpoints after publish acknowledgement.
+  [ASSUMPTION] BILLER_EVENT is inserted by Webhook Ingress
+  before acknowledgement; RECEIVED means durable intake only,
+  not a financial effect.
 end note
 
 @enduml

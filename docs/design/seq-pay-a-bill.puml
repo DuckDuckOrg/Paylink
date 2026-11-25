@@ -7,6 +7,7 @@ participant "Core Service" as Core
 participant "Payment Processing" as PP
 participant "Wallet / Ledger" as Ledger
 database "Core Database" as DB
+queue "Message Broker" as MQ
 participant "Biller Integration Hub" as Hub
 participant "External Biller\nElectroCo / AquaCo / TopUpNet / NetCo" as Biller
 participant "Notification Worker" as Notify
@@ -47,19 +48,27 @@ else no durable record
     PP -> DB : blocked-account filter (durable block state)
     PP -> DB : amount filter 5.00-10,000.00 EGP; tier daily 5,000 / 30,000 via atomically locked per-customer counter
     PP -> DB : velocity filter: 6th accepted attempt in rolling 60 s blocks 10 min; retries and rejected attempts excluded
-    PP -> Ledger : get ledger-derived available and held; check available >= quoted total
-    Ledger --> PP : available, held
     PP -> PP : recheck quote not expired (Egypt-local 5-minute window)
 
-    alt any guard fails (blocked, limit, velocity, expired quote, insufficient funds)
+    alt blocked, limit, velocity or quote expired
         PP -> DB : T3 atomic commit: CAS (paymentRef, Initiated) -> Rejected; reason; history; audit; outbox; no ledger line
         PP --> Core : Rejected (reason; re-quote required if quote expired)
         Core --> GW : Rejected
         GW --> Customer : Rejected with reason - no funds moved
-    else all guards pass
-        PP -> Ledger : prepare double-entry hold lines for quotedTotal in current transaction
-        Ledger --> PP : hold lines (wallet debited, hold credited, exact EGP DECIMAL(14,2))
-        PP -> DB : T2 atomic commit: CAS (paymentRef, Initiated) -> FundsHeld; hold lines; reserve daily allowance on locked counter; history; audit; outbox; idempotency update
+    else pre-checks pass
+        PP -> DB : start T2/T3 transaction; lock WALLET, LEDGER_ACCOUNT and WALLET_BALANCE_PROJECTION in fixed order
+        PP -> Ledger : inside lock: derive available and held from ledger lines; check available >= quoted total
+        Ledger --> PP : available, held from ledger - no unlocked projection read
+        alt insufficient funds
+            PP -> DB : T3 atomic commit: CAS (paymentRef, Initiated) -> Rejected; reason; history; audit; outbox; no ledger line; release locks
+            PP --> Core : Rejected (insufficient funds)
+            Core --> GW : Rejected
+            GW --> Customer : Rejected with reason - no funds moved
+        else sufficient funds
+            PP -> Ledger : prepare double-entry hold lines for quotedTotal in same transaction
+            Ledger --> PP : hold lines (wallet debited, hold credited, exact EGP DECIMAL(14,2))
+            PP -> DB : T2 atomic commit: CAS (paymentRef, Initiated) -> FundsHeld; hold lines; refresh WALLET_BALANCE_PROJECTION (available_egp, held_egp, source_position, rebuilt_at) from ledger in same transaction; reserve daily allowance on locked counter; history; audit; outbox; idempotency update; release locks
+            PP --> Core : FundsHeld (projection refreshed under lock)
 
         == 4. Dispatch after both commits (T4) ==
 
@@ -125,24 +134,37 @@ else no durable record
             Hub -> Biller : submit payment (paymentRef, amount) - 10 s submission timeout
             Biller --> Hub : accepted - pending, no final answer
             Hub --> PP : submission accepted - state stays SentToBiller, funds held
-            Biller -> GW : signed callback (biller, event_id, signature, nonce, timestamp)
-            GW -> DB : verify signature, nonce freshness, timestamp and durable replay store
-            alt valid first occurrence and transition legal from SentToBiller
-                GW -> Hub : forward verified callback
-                Hub --> PP : callback result
-                alt success callback
-                    PP -> Ledger : prepare settle: hold to clearing, capture max(0.015 x amount, 1.00 EGP) fee, accrue 40% of collected service fee if agent-assisted
-                    Ledger --> PP : double-entry settlement lines
-                    PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settle lines; fee; commission if agent; consume event ID; history; audit; outbox
-                    PP --> Core : Completed
-                else failure callback
-                    PP -> Ledger : prepare releaseHold(reference)
-                    Ledger --> PP : release lines
-                    PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); consume event ID; history; audit; outbox
-                    PP --> Core : Failed
+            Biller -> GW : POST callback (exact raw body; biller_id, event_id, signature, nonce, timestamp)
+            GW -> GW : verify signature over raw bytes, timestamp skew <= 5 min and nonce format
+            alt invalid signature, stale timestamp or missing nonce
+                GW --> Biller : 401/400 reject - no intake, no money movement
+                GW -> DB : audit rejected callback (no BILLER_EVENT row)
+            else valid callback
+                GW -> DB : durable intake + outbox, one commit: INSERT BILLER_EVENT (biller_id,event_id,nonce,event_at,payload_hash,status=RECEIVED) ON CONFLICT DO NOTHING
+                alt row inserted (first delivery)
+                    GW --> Biller : 200 OK after durable intake (financial effect not yet applied)
+                    DB -> MQ : outbox relay publishes callback.received(eventId)
+                    MQ -> PP : applyResult(eventId)
+                    PP -> DB : read BILLER_EVENT FOR UPDATE + payment; require status=RECEIVED
+                    alt transition legal from current state and event_at not older than applied status
+                        alt success callback
+                            PP -> Ledger : prepare settle: hold to clearing, capture max(0.015 x amount, 1.00 EGP) fee, accrue 40% of collected service fee if agent-assisted
+                            Ledger --> PP : double-entry settlement lines
+                            PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settle lines; fee; commission if agent; BILLER_EVENT status=CONSUMED + consumed_at; history; audit; outbox
+                            PP --> Core : Completed
+                        else failure callback
+                            PP -> Ledger : prepare releaseHold(reference)
+                            Ledger --> PP : release lines
+                            PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); BILLER_EVENT status=CONSUMED + consumed_at; history; audit; outbox
+                            PP --> Core : Failed
+                        end
+                    else duplicate consumed, stale event_at or illegal transition
+                        PP -> DB : atomic commit: BILLER_EVENT -> IGNORED or DISCREPANCY; audit; no money movement
+                    end
+                else duplicate UQ(biller_id,event_id)
+                    GW --> Biller : 200 OK idempotent acknowledgement (no re-processing)
+                    GW -> DB : audit replay; flag DISCREPANCY if payload_hash differs
                 end
-            else replay, bad signature or stale after terminal state
-                GW -> DB : ignore event; audit rejection; flag reconciliation discrepancy (no money movement)
             end
             opt no callback and status queried
                 PP -> Hub : queryStatus(paymentRef)
@@ -210,7 +232,7 @@ else no durable record
                     Ledger --> PP : double-entry settlement lines
                     PP -> DB : T10 atomic commit: CAS (paymentRef, Unknown) -> Completed; settle lines; fee; commission; consume callback event ID; history; audit; outbox
                     PP --> Core : Completed
-                else explicit refusal found
+                else explicit refusal or proof of non-payment found
                     PP -> Ledger : prepare releaseHold(reference)
                     Ledger --> PP : release lines
                     PP -> DB : T11 atomic commit: CAS (paymentRef, Unknown) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
@@ -219,13 +241,7 @@ else no durable record
                     PP -> DB : T9 atomic commit: CAS (paymentRef, Unknown) -> Unknown with attempt+1 and nextDue; history; audit; retry state - funds stay held
                 end
             end
-            opt still Unknown at T+1 with no payment confirmed
-                PP -> Ledger : prepare releaseHold(reference)
-                Ledger --> PP : release lines
-                PP -> DB : T11 atomic commit: CAS (paymentRef, Unknown) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
-                PP --> Core : Failed
-            end
-            opt still unresolved after T+1
+            opt no proof of payment or non-payment by T+1
                 PP -> DB : support escalation record with audit; state Unknown; funds stay held; never auto-released
             end
         end
@@ -248,6 +264,7 @@ else no durable record
         Core --> GW : resolved or pending state with paymentRef
         GW --> Customer : response: state + paymentRef
     end
+end
 end
 
 note over Customer, Core
@@ -276,6 +293,15 @@ note over PP, DB
   is legal from the current state.
 end note
 
+note over GW, DB
+  FR-14 / FR-30 / C8: 200 means durable intake only.
+  The unique (biller_id,event_id) insert is the dedup
+  gate; the event is consumed in the T5/T6 state-change
+  commit. Duplicate or concurrent deliveries return the
+  same 200 without a second financial effect. Redis is
+  cache only.
+end note
+
 note over PP, DB
   FR-16 / FR-18 / FR-19: fees are 2.50 EGP flat for
   ElectroCo and AquaCo, max(0.015 x amount, 1.00) for
@@ -292,7 +318,7 @@ note over Ledger, Biller
   The same paymentRef is reused in every biller call,
   callback, ledger line, audit record and support lookup.
   Failure is a hold reversal plus RefundRecord(HOLD_RELEASE),
-  never a second credit. Live holds resolve by T+1 and
+  never a second credit. Live holds resolve or escalate by T+1 and
   NetCo by T+2; unresolved holds escalate to support with
   audit and are never auto-released.
 end note

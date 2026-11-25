@@ -17,6 +17,18 @@ printf '\n== build ==\n'
 printf '\n== unit tests ==\n'
 (cd "$BACKEND_DIR" && npm test -- --runInBand)
 
+printf '\n== diagram syntax ==\n'
+if command -v plantuml >/dev/null 2>&1; then
+  mapfile -d '' diagrams < <(find "$ROOT_DIR/docs" -type f -name '*.puml' -print0 | sort -z)
+  if [ "${#diagrams[@]}" -gt 0 ]; then
+    plantuml -checkonly "${diagrams[@]}"
+  else
+    printf 'No .puml files found; skipped diagram syntax check.\n'
+  fi
+else
+  printf 'plantuml unavailable; skipped diagram syntax check.\n'
+fi
+
 printf '\n== compose config ==\n'
 docker compose -f "$COMPOSE_FILE" config --quiet
 
