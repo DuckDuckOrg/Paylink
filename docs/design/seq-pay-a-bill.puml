@@ -48,19 +48,27 @@ else no durable record
     PP -> DB : blocked-account filter (durable block state)
     PP -> DB : amount filter 5.00-10,000.00 EGP; tier daily 5,000 / 30,000 via atomically locked per-customer counter
     PP -> DB : velocity filter: 6th accepted attempt in rolling 60 s blocks 10 min; retries and rejected attempts excluded
-    PP -> Ledger : get ledger-derived available and held; check available >= quoted total
-    Ledger --> PP : available, held
     PP -> PP : recheck quote not expired (Egypt-local 5-minute window)
 
-    alt any guard fails (blocked, limit, velocity, expired quote, insufficient funds)
+    alt blocked, limit, velocity or quote expired
         PP -> DB : T3 atomic commit: CAS (paymentRef, Initiated) -> Rejected; reason; history; audit; outbox; no ledger line
         PP --> Core : Rejected (reason; re-quote required if quote expired)
         Core --> GW : Rejected
         GW --> Customer : Rejected with reason - no funds moved
-    else all guards pass
-        PP -> Ledger : prepare double-entry hold lines for quotedTotal in current transaction
-        Ledger --> PP : hold lines (wallet debited, hold credited, exact EGP DECIMAL(14,2))
-        PP -> DB : T2 atomic commit: CAS (paymentRef, Initiated) -> FundsHeld; hold lines; reserve daily allowance on locked counter; history; audit; outbox; idempotency update
+    else pre-checks pass
+        PP -> DB : start T2/T3 transaction; lock WALLET, LEDGER_ACCOUNT and WALLET_BALANCE_PROJECTION in fixed order
+        PP -> Ledger : inside lock: derive available and held from ledger lines; check available >= quoted total
+        Ledger --> PP : available, held from ledger - no unlocked projection read
+        alt insufficient funds
+            PP -> DB : T3 atomic commit: CAS (paymentRef, Initiated) -> Rejected; reason; history; audit; outbox; no ledger line; release locks
+            PP --> Core : Rejected (insufficient funds)
+            Core --> GW : Rejected
+            GW --> Customer : Rejected with reason - no funds moved
+        else sufficient funds
+            PP -> Ledger : prepare double-entry hold lines for quotedTotal in same transaction
+            Ledger --> PP : hold lines (wallet debited, hold credited, exact EGP DECIMAL(14,2))
+            PP -> DB : T2 atomic commit: CAS (paymentRef, Initiated) -> FundsHeld; hold lines; refresh WALLET_BALANCE_PROJECTION (available_egp, held_egp, source_position, rebuilt_at) from ledger in same transaction; reserve daily allowance on locked counter; history; audit; outbox; idempotency update; release locks
+            PP --> Core : FundsHeld (projection refreshed under lock)
 
         == 4. Dispatch after both commits (T4) ==
 
@@ -256,6 +264,7 @@ else no durable record
         Core --> GW : resolved or pending state with paymentRef
         GW --> Customer : response: state + paymentRef
     end
+end
 end
 
 note over Customer, Core

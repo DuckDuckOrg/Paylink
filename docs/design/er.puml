@@ -8,7 +8,9 @@ title Entity-Relationship Diagram - PayLink Wallet & Bill Payment Database
 '   WALLET_BALANCE_PROJECTION is a rebuildable cache, never authoritative.
 ' - Every state transition writes history + ledger + audit + outbox
 '   + idempotency record in one ACID transaction (CAS on state_version).
-' - Every financial event table carries payment_ref and audit_id FKs.
+' - Every payment-linked financial event table carries payment_ref
+'   and audit_id FKs; audit-only rows (auth events, blocks with no
+'   payment) carry actor/entity references instead.
 ' - Core DB unique constraints are authoritative; Redis is cache only.
 ' -------------------------------------------------------------------
 skinparam shadowing false
@@ -60,6 +62,7 @@ entity "Account Block" as ACCOUNT_BLOCK {
   customer_id : UUID <<FK>>
   agent_id : UUID <<FK>>
   causing_payment_ref : VARCHAR(40) <<FK>>
+  audit_id : UUID <<FK>>
   reason_code : VARCHAR(40)
   reason_text : VARCHAR(255)
   blocked_until : TIMESTAMP
@@ -433,6 +436,7 @@ entity "Refund Request" as REFUND_REQUEST {
   reason : VARCHAR(255)
   status : ENUM(REQUESTED,APPROVED,REJECTED)
   approval_id : VARCHAR(80) <<UQ>>
+  decision_id : VARCHAR(80) <<UQ>>
   approved_by_staff_id : UUID <<FK>>
   audit_id : UUID <<FK>>
   requested_at : TIMESTAMP
@@ -512,7 +516,7 @@ entity "Audit Record" as AUDIT_RECORD {
 entity "Outbox Event" as OUTBOX_EVENT {
   * event_id : UUID <<PK>>
   --
-  sequence_no : BIGINT
+  * sequence_no : BIGINT <<UQ>>
   payment_ref : VARCHAR(40) <<FK>>
   event_type : VARCHAR(60)
   aggregate_type : VARCHAR(60)
@@ -673,6 +677,25 @@ note right of WALLET_BALANCE_PROJECTION
   Rebuildable cache only; never a source of truth.
   available_egp / held_egp are DECIMAL(14,2) snapshots
   rebuilt by replaying LEDGER_LINE rows in order.
+  Read and refreshed inside the same locked ACID
+  transaction as the hold or release (A15); no
+  eligibility decision reads it outside that lock.
+end note
+
+note right of OUTBOX_EVENT
+  sequence_no is globally unique (UQ) and monotonic
+  from a Core DB sequence. The relay publishes in
+  sequence_no order and commits its checkpoint only
+  after broker acknowledgement; delivery is
+  at-least-once and consumers deduplicate by event_id.
+end note
+
+note right of ACCOUNT_BLOCK
+  Manual blocks name the support staff actor; system
+  blocks use STAFF_USER(role = SYSTEM) and an audit
+  record with actor_label system:<worker>. The block
+  carries audit_id plus causing_payment_ref when a
+  payment caused it.
 end note
 
 note right of LEDGER_TRANSACTION
@@ -807,7 +830,8 @@ note as IntegrityAndIndexes
   AGENT_COMMISSION: UQ(payment_ref) WHERE status = ACCRUED,
     IDX(agent_id,accrued_at), IDX(reversal_of)
   REFUND_REQUEST: UQ(payment_ref) WHERE status = REQUESTED,
-    UQ(approval_id), IDX(requested_by_customer_id,requested_at)
+    UQ(approval_id), UQ(decision_id),
+    IDX(requested_by_customer_id,requested_at)
   REFUND_RECORD: UQ(payment_ref,refund_type), IDX(refund_request_id)
   SETTLEMENT_RECORD: UQ(biller_id,business_date,file_name), IDX(status)
   RECONCILIATION_RUN: UQ(biller_id,business_date,run_no),
@@ -815,11 +839,12 @@ note as IntegrityAndIndexes
   RECONCILIATION_DISCREPANCY: IDX(run_id,status),
     IDX(settlement_record_id), UQ(payment_ref,discrepancy_type,run_id)
   DAILY_ALLOWANCE: PK(customer_id,business_date), IDX(limit_rule_id)
-  OUTBOX_EVENT: IDX(sequence_no), IDX(status,occurred_at), IDX(payment_ref)
+  OUTBOX_EVENT: UQ(sequence_no), IDX(status,sequence_no),
+    IDX(status,occurred_at), IDX(payment_ref)
   NOTIFICATION_TASK: UQ(dedup_key), IDX(status,next_due_at)
   NOTIFICATION_DELIVERY: IDX(notification_id,attempt_no), IDX(event_id)
   ACCOUNT_BLOCK: IDX(subject_type,customer_id,agent_id,active),
-    IDX(causing_payment_ref)
+    IDX(causing_payment_ref), IDX(audit_id)
   AUDIT_RECORD: IDX(payment_ref,occurred_at),
     IDX(actor_type,actor_id,occurred_at), IDX(retention_until)
 end note
@@ -853,6 +878,13 @@ note as DesignAssumptions
   [ASSUMPTION] IDEMPOTENCY_RECORD.retention_until is a
   compliance retention date, not a TTL. Cleanup never removes
   a row still needed for replay, dedup or dispute.
+  [ASSUMPTION] WALLET_BALANCE_PROJECTION is refreshed from
+  ledger lines inside the same locked transaction as the
+  movement; it is never used as an eligibility source
+  outside that lock.
+  [ASSUMPTION] OUTBOX_EVENT.sequence_no is a global Core DB
+  sequence with a uniqueness constraint; the relay publishes
+  in that order and checkpoints after publish acknowledgement.
   [ASSUMPTION] BILLER_EVENT is inserted by Webhook Ingress
   before acknowledgement; RECEIVED means durable intake only,
   not a financial effect.

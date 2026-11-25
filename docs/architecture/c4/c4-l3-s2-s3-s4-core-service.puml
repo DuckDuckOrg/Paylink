@@ -35,7 +35,7 @@ Container_Boundary(cs_core, "PayLink Core Service") {
 
     Component(catalog, "Biller Catalog", "Module", "[S5] Billers, services, input fields, enable/disable")
 
-    Component(outbox, "Outbox Relay", "Scheduled job", "[S6] Publishes stored events to the broker")
+    Component(outbox, "Outbox Relay", "Scheduled job", "[S6] Publishes stored events in global sequence_no order; commits checkpoint after publish")
     Component(core_scheduler, "Scheduler", "Timer", "[S3] Triggers outbox polling and due Unknown re-queries")
 }
 
@@ -95,7 +95,7 @@ Rel(catalog, audit, "C-45: record")
 
 ' S6 (core part)
 Rel(core_scheduler, outbox, "C-77: Poll tick")
-Rel(outbox, cs_core_db, "C-58: Reads pending events", "SQL")
-Rel(outbox, cs_broker, "C-59: Publishes events", "AMQP / events")
+Rel(outbox, cs_core_db, "C-58: Reads pending events by global sequence_no; commits publish checkpoint", "SQL")
+Rel(outbox, cs_broker, "C-59: Publishes events in sequence_no order (at-least-once)", "AMQP / events")
 
 @enduml

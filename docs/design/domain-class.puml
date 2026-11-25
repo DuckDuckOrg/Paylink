@@ -76,6 +76,9 @@ package "Accounts and Wallets" as AccountsWallets {
     - reason: String
     - requestedAt: Instant
     - refundDeadline: Instant
+    - priorState: PaymentState
+    - approvalId: String
+    - decisionId: String
     - approvedAt: Instant
     - approvedBy: UUID
     - status: String
@@ -313,6 +316,8 @@ package "Payment Processing" as PaymentProcessing {
     - resolvedAt: Instant
     - refundDeadline: Instant
     - failureReason: String
+    - stateVersion: Integer
+    - priorState: PaymentState
     +transition(to: PaymentState, reason: String): void
   }
 
@@ -358,6 +363,7 @@ package "Payment Processing" as PaymentProcessing {
   class PaymentState <<ValueObject>> {
     - value: String
     +isFinal(): Boolean
+    +isSettled(): Boolean
   }
 
   class IdempotencyKey <<ValueObject>> {
@@ -448,8 +454,10 @@ note right of PaymentState
   PendingBatch -> Completed, Failed or Unknown (T+2);
   Completed/Failed -> RefundRequested -> Refunded or prior state.
   Completed and Failed are settled, not final: T15/T16 may
-  reopen them while refundDeadline is open. Final: Rejected,
-  Refunded. "Closed" is derived from state, refundDeadline and
+  reopen them while refundDeadline is open. isFinal() is true
+  only for Rejected and Refunded; isSettled() is true for
+  Completed and Failed while a refund may be requested.
+  Final: Rejected, Refunded. "Closed" is derived from state, refundDeadline and
   open refund requests, not a stored state.
   No automatic refund of Unknown/PendingBatch.
 end note

@@ -127,9 +127,16 @@ From the repository root:
 ./scripts/verification/verify.sh
 ```
 
-`verify.sh` runs format, lint, build and unit tests, validates the compose file,
-and — when a Docker daemon is available — starts the stack and polls
-`/health/ready` before tearing it down.
+For changes to `.puml` files, validate diagrams directly:
+
+```bash
+find docs -name '*.puml' -print0 | xargs -0 -r plantuml -checkonly
+```
+
+`verify.sh` runs format, lint, build and unit tests, checks `.puml` syntax when
+`plantuml` is installed, validates the compose file, and — when a Docker daemon
+is available — starts the stack and polls `/health/ready` before tearing it down.
+Docs-only changes skip CI application jobs, so run the diagram check locally.
 
 `.github/workflows/ci.yml` runs on **every push and pull request**. A `changes`
 job uses `dorny/paths-filter` to detect touched areas, then `lint`, `build`,
@@ -153,10 +160,9 @@ skip all application jobs.
 
 ## Branch protection
 
-See [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md) for the exact GitHub
-Settings steps and `scripts/github/protect-main.sh` for the CLI equivalent.
-Protection is **not** active until an admin applies it in GitHub and verifies
-it there.
+`scripts/github/protect-main.sh` applies the branch protection settings through
+the GitHub CLI. Protection is **not** active until an admin applies it in GitHub
+and verifies it there.
 
 ## Documentation
 

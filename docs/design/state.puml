@@ -37,8 +37,8 @@ Completed --> RefundRequested : T15 refund requested\n(within refund window)
 Failed --> RefundRequested : T16 within refund window\nonly if funds were captured
 
 RefundRequested --> Refunded : T17 support approves\n(reverse principal, fee, commission)
-RefundRequested --> Completed : T18 support rejects\n(restore stored prior_state)
-RefundRequested --> Failed : T18 support rejects\n(restore stored prior_state)
+RefundRequested --> Completed : T18 support rejects\nCAS (paymentRef, RefundRequested, stored prior_state)
+RefundRequested --> Failed : T18 support rejects\nCAS (paymentRef, RefundRequested, stored prior_state)
 
 Rejected --> [*]
 Refunded --> [*]
