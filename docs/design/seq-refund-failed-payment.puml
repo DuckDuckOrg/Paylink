@@ -19,6 +19,7 @@ note over Customer, DB
   or reconciliation mismatch FR-26): principal, fee and
   commission were settled while the payment is now Failed.
   Only case B is eligible for a real refund.
+  Case B requires now <= payment.refund_deadline.
 end note
 
 == 1. Customer refund request, authorization and idempotency ==
@@ -51,13 +52,13 @@ else no durable record
         PP --> GW : explanation - nothing to refund
         GW --> Customer : hold was already released at T6; no captured charge exists; no second credit created
     else funds actually captured (case B - late success or reconciliation mismatch)
-        PP -> PP : guard T16: state = Failed (CAS prerequisite), captured = true
+        PP -> PP : guard T16: state = Failed (CAS prerequisite), captured = true, now <= refund_deadline
         PP -> Ledger : verify settled principal + service fee + agent commission lines
         Ledger --> PP : captured amounts (exact EGP DECIMAL(14,2))
 
         == 3. Open refund request (T16) ==
 
-        PP -> DB : T16 atomic commit: CAS (paymentRef, Failed) -> RefundRequested; insert RefundRequest + discrepancy record (FR-26); state history; audit (who, when, why); outbox; idempotency record with payloadHash
+        PP -> DB : T16 atomic commit: CAS (paymentRef, Failed) -> RefundRequested; insert RefundRequest with refund_deadline + discrepancy record (FR-26); state history; audit (who, when, why); outbox; idempotency record with payloadHash
         DB --> PP : RefundRequested, refundRequestId
         PP --> GW : 202 Accepted - awaiting support approval
         GW --> Customer : refund request received (payment state = RefundRequested)
@@ -97,7 +98,7 @@ else no durable record
             PP -> PP : recheck support role and unique decisionId
             PP -> DB : read state and durable decision dedup
             DB --> PP : RefundRequested; decisionId unused
-            PP -> DB : T18 atomic commit: CAS (paymentRef, RefundRequested) -> Failed (prior terminal state); no ledger lines; state history; audit (who, when, why, reason); outbox; decisionId consumed
+            PP -> DB : T18 atomic commit: CAS (paymentRef, RefundRequested) -> Failed (stored prior_state); no ledger lines; state history; audit (who, when, why, reason); outbox; decisionId consumed; new request allowed while refund_deadline is open
             PP --> GW : Failed restored - no financial movement
             GW --> Support : rejection applied - payment state = Failed
             DB --> Notify : outbox relay publishes rejection event
@@ -142,6 +143,16 @@ note over PP, DB
   FR-26: a stale success or reconciliation mismatch on a
   released Failed payment creates a discrepancy record,
   never an automatic credit.
+end note
+
+note over PP, DB
+  Refund window / closed (A11, A12): a rejected request
+  restores prior_state but does not close the payment.
+  A new request is allowed while now <= refund_deadline
+  and no request is open. Completed/Failed become
+  operationally closed (derived, not stored) once the
+  deadline passes with no open request. T17 is final
+  through Refunded.
 end note
 
 @enduml

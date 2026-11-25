@@ -210,7 +210,7 @@ else no durable record
                     Ledger --> PP : double-entry settlement lines
                     PP -> DB : T10 atomic commit: CAS (paymentRef, Unknown) -> Completed; settle lines; fee; commission; consume callback event ID; history; audit; outbox
                     PP --> Core : Completed
-                else explicit refusal found
+                else explicit refusal or proof of non-payment found
                     PP -> Ledger : prepare releaseHold(reference)
                     Ledger --> PP : release lines
                     PP -> DB : T11 atomic commit: CAS (paymentRef, Unknown) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
@@ -219,13 +219,7 @@ else no durable record
                     PP -> DB : T9 atomic commit: CAS (paymentRef, Unknown) -> Unknown with attempt+1 and nextDue; history; audit; retry state - funds stay held
                 end
             end
-            opt still Unknown at T+1 with no payment confirmed
-                PP -> Ledger : prepare releaseHold(reference)
-                Ledger --> PP : release lines
-                PP -> DB : T11 atomic commit: CAS (paymentRef, Unknown) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
-                PP --> Core : Failed
-            end
-            opt still unresolved after T+1
+            opt no proof of payment or non-payment by T+1
                 PP -> DB : support escalation record with audit; state Unknown; funds stay held; never auto-released
             end
         end
@@ -292,7 +286,7 @@ note over Ledger, Biller
   The same paymentRef is reused in every biller call,
   callback, ledger line, audit record and support lookup.
   Failure is a hold reversal plus RefundRecord(HOLD_RELEASE),
-  never a second credit. Live holds resolve by T+1 and
+  never a second credit. Live holds resolve or escalate by T+1 and
   NetCo by T+2; unresolved holds escalate to support with
   audit and are never auto-released.
 end note

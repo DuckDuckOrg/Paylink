@@ -320,6 +320,7 @@ entity "Payment" as PAYMENT {
   created_at : TIMESTAMP
   updated_at : TIMESTAMP
   completed_at : TIMESTAMP
+  refund_deadline : TIMESTAMP
 }
 
 entity "Payment State History" as PAYMENT_STATE_HISTORY {
@@ -716,6 +717,11 @@ note right of PAYMENT
   call, callback, ledger line, audit row and lookup.
   quote_id is the only pricing link; the fee-rule
   version is snapshotted on QUOTE.
+  refund_deadline bounds T15/T16; it is set at
+  completion/failure and refreshed on late capture.
+  Closed is derived (state in Completed/Failed,
+  now > refund_deadline, no open REFUND_REQUEST)
+  and is never stored as a state.
 end note
 
 note right of QUOTE
@@ -737,9 +743,13 @@ note right of BILLER_EVENT
 end note
 
 note right of REFUND_REQUEST
-  T15/T16 open the request; T17 approves it and T18
-  rejects it back to prior_state within refund_deadline.
-  approval_id is a unique durable decision id for dedup.
+  T15/T16 open the request inside refund_deadline;
+  T17 approves it and T18 rejects it back to prior_state.
+  The window gates opening a request, not the support
+  decision. A REJECTED request does not block a new
+  request while refund_deadline is open; only one request
+  may be REQUESTED at a time. approval_id is a unique
+  durable decision id for dedup.
 end note
 
 note right of REFUND_RECORD
@@ -772,7 +782,8 @@ end note
 note as IntegrityAndIndexes
   UQ / indexes (Core DB is authoritative):
   PAYMENT: PK(payment_ref), IDX(customer_id,created_at DESC),
-    IDX(biller_id,state,created_at), IDX(state,updated_at), IDX(quote_id)
+    IDX(biller_id,state,created_at), IDX(state,updated_at),
+    IDX(state,refund_deadline), IDX(quote_id)
   IDEMPOTENCY_RECORD: UQ(actor_type,actor_id,endpoint,idempotency_key),
     IDX(expires_at)
   BILLER_EVENT: UQ(biller_id,event_id), UQ(nonce), IDX(payment_ref,status)
@@ -823,6 +834,10 @@ note as DesignAssumptions
   Core DB constraints are the source of truth.
   [ASSUMPTION] AUDIT_RECORD.retention_until is set when the row is
   written, using the regulator-configured retention window.
+  [ASSUMPTION] "Closed" is derived from Completed/Failed,
+  refund_deadline and open REFUND_REQUEST rows; no Closed
+  state is persisted. A rejected request can be resubmitted
+  while refund_deadline remains open.
 end note
 
 @enduml

@@ -75,6 +75,7 @@ package "Accounts and Wallets" as AccountsWallets {
     - amount: Money
     - reason: String
     - requestedAt: Instant
+    - refundDeadline: Instant
     - approvedAt: Instant
     - approvedBy: UUID
     - status: String
@@ -211,7 +212,10 @@ note right of Refund
   fee and commission). A failed payment gets a
   hold release plus RefundRecord(HOLD_RELEASE)
   audit record, not a second credit; a real reversal
-  occurs only if funds were actually captured.
+  occurs only if funds were actually captured and
+  now <= refundDeadline. A rejected request restores
+  the prior state and may be resubmitted while the
+  refund window remains open.
 end note
 
 note right of AuditRecord
@@ -307,6 +311,7 @@ package "Payment Processing" as PaymentProcessing {
     - total: Money
     - requestedAt: Instant
     - resolvedAt: Instant
+    - refundDeadline: Instant
     - failureReason: String
     +transition(to: PaymentState, reason: String): void
   }
@@ -434,10 +439,14 @@ note right of PaymentState
   Initiated -> FundsHeld or Rejected;
   FundsHeld -> SentToBiller;
   SentToBiller -> Completed, Failed, Unknown or PendingBatch;
-  Unknown -> Unknown (1/5/15 min), Completed or Failed (T+1);
+  Unknown -> Unknown (1/5/15 min; T+1 silence stays Unknown
+  and escalates), Completed or Failed (only on proof);
   PendingBatch -> Completed, Failed or Unknown (T+2);
   Completed/Failed -> RefundRequested -> Refunded or prior state.
-  Final: Rejected, Completed, Failed, Refunded.
+  Completed and Failed are settled, not final: T15/T16 may
+  reopen them while refundDeadline is open. Final: Rejected,
+  Refunded. "Closed" is derived from state, refundDeadline and
+  open refund requests, not a stored state.
   No automatic refund of Unknown/PendingBatch.
 end note
 
