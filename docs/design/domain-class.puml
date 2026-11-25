@@ -363,8 +363,12 @@ package "Payment Processing" as PaymentProcessing {
   class IdempotencyKey <<ValueObject>> {
     - value: String
     - scope: String
+    - payloadHash: String
+    - status: String
+    - responseStatus: Integer
+    - responseSnapshot: String
     - firstResultRef: String
-    - expiresAt: Instant
+    - retentionUntil: Instant
   }
 
   class RequerySchedule <<ValueObject>> {
@@ -422,7 +426,7 @@ package "Payment Processing" as PaymentProcessing {
 
   Payment "1" *-- "1..*" PaymentTransition : history
   Payment "0..*" --> "1" PaymentState : currentState
-  Payment "1" --> "1" IdempotencyKey : deduplicatedBy
+  Payment "1" --> "0..*" IdempotencyKey : deduplicatedBy
   Payment "1" --> "1" BillQuote : basedOn
   Payment "1" --> "0..*" FieldValue : inputs
   Payment "1" --> "0..1" RequerySchedule : unknownRetry
@@ -451,9 +455,12 @@ note right of PaymentState
 end note
 
 note right of IdempotencyKey
-  FR-10 / QA1: a duplicate request with the same key
-  returns the original result with no duplicate ledger
-  entry or biller call. FR-10/FR-15: the key also
+  FR-10 / QA1: the unique key is claimed in Core DB
+  before work starts; a duplicate with the same payload
+  returns the stored snapshot, including a refund
+  "nothing to refund" explanation. A different payload is
+  a conflict. retentionUntil is compliance retention, not
+  a TTL; Redis is cache only. FR-10/FR-15: the key also
   applies to NetCo; duplicate batch rows are ignored.
 end note
 
@@ -466,9 +473,10 @@ note right of RequerySchedule
 end note
 
 note right of CallbackResult
-  FR-14: signed TopUpNet callbacks are deduplicated;
-  duplicates are ignored and never create another
-  financial effect.
+  FR-14: durable intake is BILLER_EVENT (see ER), not
+  this value object. A verified callback is stored once
+  before 200; this object only carries the processed result.
+  Duplicates never create another financial effect.
 end note
 
 note right of Commission

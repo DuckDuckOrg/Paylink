@@ -359,10 +359,12 @@ entity "Idempotency Record" as IDEMPOTENCY_RECORD {
   idempotency_key : VARCHAR(120)
   payload_hash : CHAR(64)
   response_snapshot : JSON
+  response_status : INTEGER
   status : ENUM(IN_FLIGHT,COMPLETED,CONFLICT)
   payment_ref : VARCHAR(40) <<FK>>
-  created_at : TIMESTAMP
-  expires_at : TIMESTAMP
+  started_at : TIMESTAMP
+  completed_at : TIMESTAMP
+  retention_until : TIMESTAMP
 }
 
 ' ===================================================================
@@ -389,6 +391,8 @@ entity "Biller Event" as BILLER_EVENT {
   nonce : VARCHAR(80) <<UQ>>
   payload_hash : CHAR(64)
   payment_ref : VARCHAR(40) <<FK>>
+  event_at : TIMESTAMP
+  signature_verified_at : TIMESTAMP
   status : ENUM(RECEIVED,CONSUMED,IGNORED,DISCREPANCY)
   received_at : TIMESTAMP
   consumed_at : TIMESTAMP
@@ -619,7 +623,7 @@ BILLER ||--o{ PAYMENT : "receives"
 BILLER_SERVICE ||--o{ PAYMENT : "billed service"
 PAYMENT ||--|{ PAYMENT_STATE_HISTORY : "state history"
 PAYMENT ||--o{ PAYMENT_RETRY : "scheduled retries"
-PAYMENT |o--|| IDEMPOTENCY_RECORD : "deduplicated by"
+PAYMENT |o--o{ IDEMPOTENCY_RECORD : "deduplicated by"
 
 ' Biller interaction and batch finality
 BILLER ||--o{ BILLER_CALL : "adapter calls"
@@ -731,15 +735,22 @@ note right of QUOTE
 end note
 
 note right of IDEMPOTENCY_RECORD
-  Durable in Core DB and written with the first payment
-  commit; Redis is only a non-authoritative cache.
-  Payload hash conflict is rejected, never overwritten.
+  Durable in Core DB. The unique insert claims the key
+  (IN_FLIGHT) before work starts; completion stores the
+  status/body snapshot and COMPLETED in the same commit
+  as the domain effect. A different payload hash is a
+  CONFLICT and never overwrites the original. Refund no-op
+  explanations are stored here so replays return the same
+  answer. retention_until is a compliance date, not a TTL;
+  Redis may evict, the Core DB row may not.
 end note
 
 note right of BILLER_EVENT
-  Durable UQ (biller_id, event_id) deduplicates signed
-  callbacks. A stale success on a released payment
-  becomes a RECONCILIATION_DISCREPANCY, never a credit.
+  Durable UQ (biller_id, event_id) is the intake gate: the
+  row and its outbox event commit once before 200 is
+  returned. Consumption marks CONSUMED in the state-change
+  transaction; duplicate, stale or illegal events become
+  IGNORED or DISCREPANCY, never a credit.
 end note
 
 note right of REFUND_REQUEST
@@ -785,8 +796,9 @@ note as IntegrityAndIndexes
     IDX(biller_id,state,created_at), IDX(state,updated_at),
     IDX(state,refund_deadline), IDX(quote_id)
   IDEMPOTENCY_RECORD: UQ(actor_type,actor_id,endpoint,idempotency_key),
-    IDX(expires_at)
-  BILLER_EVENT: UQ(biller_id,event_id), UQ(nonce), IDX(payment_ref,status)
+    IDX(status,started_at), IDX(retention_until)
+  BILLER_EVENT: UQ(biller_id,event_id), UQ(nonce),
+    IDX(payment_ref,status), IDX(status,received_at)
   LEDGER_LINE: IDX(transaction_id), IDX(ledger_account_id,sequence_no)
   LEDGER_TRANSACTION: UQ(reference), IDX(payment_ref), IDX(audit_id)
   FUND_HOLD: UQ(payment_ref), IDX(wallet_id,status)
@@ -838,6 +850,12 @@ note as DesignAssumptions
   refund_deadline and open REFUND_REQUEST rows; no Closed
   state is persisted. A rejected request can be resubmitted
   while refund_deadline remains open.
+  [ASSUMPTION] IDEMPOTENCY_RECORD.retention_until is a
+  compliance retention date, not a TTL. Cleanup never removes
+  a row still needed for replay, dedup or dispute.
+  [ASSUMPTION] BILLER_EVENT is inserted by Webhook Ingress
+  before acknowledgement; RECEIVED means durable intake only,
+  not a financial effect.
 end note
 
 @enduml

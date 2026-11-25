@@ -7,6 +7,7 @@ participant "Core Service" as Core
 participant "Payment Processing" as PP
 participant "Wallet / Ledger" as Ledger
 database "Core Database" as DB
+queue "Message Broker" as MQ
 participant "Biller Integration Hub" as Hub
 participant "External Biller\nElectroCo / AquaCo / TopUpNet / NetCo" as Biller
 participant "Notification Worker" as Notify
@@ -125,24 +126,37 @@ else no durable record
             Hub -> Biller : submit payment (paymentRef, amount) - 10 s submission timeout
             Biller --> Hub : accepted - pending, no final answer
             Hub --> PP : submission accepted - state stays SentToBiller, funds held
-            Biller -> GW : signed callback (biller_id, event_id, signature, nonce, timestamp)
-            GW -> DB : verify signature, nonce freshness, timestamp and durable replay store
-            alt valid first occurrence and transition legal from SentToBiller
-                GW -> Hub : forward verified callback
-                Hub --> PP : callback result
-                alt success callback
-                    PP -> Ledger : prepare settle: hold to clearing, capture max(0.015 x amount, 1.00 EGP) fee, accrue 40% of collected service fee if agent-assisted
-                    Ledger --> PP : double-entry settlement lines
-                    PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settle lines; fee; commission if agent; consume event ID; history; audit; outbox
-                    PP --> Core : Completed
-                else failure callback
-                    PP -> Ledger : prepare releaseHold(reference)
-                    Ledger --> PP : release lines
-                    PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); consume event ID; history; audit; outbox
-                    PP --> Core : Failed
+            Biller -> GW : POST callback (exact raw body; biller_id, event_id, signature, nonce, timestamp)
+            GW -> GW : verify signature over raw bytes, timestamp skew <= 5 min and nonce format
+            alt invalid signature, stale timestamp or missing nonce
+                GW --> Biller : 401/400 reject - no intake, no money movement
+                GW -> DB : audit rejected callback (no BILLER_EVENT row)
+            else valid callback
+                GW -> DB : durable intake + outbox, one commit: INSERT BILLER_EVENT (biller_id,event_id,nonce,event_at,payload_hash,status=RECEIVED) ON CONFLICT DO NOTHING
+                alt row inserted (first delivery)
+                    GW --> Biller : 200 OK after durable intake (financial effect not yet applied)
+                    DB -> MQ : outbox relay publishes callback.received(eventId)
+                    MQ -> PP : applyResult(eventId)
+                    PP -> DB : read BILLER_EVENT FOR UPDATE + payment; require status=RECEIVED
+                    alt transition legal from current state and event_at not older than applied status
+                        alt success callback
+                            PP -> Ledger : prepare settle: hold to clearing, capture max(0.015 x amount, 1.00 EGP) fee, accrue 40% of collected service fee if agent-assisted
+                            Ledger --> PP : double-entry settlement lines
+                            PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settle lines; fee; commission if agent; BILLER_EVENT status=CONSUMED + consumed_at; history; audit; outbox
+                            PP --> Core : Completed
+                        else failure callback
+                            PP -> Ledger : prepare releaseHold(reference)
+                            Ledger --> PP : release lines
+                            PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); BILLER_EVENT status=CONSUMED + consumed_at; history; audit; outbox
+                            PP --> Core : Failed
+                        end
+                    else duplicate consumed, stale event_at or illegal transition
+                        PP -> DB : atomic commit: BILLER_EVENT -> IGNORED or DISCREPANCY; audit; no money movement
+                    end
+                else duplicate UQ(biller_id,event_id)
+                    GW --> Biller : 200 OK idempotent acknowledgement (no re-processing)
+                    GW -> DB : audit replay; flag DISCREPANCY if payload_hash differs
                 end
-            else replay, bad signature or stale after terminal state
-                GW -> DB : ignore event; audit rejection; flag reconciliation discrepancy (no money movement)
             end
             opt no callback and status queried
                 PP -> Hub : queryStatus(paymentRef)
@@ -268,6 +282,15 @@ note over PP, DB
   is rejected and audited; no money moves. Event IDs are
   consumed in the same commit and only when the transition
   is legal from the current state.
+end note
+
+note over GW, DB
+  FR-14 / FR-30 / C8: 200 means durable intake only.
+  The unique (biller_id,event_id) insert is the dedup
+  gate; the event is consumed in the T5/T6 state-change
+  commit. Duplicate or concurrent deliveries return the
+  same 200 without a second financial effect. Redis is
+  cache only.
 end note
 
 note over PP, DB
