@@ -59,6 +59,7 @@ entity "Account Block" as ACCOUNT_BLOCK {
   subject_type : ENUM(CUSTOMER,AGENT)
   customer_id : UUID <<FK>>
   agent_id : UUID <<FK>>
+  causing_payment_ref : VARCHAR(40) <<FK>>
   reason_code : VARCHAR(40)
   reason_text : VARCHAR(255)
   blocked_until : TIMESTAMP
@@ -384,7 +385,7 @@ entity "Biller Event" as BILLER_EVENT {
   * biller_id : UUID <<PK, FK>>
   * event_id : VARCHAR(80) <<PK>>
   --
-  nonce : VARCHAR(80)
+  nonce : VARCHAR(80) <<UQ>>
   payload_hash : CHAR(64)
   payment_ref : VARCHAR(40) <<FK>>
   status : ENUM(RECEIVED,CONSUMED,IGNORED,DISCREPANCY)
@@ -422,6 +423,8 @@ entity "Refund Request" as REFUND_REQUEST {
   --
   payment_ref : VARCHAR(40) <<FK>>
   requested_by_customer_id : UUID <<FK>>
+  prior_state : VARCHAR(24)
+  refund_deadline : TIMESTAMP
   reason : VARCHAR(255)
   status : ENUM(REQUESTED,APPROVED,REJECTED)
   approval_id : VARCHAR(80) <<UQ>>
@@ -504,6 +507,7 @@ entity "Audit Record" as AUDIT_RECORD {
 entity "Outbox Event" as OUTBOX_EVENT {
   * event_id : UUID <<PK>>
   --
+  sequence_no : BIGINT
   payment_ref : VARCHAR(40) <<FK>>
   event_type : VARCHAR(60)
   aggregate_type : VARCHAR(60)
@@ -553,6 +557,7 @@ CUSTOMER |o--o{ WALLET : "owns"
 AGENT |o--o{ WALLET : "float account"
 CUSTOMER |o--o{ ACCOUNT_BLOCK : "subject of"
 AGENT |o--o{ ACCOUNT_BLOCK : "subject of"
+PAYMENT |o--o{ ACCOUNT_BLOCK : "triggers"
 STAFF_USER |o--o{ ACCOUNT_BLOCK : "blocks / unblocks"
 
 ' Wallets and ledger
@@ -733,8 +738,8 @@ end note
 
 note right of REFUND_REQUEST
   T15/T16 open the request; T17 approves it and T18
-  rejects it back to the prior terminal state. approval_id
-  is a unique durable decision id for dedup.
+  rejects it back to prior_state within refund_deadline.
+  approval_id is a unique durable decision id for dedup.
 end note
 
 note right of REFUND_RECORD
@@ -770,7 +775,7 @@ note as IntegrityAndIndexes
     IDX(biller_id,state,created_at), IDX(state,updated_at), IDX(quote_id)
   IDEMPOTENCY_RECORD: UQ(actor_type,actor_id,endpoint,idempotency_key),
     IDX(expires_at)
-  BILLER_EVENT: UQ(biller_id,event_id), IDX(payment_ref,status)
+  BILLER_EVENT: UQ(biller_id,event_id), UQ(nonce), IDX(payment_ref,status)
   LEDGER_LINE: IDX(transaction_id), IDX(ledger_account_id,sequence_no)
   LEDGER_TRANSACTION: UQ(reference), IDX(payment_ref), IDX(audit_id)
   FUND_HOLD: UQ(payment_ref), IDX(wallet_id,status)
@@ -787,10 +792,11 @@ note as IntegrityAndIndexes
   RECONCILIATION_DISCREPANCY: IDX(run_id,status),
     IDX(settlement_record_id), UQ(payment_ref,discrepancy_type,run_id)
   DAILY_ALLOWANCE: PK(customer_id,business_date), IDX(limit_rule_id)
-  OUTBOX_EVENT: IDX(status,occurred_at), IDX(payment_ref)
+  OUTBOX_EVENT: IDX(sequence_no), IDX(status,occurred_at), IDX(payment_ref)
   NOTIFICATION_TASK: UQ(dedup_key), IDX(status,next_due_at)
   NOTIFICATION_DELIVERY: IDX(notification_id,attempt_no), IDX(event_id)
-  ACCOUNT_BLOCK: IDX(subject_type,customer_id,agent_id,active)
+  ACCOUNT_BLOCK: IDX(subject_type,customer_id,agent_id,active),
+    IDX(causing_payment_ref)
   AUDIT_RECORD: IDX(payment_ref,occurred_at),
     IDX(actor_type,actor_id,occurred_at), IDX(retention_until)
 end note
