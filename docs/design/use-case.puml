@@ -171,7 +171,7 @@ end note
 note right of UC14
   FR-14 / FR-30: signature, nonce and
   timestamp verified; dedup by durable
-  (biller, event_id); stale callbacks
+  (biller_id, event_id); stale callbacks
   never change settled state.
 end note
 

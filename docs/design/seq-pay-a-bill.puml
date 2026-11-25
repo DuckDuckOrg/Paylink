@@ -125,7 +125,7 @@ else no durable record
             Hub -> Biller : submit payment (paymentRef, amount) - 10 s submission timeout
             Biller --> Hub : accepted - pending, no final answer
             Hub --> PP : submission accepted - state stays SentToBiller, funds held
-            Biller -> GW : signed callback (biller, event_id, signature, nonce, timestamp)
+            Biller -> GW : signed callback (biller_id, event_id, signature, nonce, timestamp)
             GW -> DB : verify signature, nonce freshness, timestamp and durable replay store
             alt valid first occurrence and transition legal from SentToBiller
                 GW -> Hub : forward verified callback
