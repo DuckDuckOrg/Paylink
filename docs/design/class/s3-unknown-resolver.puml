@@ -1,0 +1,221 @@
+@startuml S3_Unknown_Resolver_Class_Diagram
+title S3 - Unknown Resolver Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S3 :: Unknown Resolver" {
+  package "Boundary" {
+    class UnknownResolverWorker <<worker>> {
+      -resolver: UnknownResolutionService
+      -scheduler: RequeryScheduler
+      +runDue(now: Instant): Promise<Int>
+      +tick(): Promise<void>
+    }
+  }
+
+  package "Application" {
+    class UnknownResolutionService <<service>> {
+      -payments: PaymentQueryPort
+      -results: PaymentResultPort
+      -retries: PaymentRetryRepository
+      -escalation: EscalationService
+      -policy: RetryPolicy
+      -calendar: BusinessCalendar
+      +scheduleRequery(paymentRef: String): Promise<PaymentRetry>
+      +resolve(paymentRef: String): Promise<ResolutionOutcome>
+      +applyResult(outcome: ResolutionOutcome): Promise<PaymentView>
+    }
+
+    class RequeryScheduler <<service>> {
+      -retries: PaymentRetryRepository
+      -resolver: UnknownResolutionService
+      -clock: Clock
+      +due(now: Instant): Promise<List<PaymentRetry>>
+      +runDue(now: Instant): Promise<Int>
+    }
+
+    class EscalationService <<service>> {
+      -audit: AuditPort
+      -notifications: EscalationNotifier
+      +escalate(paymentRef: String, deadline: Instant, reason: String): Promise<EscalationTicket>
+    }
+
+    class RetryPolicy <<service>> {
+      -minutes: List<Int>
+      +nextDue(attemptNo: Int, from: Instant): Instant
+      +isExhausted(attemptNo: Int): Boolean
+      +maxAttempts(): Int
+    }
+
+    class BusinessCalendar <<service>> {
+      -zone: String
+      +plusBusinessDays(date: Instant, days: Int): Instant
+      +plusMinutes(date: Instant, minutes: Int): Instant
+      +isAfter(date: Instant, deadline: Instant): Boolean
+    }
+  }
+
+  package "Domain" {
+    class PaymentRetry <<entity>> {
+      +retryId: UUID
+      +paymentRef: String
+      +retryKind: RetryKind
+      +attemptNo: Int
+      +maxAttempts: Int
+      +nextDueAt: Instant
+      +status: RetryStatus
+      +lastResult: String
+      +createdAt: Instant
+    }
+
+    class RequerySchedule <<value object>> {
+      +paymentRef: String
+      +attempts: List<Instant>
+      +maxAttempts: Int
+      +deadline: Instant
+    }
+
+    class EscalationTicket <<value object>> {
+      +paymentRef: String
+      +deadline: Instant
+      +reason: String
+      +createdAt: Instant
+    }
+
+    class ResolutionOutcome <<value object>> {
+      +paymentRef: String
+      +event: String
+      +result: BillerResult
+      +resolvedAt: Instant
+    }
+
+    class PaymentView <<value object>> {
+      +paymentRef: String
+      +state: String
+      +refundDeadline: Instant
+    }
+
+    class BillerResult <<value object>> {
+      +success: Boolean
+      +reference: String
+      +code: String
+      +message: String
+    }
+
+    enum RetryKind {
+      TIMEOUT_REQUERY
+      BATCH_RESULT
+    }
+
+    enum RetryStatus {
+      PENDING
+      DONE
+      EXHAUSTED
+    }
+  }
+
+  package "Ports" {
+    interface PaymentRetryRepository <<port>> {
+      +save(retry: PaymentRetry): Promise<PaymentRetry>
+      +findDue(now: Instant): Promise<List<PaymentRetry>>
+      +findByPayment(paymentRef: String): Promise<List<PaymentRetry>>
+    }
+
+    interface PaymentQueryPort <<port>> {
+      +queryStatus(paymentRef: String): Promise<BillerResult>
+    }
+
+    interface PaymentResultPort <<port>> {
+      +applyResult(command: ApplyResultCommand): Promise<PaymentView>
+    }
+
+    interface AuditPort <<port>> {
+      +record(actor: String, action: String, reason: String, entity: String): Promise<void>
+    }
+
+    interface EscalationNotifier <<port>> {
+      +notifySupport(ticket: EscalationTicket): Promise<void>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaPaymentRetryRepository <<repository>> {
+      -prisma: PrismaService
+      +save(retry: PaymentRetry): Promise<PaymentRetry>
+      +findDue(now: Instant): Promise<List<PaymentRetry>>
+      +findByPayment(paymentRef: String): Promise<List<PaymentRetry>>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class PaymentProcessing <<external>> {
+    +applyResult(command: ApplyResultCommand): PaymentView
+  }
+
+  class BillerIntegrationHub <<external>> {
+    +queryStatus(paymentRef: String): BillerResult
+  }
+
+  class "PostgreSQL (s3_payment)" as CoreDatabase <<external>> {
+    +saveRetry(retry: PaymentRetry): PaymentRetry
+  }
+
+  class AuditTrail <<external>> {
+    +record(actor: String, action: String, reason: String, entity: String): void
+  }
+
+  class NotificationSubsystem <<external>> {
+    +notifySupport(ticket: EscalationTicket): void
+  }
+}
+
+UnknownResolverWorker --> UnknownResolutionService
+UnknownResolverWorker --> RequeryScheduler
+RequeryScheduler --> PaymentRetryRepository
+RequeryScheduler --> UnknownResolutionService
+UnknownResolutionService --> PaymentQueryPort
+UnknownResolutionService --> PaymentResultPort
+UnknownResolutionService --> PaymentRetryRepository
+UnknownResolutionService --> EscalationService
+UnknownResolutionService --> RetryPolicy
+UnknownResolutionService --> BusinessCalendar
+
+EscalationService --> AuditPort
+EscalationService --> EscalationNotifier
+
+PaymentRetryRepository <|.. PrismaPaymentRetryRepository
+PrismaPaymentRetryRepository --> CoreDatabase
+
+PaymentQueryPort ..> BillerIntegrationHub
+PaymentResultPort ..> PaymentProcessing
+AuditPort ..> AuditTrail
+EscalationNotifier ..> NotificationSubsystem
+
+PaymentRetry *-- RetryKind
+PaymentRetry *-- RetryStatus
+RequerySchedule ..> RetryStatus
+UnknownResolutionService ..> RequerySchedule
+UnknownResolutionService ..> ResolutionOutcome
+
+note right of UnknownResolutionService
+  FR-13 / requirements 2.5 T7, T9, T11, T14
+  Live billers: re-query at +1, +5 and +15 minutes.
+  Silence never releases funds. T11 requires an
+  explicit refusal or reconciliation/support proof
+  of non-payment. After three attempts the payment
+  escalates at T+1; NetCo holds escalate at T+2.
+  Compare-and-set prevents concurrent workers from
+  resolving the same payment twice.
+  API tag: "S3 Unknown Resolver" — docs/api/api-endpoints.md
+end note
+
+@enduml

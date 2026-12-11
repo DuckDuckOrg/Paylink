@@ -18,6 +18,7 @@ Initiated --> FundsHeld : T2 checks pass, available >= quoted total
 Initiated --> Rejected : T3 check/funds fail\n(no ledger line)
 
 FundsHeld --> SentToBiller : T4 dispatch\n(unique payment reference)
+FundsHeld --> Failed : T19 dispatch aborted before send\n(no external reference; release hold)
 
 SentToBiller --> Completed : T5 success response /\nvalid callback / status query
 SentToBiller --> Failed : T6 explicit refusal\nrelease + RefundRecord(HOLD_RELEASE)
@@ -34,17 +35,15 @@ PendingBatch --> Failed : T13 result file says failure
 PendingBatch --> Unknown : T14 no result by T+2\n(support escalation, funds stay held)
 
 Completed --> RefundRequested : T15 refund requested\n(within refund window)
-Failed --> RefundRequested : T16 within refund window\nonly if funds were captured
 
 RefundRequested --> Refunded : T17 support approves\n(reverse principal, fee, commission)
-RefundRequested --> Completed : T18 support rejects\nCAS (paymentRef, RefundRequested, stored prior_state)
-RefundRequested --> Failed : T18 support rejects\nCAS (paymentRef, RefundRequested, stored prior_state)
+RefundRequested --> Completed : T18 support rejects\n(CAS on expected state)
 
 Rejected --> [*]
 Refunded --> [*]
 
 note right of Initiated
-  FR-10 / C8: scoped (actor, endpoint, key)
+  FR-10 / C8: scoped (actor_type, actor, endpoint, key)
   idempotency record is written atomically
   with the payment. Redis is cache only.
 end note
@@ -71,17 +70,29 @@ end note
 note left of PendingBatch
   NetCo is batch-only: no real-time timeout
   and no inquiry. Funds stay held until the
-  result file or T+2 escalation. Notify on
+  result file or T+2 escalation. NetCo never
+  calls queryStatus; silence escalates to
+  support with funds still held. Notify on
   batch submit and final result (FR-22).
+end note
+
+note bottom of FundsHeld
+  T19 is the only dispatch-abort exit. It is
+  legal only while no external reference exists
+  and dispatch was never attempted, so nothing
+  was sent. It releases the hold, writes
+  RefundRecord(type=HOLD_RELEASE), audit and
+  notification. Once a reference exists the
+  payment must go through SentToBiller.
 end note
 
 note bottom of Failed
   FR-27: hold release is a ledger
   reversal, not a second credit. Write
   RefundRecord(type=HOLD_RELEASE) as an
-  audit record only. A real refund occurs
-  here only if funds were actually captured
-  and the request is within refund_deadline.
+  audit record only. Failed is not refundable;
+  a late capture after Failed is a
+  reconciliation discrepancy (FR-26).
 end note
 
 note bottom of Refunded
@@ -92,22 +103,24 @@ end note
 
 note as CommitRule
   FR-31 / C7: each accepted transition writes
-  state history, audit record and outbox event
-  in the same atomic transaction as its ledger
-  effect. Terminal states: Rejected and Refunded.
-  Completed and Failed are settled states that may
-  still enter RefundRequested (T15/T16) and return
-  to their stored prior_state through T18.
+  state history, its own service audit row and
+  outbox event in the same atomic local
+  transaction as its ledger effect. Cross-service
+  money steps are saga steps with a named
+  compensation. Terminal states: Rejected and
+  Refunded. Completed is settled and may still
+  enter RefundRequested (T15) and return through
+  T18. Failed is settled once its release commits.
 end note
 
 note as ClosedRule
-  Completed and Failed are not UML-final.
-  A payment is operationally "closed" when its
-  state is Completed or Failed, now > refund_deadline,
-  and no refund request is open. Closed is derived;
-  the stored state remains Completed or Failed.
-  A rejected request does not block a new request
-  inside the window (T15/T16), and does not add a state.
+  Completed is not UML-final. A payment is
+  operationally "closed" when its state is
+  Completed, now > refund_deadline, and no
+  refund request is open. Closed is derived; the
+  stored state remains Completed. A rejected
+  request does not block a new request inside the
+  window (T15) and does not add a state.
 end note
 
 @enduml

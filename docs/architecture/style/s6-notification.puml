@@ -3,22 +3,22 @@
 LAYOUT_WITH_LEGEND()
 title S6 - Notification Subsystem (Style)
 
-ContainerQueue_Ext(broker, "Message Broker", "Payment/OTP events")
-ContainerDb_Ext(coredb, "Core Database", "Outbox table")
+ContainerQueue_Ext(broker, "Kafka", "Payment/OTP events")
+ContainerDb_Ext(coredb, "PostgreSQL (s6_notification)", "Outbox, tasks, deliveries")
 System_Ext(notifgw, "SMS & Push Gateway", "External delivery")
 
-Container_Boundary(notif, "Notification Subsystem") {
+Container_Boundary(notif, "S6 Notification") {
   Component(outbox, "Outbox Relay", "Worker", "Publish pending outbox events")
   Component(consumer, "Event Consumer", "Worker", "Dedup and create tasks")
   Component(tpl, "Template Renderer", "Component", "Build SMS/push text")
   Component(sender, "SMS & Push Sender", "Adapter", "Send via gateway")
   Component(retry, "Retry Handler", "Component", "3 retries, backoff, undelivered")
-  ComponentDb(log, "Notification Log", "Data store", "Delivery status, dedup key")
+  Component(log, "Notification Log", "Module", "Delivery status, dedup key")
 }
 
 Rel(outbox, coredb, "C-58: read pending", "SQL")
-Rel(outbox, broker, "C-59: publish events", "AMQP")
-Rel(broker, consumer, "C-60: consume events", "AMQP")
+Rel(outbox, broker, "C-59: publish events", "Kafka")
+Rel(broker, consumer, "C-60: consume events", "Kafka")
 Rel(consumer, tpl, "C-61: render")
 Rel(consumer, log, "C-62: record task", "SQL")
 Rel(consumer, sender, "C-63: send")

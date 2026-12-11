@@ -1,0 +1,136 @@
+@startuml S6_Transactional_Outbox_Class_Diagram
+title S6 - Transactional Outbox Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S6 :: Transactional Outbox" {
+  package "Boundary" {
+    class OutboxRelayWorker <<worker>> {
+      -outbox: OutboxService
+      +publishPending(): Promise<Int>
+      +tick(): Promise<void>
+    }
+  }
+
+  package "Application" {
+    class OutboxService <<service>> {
+      -events: OutboxEventRepository
+      -broker: MessageBrokerPort
+      -factory: OutboxEventFactory
+      -backoff: OutboxBackoffPolicy
+      +append(eventType: String, aggregateId: String, payload: Json): Promise<OutboxEvent>
+      +publishPending(): Promise<Int>
+      +publish(event: OutboxEvent): Promise<void>
+    }
+
+    class OutboxEventFactory <<service>> {
+      +create(eventType: String, aggregateType: String, aggregateId: String, payload: Json): OutboxEvent
+    }
+
+    class OutboxBackoffPolicy <<service>> {
+      +nextAttempt(attempts: Int): Int
+      +isExhausted(attempts: Int): Boolean
+    }
+
+    class OutboxPoller <<service>> {
+      -events: OutboxEventRepository
+      +nextBatch(size: Int): Promise<List<OutboxEvent>>
+    }
+  }
+
+  package "Domain" {
+    class OutboxEvent <<entity>> {
+      +eventId: UUID
+      +sequenceNo: BigInt
+      +paymentRef: String
+      +eventType: String
+      +aggregateType: String
+      +aggregateId: String
+      +payload: Json
+      +occurredAt: Instant
+      +publishedAt: Instant
+      +status: OutboxStatus
+      +attempts: Int
+    }
+
+    enum OutboxStatus {
+      PENDING
+      PUBLISHED
+      FAILED
+    }
+  }
+
+  package "Ports" {
+    interface OutboxEventRepository <<port>> {
+      +append(event: OutboxEvent): Promise<OutboxEvent>
+      +findPending(limit: Int): Promise<List<OutboxEvent>>
+      +markPublished(eventId: UUID, publishedAt: Instant): Promise<void>
+      +markFailed(eventId: UUID, attempts: Int): Promise<void>
+    }
+
+    interface MessageBrokerPort <<port>> {
+      +publish(topic: String, payload: Json): Promise<void>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaOutboxEventRepository <<repository>> {
+      -prisma: PrismaService
+      +append(event: OutboxEvent): Promise<OutboxEvent>
+      +findPending(limit: Int): Promise<List<OutboxEvent>>
+      +markPublished(eventId: UUID, publishedAt: Instant): Promise<void>
+      +markFailed(eventId: UUID, attempts: Int): Promise<void>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class "PostgreSQL (s6_notification)" as CoreDatabase <<external>> {
+    +appendOutbox(event: OutboxEvent): OutboxEvent
+  }
+
+  class "Kafka" as MessageBroker <<external>> {
+    +publish(topic: String, payload: Json): void
+  }
+
+  class NotificationWorker <<external>> {
+    +onEvent(event: OutboxEvent): void
+  }
+}
+
+OutboxRelayWorker --> OutboxService
+OutboxService --> OutboxEventRepository
+OutboxService --> MessageBrokerPort
+OutboxService --> OutboxEventFactory
+OutboxService --> OutboxBackoffPolicy
+OutboxService --> OutboxPoller
+OutboxPoller --> OutboxEventRepository
+
+OutboxEventRepository <|.. PrismaOutboxEventRepository
+PrismaOutboxEventRepository --> CoreDatabase
+MessageBrokerPort ..> MessageBroker
+OutboxService ..> NotificationWorker
+
+OutboxEvent *-- OutboxStatus
+
+note right of OutboxService
+  FR-22, FR-31 / QA7
+  Events are appended in the same transaction as
+  the payment, ledger, audit and idempotency rows.
+  The relay polls PENDING rows in sequence order and
+  publishes at least once. Consumers deduplicate by
+  event ID, so redelivery has no second financial
+  effect. A published marker and attempt count make
+  restart safe. The sequence is database-owned.
+  API tag: "S6 Transactional Outbox" — docs/api/api-endpoints.md
+end note
+
+@enduml

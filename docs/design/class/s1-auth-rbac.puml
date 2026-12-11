@@ -1,0 +1,210 @@
+@startuml S1_Auth_RBAC_Class_Diagram
+title S1 - Auth & RBAC Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S1 :: Auth & RBAC" {
+  package "Boundary" {
+    class AuthRbacController <<controller>> {
+      -auth: AuthRbacService
+      +login(command: LoginCommand): Promise<OtpChallenge>
+      +verifyOtp(command: OtpVerificationCommand): Promise<TokenPair>
+      +refreshToken(refreshToken: String): Promise<TokenPair>
+      +logout(principal: AuthPrincipal): Promise<void>
+      +stepUp(principal: AuthPrincipal, otp: String): Promise<StepUpToken>
+      +me(principal: AuthPrincipal): Promise<AuthPrincipal>
+    }
+  }
+
+  package "Application" {
+    class AuthRbacService <<service>> {
+      -tokens: TokenService
+      -otp: OtpChallengeService
+      -rbac: RbacPolicy
+      -stepUp: StepUpPolicy
+      -sessions: SessionRepository
+      -accounts: AccountLookupPort
+      -otpEvents: OtpEventPublisher
+      -audit: AuthAuditPort
+      +authenticate(credentials: Credentials, otp: String): Promise<TokenPair>
+      +authorize(token: String, action: String): Promise<AuthPrincipal>
+      +issueToken(principal: AuthPrincipal): Promise<TokenPair>
+      +validateToken(token: String): Promise<AuthPrincipal>
+      +revokeToken(token: String): Promise<void>
+      +requireStepUp(principal: AuthPrincipal, action: String): Promise<StepUpToken>
+    }
+
+    class TokenService <<service>> {
+      -ttlSeconds: Int
+      -refreshTtlSeconds: Int
+      +sign(principal: AuthPrincipal): TokenPair
+      +verify(token: String): AuthPrincipal
+      +revoke(token: String): void
+    }
+
+    class OtpChallengeService <<service>> {
+      -ttlSeconds: Int
+      -otpEvents: OtpEventPublisher
+      +start(principal: AuthPrincipal, purpose: String): Promise<OtpChallenge>
+      +verify(challengeId: UUID, otp: String): Promise<Boolean>
+    }
+
+    class RbacPolicy <<service>> {
+      -permissions: Map<String, Set<String>>
+      +isAllowed(role: StaffRole, action: String): Boolean
+      +isDefaultDeny(): Boolean
+    }
+
+    class StepUpPolicy <<service>> {
+      -sensitiveActions: Set<String>
+      +requiresStepUp(action: String): Boolean
+      +verify(token: String, action: String): Boolean
+    }
+  }
+
+  package "Domain" {
+    class AuthPrincipal <<value object>> {
+      +actorId: UUID
+      +actorType: ActorType
+      +role: StaffRole
+      +accountStatus: AccountStatus
+      +sessionId: UUID
+    }
+
+    class Credentials <<value object>> {
+      +username: String
+      +passwordHash: String
+    }
+
+    class LoginCommand <<dto>> {
+      +username: String
+      +password: String
+    }
+
+    class OtpVerificationCommand <<dto>> {
+      +challengeId: UUID
+      +otp: String
+    }
+
+    class OtpChallenge <<value object>> {
+      +challengeId: UUID
+      +expiresAt: Instant
+      +purpose: String
+    }
+
+    class TokenPair <<value object>> {
+      +accessToken: String
+      +refreshToken: String
+      +expiresAt: Instant
+    }
+
+    class StepUpToken <<value object>> {
+      +token: String
+      +action: String
+      +expiresAt: Instant
+    }
+
+    enum StaffRole {
+      ADMIN
+      SUPPORT
+      AUDITOR
+      SYSTEM
+    }
+
+    enum ActorType {
+      CUSTOMER
+      AGENT
+      STAFF
+      SYSTEM
+    }
+
+    enum AccountStatus {
+      ACTIVE
+      BLOCKED
+    }
+  }
+
+  package "Ports" {
+    interface SessionRepository <<port>> {
+      +save(principal: AuthPrincipal, token: String): Promise<void>
+      +findByToken(token: String): Promise<AuthPrincipal>
+      +revoke(token: String): Promise<void>
+    }
+
+    interface AccountLookupPort <<port>> {
+      +getAccount(actorId: UUID): Promise<AccountView>
+    }
+
+    interface OtpEventPublisher <<port>> {
+      +publishOtpRequested(actorId: UUID, phone: String, challengeId: UUID): Promise<void>
+    }
+
+    interface AuthAuditPort <<port>> {
+      +record(actor: AuthPrincipal, action: String, reason: String): Promise<void>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class AccountView <<external>> {
+    +actorId: UUID
+    +actorType: ActorType
+    +role: StaffRole
+    +accountStatus: AccountStatus
+  }
+
+  class NotificationSubsystem <<external>> {
+    +onOtpEvent(event: OtpEvent): void
+  }
+
+  class AuditTrail <<external>> {
+    +record(actor: AuthPrincipal, action: String, reason: String, entity: String): void
+  }
+}
+
+AuthRbacController --> AuthRbacService
+AuthRbacService --> TokenService
+AuthRbacService --> OtpChallengeService
+AuthRbacService --> RbacPolicy
+AuthRbacService --> StepUpPolicy
+AuthRbacService --> SessionRepository
+AuthRbacService --> AccountLookupPort
+AuthRbacService --> OtpEventPublisher
+AuthRbacService --> AuthAuditPort
+
+AuthRbacController ..> LoginCommand
+AuthRbacController ..> OtpVerificationCommand
+AuthRbacController ..> TokenPair
+AuthRbacController ..> AuthPrincipal
+AuthRbacService ..> AuthPrincipal
+AuthRbacService ..> Credentials
+TokenService ..> TokenPair
+OtpChallengeService ..> OtpChallenge
+
+AccountLookupPort ..> AccountView
+OtpEventPublisher ..> NotificationSubsystem
+AuthAuditPort ..> AuditTrail
+
+AuthPrincipal *-- StaffRole
+AuthPrincipal *-- ActorType
+AuthPrincipal *-- AccountStatus
+Credentials *-- StaffRole
+
+note right of AuthRbacService
+  FR-29 / requirements 2.3
+  All human actors use credentials + 2FA.
+  Default-deny RBAC is enforced at the
+  gateway and rechecked before money moves.
+  Sessions are revoked on block, role change
+  or logout. Sensitive actions require step-up.
+  API tag: "S1 Auth & RBAC" — docs/api/api-endpoints.md
+end note
+
+@enduml

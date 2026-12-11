@@ -1,0 +1,536 @@
+@startuml S2_Accounts_Wallet_Class_Diagram
+title S2 - Accounts & Wallet Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S2 :: Accounts & Wallet" {
+  package "Boundary" {
+    class AccountsWalletController <<controller>> {
+      -accounts: AccountsWalletService
+      +register(command: RegisterCustomerCommand): Promise<CustomerView>
+      +upgradeTier(customerId: UUID, command: UpgradeTierCommand): Promise<CustomerView>
+      +getBalance(walletId: UUID, actor: AuthPrincipal): Promise<WalletBalance>
+      +getHistory(walletId: UUID, query: HistoryQuery): Promise<WalletTransactionPage>
+      +topUp(walletId: UUID, command: TopUpCommand, idempotencyKey: String): Promise<TopUpView>
+      +blockAccount(accountId: UUID, command: BlockAccountCommand, stepUpToken: String): Promise<AccountBlockView>
+      +unblockAccount(accountId: UUID, command: UnblockAccountCommand, stepUpToken: String): Promise<AccountBlockView>
+    }
+  }
+
+  package "Application" {
+    class AccountsWalletService <<service>> {
+      -customers: CustomerService
+      -wallets: WalletService
+      -topUps: TopUpService
+      -refunds: RefundService
+      -blocks: AccountBlockService
+      +register(command: RegisterCustomerCommand): Promise<CustomerView>
+      +upgradeTier(customerId: UUID, command: UpgradeTierCommand): Promise<CustomerView>
+      +getBalance(walletId: UUID, actor: AuthPrincipal): Promise<WalletBalance>
+      +getHistory(walletId: UUID, query: HistoryQuery): Promise<WalletTransactionPage>
+      +topUp(walletId: UUID, command: TopUpCommand, idempotencyKey: String): Promise<TopUpView>
+      +blockAccount(accountId: UUID, command: BlockAccountCommand): Promise<AccountBlockView>
+      +unblockAccount(accountId: UUID, command: UnblockAccountCommand): Promise<AccountBlockView>
+      +creditRefund(refundRequestId: UUID, paymentRef: String): Promise<RefundCreditView>
+    }
+
+    class CustomerService <<service>> {
+      -customers: CustomerRepository
+      -audit: AuditTrailPort
+      +register(command: RegisterCustomerCommand): Promise<Customer>
+      +upgradeTier(customerId: UUID, tier: VerificationTier): Promise<Customer>
+    }
+
+    class WalletService <<service>> {
+      -wallets: WalletRepository
+      -ledger: LedgerPort
+      -projection: WalletBalanceProjectionRepository
+      +getBalance(walletId: UUID): Promise<WalletBalance>
+      +getHistory(walletId: UUID, query: HistoryQuery): Promise<WalletTransactionPage>
+      +rebuildProjection(walletId: UUID): Promise<WalletBalanceProjection>
+    }
+
+    class TopUpService <<service>> {
+      -wallets: WalletRepository
+      -cards: CardGatewayPort
+      -ledger: LedgerPort
+      -audit: AuditTrailPort
+      +topUp(walletId: UUID, command: TopUpCommand, idempotencyKey: String): Promise<TopUp>
+    }
+
+    class RefundService <<service>> {
+      -ledger: LedgerPort
+      -audit: AuditTrailPort
+      +credit(refundRequestId: UUID, paymentRef: String): Promise<RefundCreditView>
+    }
+
+    class AccountBlockService <<service>> {
+      -blocks: AccountBlockRepository
+      -customers: CustomerRepository
+      -audit: AuditTrailPort
+      +block(accountId: UUID, command: BlockAccountCommand): Promise<AccountBlock>
+      +unblock(accountId: UUID, command: UnblockAccountCommand): Promise<AccountBlock>
+    }
+
+    class BalanceProjectionRebuilder <<worker>> {
+      -wallets: WalletRepository
+      -ledger: LedgerPort
+      -projection: WalletBalanceProjectionRepository
+      +rebuild(walletId: UUID): Promise<WalletBalanceProjection>
+    }
+
+    class UpgradeTierPolicy <<service>> {
+      +validate(current: VerificationTier, target: VerificationTier): Boolean
+    }
+  }
+
+  package "Domain" {
+    class Customer <<entity>> {
+      +customerId: UUID
+      +phone: String
+      +fullName: String
+      +nationalIdHash: String
+      +verificationTier: VerificationTier
+      +accountStatus: AccountStatus
+      +createdAt: Instant
+      +updatedAt: Instant
+      +rowVersion: Int
+    }
+
+    class Agent <<entity>> {
+      +agentId: UUID
+      +terminalId: String
+      +businessName: String
+      +phone: String
+      +accountStatus: AccountStatus
+      +createdAt: Instant
+    }
+
+    class Wallet <<entity>> {
+      +walletId: UUID
+      +customerId: UUID
+      +agentId: UUID
+      +walletType: WalletType
+      +currency: String
+      +accountStatus: WalletStatus
+      +createdAt: Instant
+      +rowVersion: Int
+    }
+
+    class WalletBalance <<value object>> {
+      +availableEgp: Money
+      +heldEgp: Money
+      +sourcePosition: BigInt
+      +rebuiltAt: Instant
+    }
+
+    class WalletBalanceProjection <<entity>> {
+      +walletId: UUID
+      +availableEgp: Money
+      +heldEgp: Money
+      +sourcePosition: BigInt
+      +rebuiltAt: Instant
+    }
+
+    class TopUp <<entity>> {
+      +topUpId: UUID
+      +walletId: UUID
+      +source: TopUpSource
+      +amountEgp: Money
+      +ledgerTransactionId: UUID
+      +createdAt: Instant
+    }
+
+    class AccountBlock <<entity>> {
+      +blockId: UUID
+      +subjectType: BlockSubjectType
+      +customerId: UUID
+      +agentId: UUID
+      +causingPaymentRef: String
+      +reasonCode: String
+      +reasonText: String
+      +blockedUntil: Instant
+      +active: Boolean
+      +createdByStaffId: UUID
+      +createdAt: Instant
+    }
+
+    class RefundRequest <<entity>> {
+      +refundRequestId: UUID
+      +paymentRef: String
+      +requestedByCustomerId: UUID
+      +priorState: PaymentState
+      +refundDeadline: Instant
+      +reason: String
+      +status: RefundRequestStatus
+      +approvalId: String
+      +decisionId: String
+      +approvedByStaffId: UUID
+      +requestedAt: Instant
+      +decidedAt: Instant
+    }
+
+    class RefundRecord <<entity>> {
+      +refundId: UUID
+      +paymentRef: String
+      +refundRequestId: UUID
+      +refundType: RefundType
+      +principalEgp: Money
+      +feeEgp: Money
+      +commissionEgp: Money
+      +status: RefundRecordStatus
+      +ledgerTransactionId: UUID
+      +reason: String
+      +createdAt: Instant
+    }
+
+    note right of RefundRequest
+      Refund request/decision lifecycle is served by S3 since the P2 move
+      (S3-REF-01..03). These entities live in s3_payment; S2 only posts the
+      ledger credit keyed by refundRequestId. Ports below are pre-move shape
+      until S3-4 lands.
+    end note
+
+    class Money <<value object>> {
+      +amount: Decimal
+      +currency: String
+      +add(other: Money): Money
+      +subtract(other: Money): Money
+      +roundHalfUp(): Money
+      +isPositive(): Boolean
+    }
+
+    class RegisterCustomerCommand <<dto>> {
+      +phone: String
+      +fullName: String
+      +nationalId: String
+    }
+
+    class UpgradeTierCommand <<dto>> {
+      +nationalId: String
+      +evidence: String
+    }
+
+    class TopUpCommand <<dto>> {
+      +source: TopUpSource
+      +amountEgp: Money
+      +card: CardDetails
+    }
+
+    class BlockAccountCommand <<dto>> {
+      +subjectType: BlockSubjectType
+      +reasonCode: String
+      +reasonText: String
+      +blockedUntil: Instant
+    }
+
+    class UnblockAccountCommand <<dto>> {
+      +reasonText: String
+    }
+
+    class HistoryQuery <<dto>> {
+      +from: Instant
+      +to: Instant
+      +cursor: String
+      +limit: Int
+    }
+
+    class WalletTransactionPage <<value object>> {
+      +items: List<WalletTransaction>
+      +nextCursor: String
+    }
+
+    class WalletTransaction <<value object>> {
+      +ledgerLineId: UUID
+      +transactionType: LedgerTransactionType
+      +direction: LedgerDirection
+      +effect: LedgerEffect
+      +amountEgp: Money
+      +paymentRef: String
+      +occurredAt: Instant
+    }
+
+    class CustomerView <<value object>> {
+      +customerId: UUID
+      +verificationTier: VerificationTier
+      +accountStatus: AccountStatus
+    }
+
+    class TopUpView <<value object>> {
+      +topUpId: UUID
+      +amountEgp: Money
+      +ledgerTransactionId: UUID
+    }
+
+    class AccountBlockView <<value object>> {
+      +blockId: UUID
+      +active: Boolean
+      +blockedUntil: Instant
+    }
+
+    class RefundCreditView <<value object>> {
+      +ledgerTransactionId: UUID
+      +status: String
+    }
+
+    class CardDetails <<value object>> {
+      +token: String
+      +last4: String
+    }
+
+    class PaymentView <<value object>> {
+      +paymentRef: String
+      +state: PaymentState
+      +captured: Boolean
+      +refundDeadline: Instant
+    }
+
+    enum VerificationTier {
+      BASIC
+      VERIFIED
+    }
+
+    enum AccountStatus {
+      ACTIVE
+      BLOCKED
+    }
+
+    enum BlockSubjectType {
+      CUSTOMER
+      AGENT
+    }
+
+    enum WalletType {
+      CUSTOMER_WALLET
+      AGENT_FLOAT
+    }
+
+    enum WalletStatus {
+      ACTIVE
+      FROZEN
+    }
+
+    enum TopUpSource {
+      CARD
+      AGENT_CASH
+    }
+
+    enum RefundRequestStatus {
+      REQUESTED
+      APPROVED
+      REJECTED
+    }
+
+    enum RefundType {
+      HOLD_RELEASE
+      FULL_REVERSAL
+    }
+
+    enum RefundRecordStatus {
+      POSTED
+      REVERSAL_POSTED
+    }
+
+    enum LedgerTransactionType {
+      TOPUP
+      HOLD
+      HOLD_RELEASE
+      SETTLEMENT
+      FEE
+      COMMISSION
+      COMMISSION_REVERSAL
+      REFUND
+    }
+
+    enum LedgerDirection {
+      DEBIT
+      CREDIT
+    }
+
+    enum LedgerEffect {
+      PRINCIPAL
+      HOLD
+      FEE
+      COMMISSION
+    }
+
+    enum PaymentState {
+      INITIATED
+      FUNDSHELD
+      SENTTOBILLER
+      UNKNOWN
+      PENDINGBATCH
+      COMPLETED
+      FAILED
+      REFUNDREQUESTED
+      REFUNDED
+      REJECTED
+    }
+  }
+
+  package "Ports" {
+    interface CustomerRepository <<port>> {
+      +save(customer: Customer): Promise<Customer>
+      +findById(customerId: UUID): Promise<Customer>
+      +findByPhone(phone: String): Promise<Customer>
+    }
+
+    interface WalletRepository <<port>> {
+      +save(wallet: Wallet): Promise<Wallet>
+      +findById(walletId: UUID): Promise<Wallet>
+      +findByOwner(ownerId: UUID): Promise<List<Wallet>>
+    }
+
+    interface WalletBalanceProjectionRepository <<port>> {
+      +save(projection: WalletBalanceProjection): Promise<void>
+      +findByWallet(walletId: UUID): Promise<WalletBalanceProjection>
+    }
+
+    interface AccountBlockRepository <<port>> {
+      +save(block: AccountBlock): Promise<AccountBlock>
+      +findActive(accountId: UUID): Promise<AccountBlock>
+    }
+
+    interface RefundRequestRepository <<port>> {
+      +save(request: RefundRequest): Promise<RefundRequest>
+      +findById(refundRequestId: UUID): Promise<RefundRequest>
+      +findOpenByPayment(paymentRef: String): Promise<RefundRequest>
+    }
+
+    interface LedgerPort <<port>> {
+      +postEntry(entry: LedgerEntry): Promise<LedgerTransaction>
+      +holdFunds(walletId: UUID, amount: Money, ref: String): Promise<LedgerTransaction>
+      +settleHold(ref: String): Promise<LedgerTransaction>
+      +releaseHold(ref: String): Promise<LedgerTransaction>
+      +getBalances(walletId: UUID): Promise<WalletBalance>
+    }
+
+    interface CardGatewayPort <<port>> {
+      +authorizeTopUp(card: CardDetails, amount: Money): Promise<CardAuthorisation>
+    }
+
+    interface PaymentLookupPort <<port>> {
+      +getPayment(paymentRef: String): Promise<PaymentView>
+    }
+
+    interface AuditTrailPort <<port>> {
+      +record(actor: AuthPrincipal, action: String, reason: String, entity: String): Promise<void>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaCustomerRepository <<repository>> {
+      -prisma: PrismaService
+      +save(customer: Customer): Promise<Customer>
+      +findById(customerId: UUID): Promise<Customer>
+      +findByPhone(phone: String): Promise<Customer>
+    }
+
+    class PrismaWalletRepository <<repository>> {
+      -prisma: PrismaService
+      +save(wallet: Wallet): Promise<Wallet>
+      +findById(walletId: UUID): Promise<Wallet>
+      +findByOwner(ownerId: UUID): Promise<List<Wallet>>
+    }
+
+    class PrismaRefundRequestRepository <<repository>> {
+      -prisma: PrismaService
+      +save(request: RefundRequest): Promise<RefundRequest>
+      +findById(refundRequestId: UUID): Promise<RefundRequest>
+      +findOpenByPayment(paymentRef: String): Promise<RefundRequest>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class Ledger <<external>> {
+    +postEntry(entry: LedgerEntry): LedgerTransaction
+    +holdFunds(walletId: UUID, amount: Money, ref: String): LedgerTransaction
+    +settleHold(ref: String): LedgerTransaction
+    +releaseHold(ref: String): LedgerTransaction
+    +getBalances(walletId: UUID): WalletBalance
+  }
+
+  class CardGateway <<external>> {
+    +authorize(card: CardDetails, amount: Money): CardAuthorisation
+  }
+
+  class AuditTrail <<external>> {
+    +record(actor: AuthPrincipal, action: String, reason: String, entity: String): void
+  }
+
+  class PaymentProcessing <<external>> {
+    +creditRefund(refundRequestId: UUID, paymentRef: String): RefundCreditView
+  }
+}
+
+AccountsWalletController --> AccountsWalletService
+AccountsWalletService --> CustomerService
+AccountsWalletService --> WalletService
+AccountsWalletService --> TopUpService
+AccountsWalletService --> RefundService
+AccountsWalletService --> AccountBlockService
+
+WalletService --> WalletRepository
+WalletService --> LedgerPort
+WalletService --> WalletBalanceProjectionRepository
+WalletService --> BalanceProjectionRebuilder
+TopUpService --> WalletRepository
+TopUpService --> CardGatewayPort
+TopUpService --> LedgerPort
+TopUpService --> AuditTrailPort
+RefundService --> LedgerPort
+RefundService --> AuditTrailPort
+AccountBlockService --> AccountBlockRepository
+AccountBlockService --> CustomerRepository
+AccountBlockService --> AuditTrailPort
+CustomerService --> CustomerRepository
+CustomerService --> AuditTrailPort
+CustomerService --> UpgradeTierPolicy
+
+CustomerRepository <|.. PrismaCustomerRepository
+WalletRepository <|.. PrismaWalletRepository
+RefundRequestRepository <|.. PrismaRefundRequestRepository
+
+LedgerPort ..> Ledger
+CardGatewayPort ..> CardGateway
+AuditTrailPort ..> AuditTrail
+PaymentLookupPort ..> PaymentProcessing
+
+Customer *-- VerificationTier
+Customer *-- AccountStatus
+Wallet *-- WalletType
+Wallet *-- WalletStatus
+AccountBlock *-- BlockSubjectType
+RefundRequest *-- RefundRequestStatus
+RefundRecord *-- RefundType
+RefundRecord *-- RefundRecordStatus
+TopUp *-- TopUpSource
+WalletTransaction *-- LedgerTransactionType
+WalletTransaction *-- LedgerDirection
+WalletTransaction *-- LedgerEffect
+
+note right of AccountsWalletService
+  FR-1..FR-5, FR-12, FR-21, FR-25, FR-27, FR-31
+  requirements 2.1, 2.2, 2.6
+  Balance is derived from ledger lines; the
+  projection is a rebuildable cache. Top-ups,
+  holds and refunds post double-entry lines in
+  the same transaction as audit, outbox and
+  idempotency state. Refund of an ordinary
+  Failed payment explains that the hold was
+  already released; it never creates a second
+  credit. Support approval is a separate,
+  step-up protected action.
+  API tag: "S2 Accounts & Wallet" — docs/api/api-endpoints.md
+end note
+
+@enduml

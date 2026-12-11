@@ -3,26 +3,29 @@
 
 LAYOUT_WITH_LEGEND()
 
-title Component Diagram (C4 Level 3) - Notification Worker
+title Component Diagram (C4 Level 3) - S6 Notification
 
-ContainerQueue_Ext(nf_broker, "Message Broker", "Message queue / event bus", "Payment and OTP events")
+ContainerQueue_Ext(nf_broker, "Kafka", "Event log", "Payment and OTP events")
+ContainerDb_Ext(nf_redis, "Redis", "Cache", "Processed-event fast path")
 System_Ext(nf_notif_gateway, "SMS & Push Gateway", "Delivers SMS and push messages")
 
-Container_Boundary(nf_notif, "Notification Worker") {
+Container_Boundary(nf_notif, "S6 Notification") {
     Component(consumer, "Event Consumer", "Event consumer", "[S6] Turns events into notification tasks")
     Component(renderer, "Template Renderer", "Module", "[S6] Builds SMS and push text")
     Component(sender, "SMS & Push Sender", "Client", "[S6] Delivers through the gateway")
     Component(retry, "Retry Handler", "Module", "[S6] 3 attempts with backoff, then undelivered")
-    ComponentDb(log, "Notification Log", "Relational DB", "[S6] Delivery status of every task")
+    Component(log, "Notification Log", "Module", "[S6] Delivery status of every task")
+    Component(outbox_relay, "Outbox Relay", "Scheduled job", "[S6] Publishes stored s6_notification outbox rows in sequence_no order")
 }
 
-Rel(nf_broker, consumer, "C-60: Payment and OTP events", "AMQP / events")
+Rel(nf_broker, consumer, "C-60: Payment and OTP events", "Kafka")
+Rel(consumer, nf_redis, "C-79: dedupe cache (DB is truth)", "Redis")
 Rel(consumer, renderer, "C-61: render")
-Rel(consumer, log, "C-62: Record task", "SQL")
+Rel(consumer, log, "C-62: claim processed event + record task in one transaction", "SQL (s6_notification)")
 Rel(consumer, sender, "C-63: sendSms, sendPush")
 Rel(sender, nf_notif_gateway, "C-64: Sends message", "HTTPS / API")
 Rel(sender, retry, "C-65: scheduleRetry on failure")
 Rel(retry, sender, "C-66: Re-send")
-Rel(retry, log, "C-67: Delivered or undelivered", "SQL")
+Rel(retry, log, "C-67: Delivered or undelivered", "SQL (s6_notification)")
 
 @enduml

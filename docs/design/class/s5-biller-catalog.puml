@@ -1,0 +1,262 @@
+@startuml S5_Biller_Catalog_Class_Diagram
+title S5 - Biller Catalog Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S5 :: Biller Catalog" {
+  package "Boundary" {
+    class BillerCatalogController <<controller>> {
+      -catalog: BillerCatalogService
+      +listBillers(): Promise<List<BillerView>>
+      +getFields(billerId: UUID, serviceId: UUID): Promise<List<ServiceInputFieldView>>
+      +upsertBiller(command: UpsertBillerCommand, stepUpToken: String): Promise<BillerView>
+      +updateBiller(billerId: UUID, command: UpdateBillerCommand): Promise<BillerView>
+      +disableBiller(billerId: UUID): Promise<BillerView>
+    }
+  }
+
+  package "Application" {
+    class BillerCatalogService <<service>> {
+      -billers: BillerRepository
+      -services: BillerServiceRepository
+      -fields: ServiceInputFieldRepository
+      -validator: BillerValidator
+      -cache: BillerCatalogCache
+      -audit: AuditTrailPort
+      +listBillers(): Promise<List<Biller>>
+      +getFields(serviceId: UUID): Promise<List<ServiceInputField>>
+      +upsertBiller(command: UpsertBillerCommand): Promise<Biller>
+      +disableBiller(billerId: UUID): Promise<Biller>
+    }
+
+    class BillerValidator <<service>> {
+      +validate(command: UpsertBillerCommand): void
+      +validateFields(fields: List<ServiceInputField>): void
+    }
+
+    class BillerCatalogCache <<service>> {
+      -cache: CachePort
+      +getBillers(): Promise<List<Biller>>
+      +putBillers(billers: List<Biller>): Promise<void>
+      +invalidate(): Promise<void>
+    }
+  }
+
+  package "Domain" {
+    class Biller <<entity>> {
+      +billerId: UUID
+      +code: String
+      +name: String
+      +protocol: BillerProtocol
+      +adapterKey: String
+      +enabled: Boolean
+      +timeoutMs: Int
+      +settlementCycle: SettlementCycle
+      +createdAt: Instant
+      +updatedAt: Instant
+    }
+
+    class BillerService <<entity>> {
+      +serviceId: UUID
+      +billerId: UUID
+      +code: String
+      +name: String
+      +enabled: Boolean
+    }
+
+    class ServiceInputField <<entity>> {
+      +fieldId: UUID
+      +serviceId: UUID
+      +fieldName: String
+      +dataType: FieldDataType
+      +required: Boolean
+      +validationRegex: String
+      +displayOrder: Int
+    }
+
+    class UpsertBillerCommand <<dto>> {
+      +code: String
+      +name: String
+      +protocol: BillerProtocol
+      +adapterKey: String
+      +timeoutMs: Int
+      +settlementCycle: SettlementCycle
+      +services: List<UpsertServiceCommand>
+    }
+
+    class UpdateBillerCommand <<dto>> {
+      +name: String
+      +enabled: Boolean
+      +timeoutMs: Int
+    }
+
+    class UpsertServiceCommand <<dto>> {
+      +serviceId: UUID
+      +code: String
+      +name: String
+      +enabled: Boolean
+      +fields: List<ServiceInputField>
+    }
+
+    class BillerView <<value object>> {
+      +billerId: UUID
+      +code: String
+      +name: String
+      +protocol: BillerProtocol
+      +enabled: Boolean
+      +services: List<BillerServiceView>
+    }
+
+    class BillerServiceView <<value object>> {
+      +serviceId: UUID
+      +code: String
+      +name: String
+      +enabled: Boolean
+      +fields: List<ServiceInputFieldView>
+    }
+
+    class ServiceInputFieldView <<value object>> {
+      +fieldId: UUID
+      +fieldName: String
+      +dataType: FieldDataType
+      +required: Boolean
+      +validationRegex: String
+      +displayOrder: Int
+    }
+
+    enum BillerProtocol {
+      REST_JSON
+      SOAP_XML
+      ASYNC_REST
+      CSV_BATCH
+    }
+
+    enum SettlementCycle {
+      REAL_TIME
+      BATCH
+    }
+
+    enum FieldDataType {
+      STRING
+      NUMBER
+      PHONE
+    }
+  }
+
+  package "Ports" {
+    interface BillerRepository <<port>> {
+      +save(biller: Biller): Promise<Biller>
+      +findById(billerId: UUID): Promise<Biller>
+      +findByCode(code: String): Promise<Biller>
+      +findAll(): Promise<List<Biller>>
+    }
+
+    interface BillerServiceRepository <<port>> {
+      +save(service: BillerService): Promise<BillerService>
+      +findById(serviceId: UUID): Promise<BillerService>
+      +findByBiller(billerId: UUID): Promise<List<BillerService>>
+    }
+
+    interface ServiceInputFieldRepository <<port>> {
+      +save(field: ServiceInputField): Promise<ServiceInputField>
+      +findByService(serviceId: UUID): Promise<List<ServiceInputField>>
+    }
+
+    interface CachePort <<port>> {
+      +get(key: String): Promise<String>
+      +put(key: String, value: String, ttlSeconds: Int): Promise<void>
+      +delete(key: String): Promise<void>
+    }
+
+    interface AuditTrailPort <<port>> {
+      +record(actor: AuthPrincipal, action: String, reason: String, entity: String): Promise<void>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaBillerRepository <<repository>> {
+      -prisma: PrismaService
+      +save(biller: Biller): Promise<Biller>
+      +findById(billerId: UUID): Promise<Biller>
+      +findByCode(code: String): Promise<Biller>
+      +findAll(): Promise<List<Biller>>
+    }
+
+    class PrismaBillerServiceRepository <<repository>> {
+      -prisma: PrismaService
+      +save(service: BillerService): Promise<BillerService>
+      +findById(serviceId: UUID): Promise<BillerService>
+      +findByBiller(billerId: UUID): Promise<List<BillerService>>
+    }
+
+    class PrismaServiceInputFieldRepository <<repository>> {
+      -prisma: PrismaService
+      +save(field: ServiceInputField): Promise<ServiceInputField>
+      +findByService(serviceId: UUID): Promise<List<ServiceInputField>>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class "PostgreSQL (s5_biller)" as CoreDatabase <<external>> {
+    +upsertBiller(biller: Biller): Biller
+    +listServices(billerId: UUID): List<BillerService>
+  }
+
+  class RedisCache <<external>> {
+    +get(key: String): String
+    +put(key: String, value: String, ttlSeconds: Int): void
+  }
+
+  class AuditTrail <<external>> {
+    +record(actor: AuthPrincipal, action: String, reason: String, entity: String): void
+  }
+}
+
+BillerCatalogController --> BillerCatalogService
+BillerCatalogService --> BillerRepository
+BillerCatalogService --> BillerServiceRepository
+BillerCatalogService --> ServiceInputFieldRepository
+BillerCatalogService --> BillerValidator
+BillerCatalogService --> BillerCatalogCache
+BillerCatalogService --> AuditTrailPort
+
+BillerCatalogCache --> CachePort
+
+BillerRepository <|.. PrismaBillerRepository
+BillerServiceRepository <|.. PrismaBillerServiceRepository
+ServiceInputFieldRepository <|.. PrismaServiceInputFieldRepository
+
+PrismaBillerRepository --> CoreDatabase
+PrismaBillerServiceRepository --> CoreDatabase
+PrismaServiceInputFieldRepository --> CoreDatabase
+CachePort ..> RedisCache
+AuditTrailPort ..> AuditTrail
+
+Biller *-- BillerProtocol
+Biller *-- SettlementCycle
+Biller *-- BillerService
+BillerService *-- ServiceInputField
+ServiceInputField *-- FieldDataType
+
+note right of BillerCatalogService
+  FR-6, FR-7, FR-15 / requirements 2.4
+  Runtime catalog of billers, services and required
+  input fields. Admin can add, edit and disable
+  without redeploy. Disabling a biller prevents new
+  inquiries and payments but preserves history.
+  Catalog reads are cacheable; writes are audited.
+  Adding GasCo touches only this catalog and the
+  biller-integration adapter, not core payment logic.
+  API tag: "S5 Biller Catalog" — docs/api/api-endpoints.md
+end note
+
+@enduml

@@ -2,15 +2,18 @@
 title Sequence Diagram - Pay a Bill (FR-9, FR-11..FR-14, FR-22, FR-29, FR-31)
 
 actor Customer
-participant "API Gateway" as GW
-participant "Core Service" as Core
-participant "Payment Processing" as PP
-participant "Wallet / Ledger" as Ledger
-database "Core Database" as DB
-queue "Message Broker" as MQ
-participant "Biller Integration Hub" as Hub
+participant "S1 Access & Security\nGateway" as GW
+participant "S3 Payment\nOrchestration" as Core
+participant "Payment Processing\n(S3 feature)" as PP
+participant "S2 Account & Ledger" as Ledger
+participant "S4 Fraud & Risk" as Risk
+database "PostgreSQL\n(s3_payment)" as DB
+database "PostgreSQL\n(s2_account)" as LDB
+database "PostgreSQL\n(s4_fraud)" as RDB
+queue "Kafka" as MQ
+participant "S5 Biller Integration" as Hub
 participant "External Biller\nElectroCo / AquaCo / TopUpNet / NetCo" as Biller
-participant "Notification Worker" as Notify
+participant "S6 Notification" as Notify
 
 == 1. Confirm, authenticate, authorize and check idempotency ==
 
@@ -19,8 +22,8 @@ GW -> GW : validate 2FA session token and default-deny RBAC (owner or assisted a
 GW -> Core : route pay(request, quoteId, idempotencyKey, actorId)
 Core -> Core : recheck role and actor/owner scope before any money movement
 Core -> PP : pay(request, quoteId, idempotencyKey, actorId)
-PP -> PP : compute payloadHash over (actorId, endpoint, billerFields, quoteId)
-PP -> DB : lookup idempotency (actorId, endpoint, key) in Core DB; Redis is cache only
+PP -> PP : compute payloadHash over (actorType, actorId, endpoint, billerFields, quoteId)
+PP -> DB : lookup idempotency (actorType, actorId, endpoint, key) in s3_payment; Redis is cache only
 
 alt existing key and stored hash equals payloadHash
     DB --> PP : stored response (paymentRef, state, reason)
@@ -28,10 +31,10 @@ alt existing key and stored hash equals payloadHash
     Core --> GW : original result
     GW --> Customer : original status - no duplicate charge or biller call
 else existing key and stored hash differs
-    DB --> PP : clear conflict reason
-    PP --> Core : conflict
-    Core --> GW : conflict
-    GW --> Customer : error - key reuse with different payload rejected
+    PP -> DB : audit rejection (who, when, why) - no money movement
+    PP --> Core : 409 Conflict
+    Core --> GW : 409 Conflict
+    GW --> Customer : 409 Conflict - key reuse with different payload rejected
 else no durable record
     DB --> PP : none
 
@@ -40,41 +43,69 @@ else no durable record
     PP -> DB : read quote(quoteId): amount, fee, total, fee-rule version, promotion ID, createdAt
     DB --> PP : quote with locked fee-rule version and promotion ID
     PP -> PP : verify actor scope, exact EGP DECIMAL(14,2) amounts and half-up rounded total
-    PP -> DB : T1 atomic commit: generate paymentRef; insert payment in Initiated; lock quote version; payment + history + audit + outbox + idempotency record with payloadHash
+    PP -> DB : T1 local commit: generate paymentRef; insert payment in Initiated; lock quote version; payment + history + own audit row + outbox + idempotency record with payloadHash
     DB --> PP : paymentRef, Initiated
 
     == 3. Fraud, limits, quote expiry and funds checks (T2 / T3) ==
 
-    PP -> DB : blocked-account filter (durable block state)
-    PP -> DB : amount filter 5.00-10,000.00 EGP; tier daily 5,000 / 30,000 via atomically locked per-customer counter
-    PP -> DB : velocity filter: 6th accepted attempt in rolling 60 s blocks 10 min; retries and rejected attempts excluded
-    PP -> PP : recheck quote not expired (Egypt-local 5-minute window)
+    PP -> Ledger : blocked-account read port (S2 owns manual blocks)
+    Ledger -> LDB : read ACCOUNT_BLOCK
+    LDB --> Ledger : block state
+    Ledger --> PP : manual block or clear
+    PP -> Risk : fraud and limit check (S4 owns velocity blocks and the daily counter)
+    Risk -> RDB : read VELOCITY_BLOCK; reserve tier daily allowance on locked counter
+    RDB --> Risk : velocity clear, allowance reserved, or limit exceeded
+    Risk --> PP : allow or reject reason
+    PP -> PP : amount filter 5.00-10,000.00 EGP on the bill amount; quote not expired (Egypt-local 5-minute window)
 
     alt blocked, limit, velocity or quote expired
-        PP -> DB : T3 atomic commit: CAS (paymentRef, Initiated) -> Rejected; reason; history; audit; outbox; no ledger line
+        PP -> DB : T3 local commit: CAS (paymentRef, Initiated) -> Rejected; reason; history; own audit; outbox; no ledger line
         PP --> Core : Rejected (reason; re-quote required if quote expired)
         Core --> GW : Rejected
         GW --> Customer : Rejected with reason - no funds moved
     else pre-checks pass
-        PP -> DB : start T2/T3 transaction; lock WALLET, LEDGER_ACCOUNT and WALLET_BALANCE_PROJECTION in fixed order
-        PP -> Ledger : inside lock: derive available and held from ledger lines; check available >= quoted total
-        Ledger --> PP : available, held from ledger - no unlocked projection read
-        alt insufficient funds
-            PP -> DB : T3 atomic commit: CAS (paymentRef, Initiated) -> Rejected; reason; history; audit; outbox; no ledger line; release locks
-            PP --> Core : Rejected (insufficient funds)
-            Core --> GW : Rejected
-            GW --> Customer : Rejected with reason - no funds moved
-        else sufficient funds
-            PP -> Ledger : prepare double-entry hold lines for quotedTotal in same transaction
-            Ledger --> PP : hold lines (wallet debited, hold credited, exact EGP DECIMAL(14,2))
-            PP -> DB : T2 atomic commit: CAS (paymentRef, Initiated) -> FundsHeld; hold lines; refresh WALLET_BALANCE_PROJECTION (available_egp, held_egp, source_position, rebuilt_at) from ledger in same transaction; reserve daily allowance on locked counter; history; audit; outbox; idempotency update; release locks
-            PP --> Core : FundsHeld (projection refreshed under lock)
+        == 3a. Hold saga step: S2 moves money, S3 records the state ==
 
-        == 4. Dispatch after both commits (T4) ==
+        PP -> DB : local commit: SAGA_INSTANCE(payment_hold) + SAGA_STEP(hold_funds)=STARTED, payment stays Initiated, own audit, outbox
+        PP -> Ledger : holdFunds(sagaId, step=hold_funds, walletId, quotedTotal, businessDate)
+        note right of Ledger
+          S2 applies the hold in one local transaction and
+          keys it by (sagaId, hold_funds). S2 refuses the
+          hold if available funds are insufficient.
+        end note
 
-        PP -> DB : T4 atomic commit: CAS (paymentRef, FundsHeld) -> SentToBiller using stored paymentRef; history; audit; outbox
+        alt S2 held the funds
+            Ledger -> LDB : local commit: hold ledger lines; refresh balance projection under lock; S2 audit; step ack; idempotency by (sagaId, step)
+            Ledger --> PP : held(ledgerTransactionId)
+            PP -> DB : T2 local commit: CAS (paymentRef, Initiated) -> FundsHeld; history; own audit; outbox; SAGA_STEP=COMPLETED; idempotency update
+            PP --> Core : FundsHeld
+        else insufficient funds or S2 unavailable
+            Ledger --> PP : refused(INSUFFICIENT_FUNDS) or timeout
+            PP -> Ledger : readHoldStep(sagaId, hold_funds)
+            alt hold actually committed
+                Ledger --> PP : held(ledgerTransactionId)
+                PP -> DB : T2 local commit as above - no second hold
+            else no hold committed
+                PP -> DB : T3 local commit: CAS (paymentRef, Initiated) -> Rejected; SAGA_STEP=FAILED, SAGA_INSTANCE=COMPENSATED; reason; history; own audit; outbox
+                PP --> Core : Rejected (S2 unavailable or insufficient funds)
+                Core --> GW : Rejected
+                GW --> Customer : Rejected - no funds moved
+            end
+        end
+
+        == 4. Dispatch after the T2 commit (T4) ==
+
+        PP -> DB : T4 local commit: CAS (paymentRef, FundsHeld) -> SentToBiller using stored paymentRef; history; own audit; outbox
         PP -> Hub : pay(biller, service, paymentRef, quotedTotal)
         Hub -> Hub : select adapter and resilience guard (10 s timeout for live billers, none for NetCo)
+
+        note over PP, DB
+          T19: if the process dies after T4 is committed but
+          before Hub is called, and no external reference was
+          stored, support may abort to Failed with a hold
+          release. Once a reference exists the payment must
+          go through SentToBiller.
+        end note
 
         alt ElectroCo - REST/JSON, immediate final response
             Hub -> Biller : pay(reference, amount) - REST/JSON
@@ -82,20 +113,43 @@ else no durable record
                 Biller --> Hub : immediate final response
                 Hub --> PP : success or explicit refusal
                 alt success
-                    PP -> Ledger : prepare settle: hold to clearing, capture 2.50 EGP fee, accrue 40% of collected service fee if agent-assisted
-                    Ledger --> PP : double-entry settlement lines
-                    PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settlement lines; fee capture; commission if agent; history; audit; outbox
-                    PP --> Core : Completed
+                    PP -> Ledger : settleHold(sagaId, step=settle_funds, paymentRef, fee, commission)
+                    alt S2 settled
+                        Ledger -> LDB : local commit: hold to clearing, capture fee, accrue commission; S2 audit; step ack
+                        Ledger --> PP : settled(ledgerTransactionId)
+                        PP -> DB : T5 local commit: CAS (paymentRef, SentToBiller) -> Completed; history; own audit; outbox; SAGA_STEP=COMPLETED
+                        PP --> Core : Completed
+                    else S2 refused or timed out
+                        PP -> Ledger : readSettleStep(sagaId, settle_funds)
+                        alt settle already committed
+                            Ledger --> PP : settled(ledgerTransactionId)
+                            PP -> DB : T5 local commit as above - no second settlement
+                        else not settled
+                            PP -> DB : SAGA_STEP=FAILED, SAGA_INSTANCE=COMPENSATING; own audit
+                            PP -> Ledger : compensate settle if it partially posted (reverse to hold)
+                            PP -> DB : payment stays SentToBiller; retry scheduled; support escalation if exhausted
+                        end
+                    end
                 else explicit refusal
-                    PP -> Ledger : prepare releaseHold(reference) - reverse hold, never a second credit
-                    Ledger --> PP : release lines
-                    PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
-                    PP --> Core : Failed
+                    PP -> Ledger : releaseHold(sagaId, step=release_hold, paymentRef)
+                    alt S2 released
+                        Ledger -> LDB : local commit: reverse hold; S2 audit; step ack
+                        Ledger --> PP : released(ledgerTransactionId)
+                        PP -> DB : T6 local commit: CAS (paymentRef, SentToBiller) -> Failed; history; own audit; outbox; SAGA_STEP=COMPLETED
+                        PP --> Core : Failed
+                    else S2 refused or timed out
+                        PP -> Ledger : readReleaseStep(sagaId, release_hold)
+                        alt release committed
+                            PP -> DB : T6 local commit as above - no second release
+                        else no release
+                            PP -> DB : payment stays SentToBiller; retry scheduled; own audit; support escalation if exhausted
+                        end
+                    end
                 end
             else no authoritative answer within 10 s
                 Biller --x Hub : timeout
                 Hub --> PP : timeout
-                PP -> DB : T7 atomic commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; audit; outbox; retry state
+                PP -> DB : T7 local commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; own audit; outbox; retry state
                 PP --> Core : Unknown - funds held
             end
         else AquaCo - SOAP-style XML, validate before exact payment
@@ -103,9 +157,10 @@ else no durable record
             Biller --> Hub : validated amount or validation error
             alt validation error
                 Hub --> PP : explicit validation refusal
-                PP -> Ledger : prepare releaseHold(reference)
-                Ledger --> PP : release lines
-                PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                PP -> Ledger : releaseHold(sagaId, step=release_hold, paymentRef)
+                Ledger -> LDB : local commit: reverse hold; S2 audit; step ack
+                Ledger --> PP : released(ledgerTransactionId)
+                PP -> DB : T6 local commit: CAS (paymentRef, SentToBiller) -> Failed; history; own audit; outbox
                 PP --> Core : Failed
             else account validated
                 Hub -> Biller : pay(paymentRef, validatedAmount) - SOAP/XML
@@ -113,20 +168,22 @@ else no durable record
                     Biller --> Hub : immediate final response
                     Hub --> PP : success or explicit refusal
                     alt success
-                        PP -> Ledger : prepare settle: hold to clearing, capture 2.50 EGP fee, accrue 40% of collected service fee if agent-assisted
-                        Ledger --> PP : double-entry settlement lines
-                        PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settlement lines; fee capture; commission if agent; history; audit; outbox
+                        PP -> Ledger : settleHold(sagaId, step=settle_funds, paymentRef, fee, commission)
+                        Ledger -> LDB : local commit: hold to clearing, capture fee, accrue commission; S2 audit; step ack
+                        Ledger --> PP : settled(ledgerTransactionId)
+                        PP -> DB : T5 local commit: CAS (paymentRef, SentToBiller) -> Completed; history; own audit; outbox
                         PP --> Core : Completed
                     else explicit refusal
-                        PP -> Ledger : prepare releaseHold(reference)
-                        Ledger --> PP : release lines
-                        PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                        PP -> Ledger : releaseHold(sagaId, step=release_hold, paymentRef)
+                        Ledger -> LDB : local commit: reverse hold; S2 audit; step ack
+                        Ledger --> PP : released(ledgerTransactionId)
+                        PP -> DB : T6 local commit: CAS (paymentRef, SentToBiller) -> Failed; history; own audit; outbox
                         PP --> Core : Failed
                     end
                 else no authoritative answer within 10 s
                     Biller --x Hub : timeout
                     Hub --> PP : timeout
-                    PP -> DB : T7 atomic commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; audit; outbox; retry state
+                    PP -> DB : T7 local commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; own audit; outbox; retry state
                     PP --> Core : Unknown - funds held
                 end
             end
@@ -135,35 +192,40 @@ else no durable record
             Biller --> Hub : accepted - pending, no final answer
             Hub --> PP : submission accepted - state stays SentToBiller, funds held
             Biller -> GW : POST callback (exact raw body; biller_id, event_id, signature, nonce, timestamp)
-            GW -> GW : verify signature over raw bytes, timestamp skew <= 5 min and nonce format
+            GW -> GW : load per-biller webhook settings from S5; verify HMAC over raw bytes, timestamp skew <= 5 min and nonce uniqueness
             alt invalid signature, stale timestamp or missing nonce
                 GW --> Biller : 401/400 reject - no intake, no money movement
-                GW -> DB : audit rejected callback (no BILLER_EVENT row)
+                GW -> GW : audit rejected callback in s1_access
             else valid callback
-                GW -> DB : durable intake + outbox, one commit: INSERT BILLER_EVENT (biller_id,event_id,nonce,event_at,payload_hash,status=RECEIVED) ON CONFLICT DO NOTHING
+                GW -> Hub : intake callback(raw body, eventId)
+                Hub -> Hub : durable intake + outbox in s5_biller, one commit: INSERT BILLER_EVENT (biller_id,event_id,nonce,event_at,payload_hash,status=RECEIVED) ON CONFLICT DO NOTHING
                 alt row inserted (first delivery)
-                    GW --> Biller : 200 OK after durable intake (financial effect not yet applied)
-                    DB -> MQ : outbox relay publishes callback.received(eventId)
+                    Hub --> GW : intake committed
+                    GW --> Biller : 200 OK after durable S5 intake
+                    Hub -> MQ : S5 outbox relay publishes callback.received(eventId)
                     MQ -> PP : applyResult(eventId)
                     PP -> DB : read BILLER_EVENT FOR UPDATE + payment; require status=RECEIVED
                     alt transition legal from current state and event_at not older than applied status
                         alt success callback
-                            PP -> Ledger : prepare settle: hold to clearing, capture max(0.015 x amount, 1.00 EGP) fee, accrue 40% of collected service fee if agent-assisted
-                            Ledger --> PP : double-entry settlement lines
-                            PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settle lines; fee; commission if agent; BILLER_EVENT status=CONSUMED + consumed_at; history; audit; outbox
+                            PP -> Ledger : settleHold(sagaId, step=settle_funds, paymentRef, fee, commission)
+                            Ledger -> LDB : local commit: hold to clearing, capture fee, accrue commission; S2 audit; step ack
+                            Ledger --> PP : settled(ledgerTransactionId)
+                            PP -> DB : T5 local commit: CAS (paymentRef, SentToBiller) -> Completed; BILLER_EVENT status=CONSUMED + consumed_at; history; own audit; outbox
                             PP --> Core : Completed
                         else failure callback
-                            PP -> Ledger : prepare releaseHold(reference)
-                            Ledger --> PP : release lines
-                            PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); BILLER_EVENT status=CONSUMED + consumed_at; history; audit; outbox
+                            PP -> Ledger : releaseHold(sagaId, step=release_hold, paymentRef)
+                            Ledger -> LDB : local commit: reverse hold; S2 audit; step ack
+                            Ledger --> PP : released(ledgerTransactionId)
+                            PP -> DB : T6 local commit: CAS (paymentRef, SentToBiller) -> Failed; BILLER_EVENT status=CONSUMED + consumed_at; history; own audit; outbox
                             PP --> Core : Failed
                         end
                     else duplicate consumed, stale event_at or illegal transition
-                        PP -> DB : atomic commit: BILLER_EVENT -> IGNORED or DISCREPANCY; audit; no money movement
+                        PP -> DB : local commit: BILLER_EVENT -> IGNORED or DISCREPANCY; own audit; no money movement
                     end
                 else duplicate UQ(biller_id,event_id)
+                    Hub --> GW : duplicate intake row
                     GW --> Biller : 200 OK idempotent acknowledgement (no re-processing)
-                    GW -> DB : audit replay; flag DISCREPANCY if payload_hash differs
+                    Hub -> Hub : audit replay; flag DISCREPANCY if payload_hash differs
                 end
             end
             opt no callback and status queried
@@ -172,49 +234,55 @@ else no durable record
                 alt final success
                     Biller --> Hub : success
                     Hub --> PP : success
-                    PP -> Ledger : prepare settle: clear hold, capture service fee and accrue 40% of it if agent-assisted
-                    PP -> DB : T5 atomic commit: CAS (paymentRef, SentToBiller) -> Completed; settle lines; fee; commission; history; audit; outbox
+                    PP -> Ledger : settleHold(sagaId, step=settle_funds, paymentRef, fee, commission)
+                    Ledger -> LDB : local commit: clear hold, capture fee, accrue commission; S2 audit; step ack
+                    Ledger --> PP : settled(ledgerTransactionId)
+                    PP -> DB : T5 local commit: CAS (paymentRef, SentToBiller) -> Completed; history; own audit; outbox
                     PP --> Core : Completed
                 else final refusal
                     Biller --> Hub : refusal
                     Hub --> PP : refusal
-                    PP -> Ledger : prepare releaseHold(reference)
-                    PP -> DB : T6 atomic commit: CAS (paymentRef, SentToBiller) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                    PP -> Ledger : releaseHold(sagaId, step=release_hold, paymentRef)
+                    Ledger -> LDB : local commit: reverse hold; S2 audit; step ack
+                    Ledger --> PP : released(ledgerTransactionId)
+                    PP -> DB : T6 local commit: CAS (paymentRef, SentToBiller) -> Failed; history; own audit; outbox
                     PP --> Core : Failed
                 else status call times out at 10 s
                     Biller --x Hub : timeout
                     Hub --> PP : timeout
-                    PP -> DB : T7 atomic commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; audit; outbox; retry state
+                    PP -> DB : T7 local commit: CAS (paymentRef, SentToBiller) -> Unknown; schedule 3 re-queries; history; own audit; outbox; retry state
                     PP --> Core : Unknown - funds held
                 end
             end
         else NetCo - CSV batch, no real-time inquiry or timeout
             PP -> Hub : enqueue(paymentRef, amount)
             Hub --> PP : enqueued for Egypt-local cut-off
-            PP -> DB : T8 atomic commit: CAS (paymentRef, SentToBiller) -> PendingBatch; schedule T+1 result pickup and T+2 deadline; history; audit; outbox; retry state - funds stay held
+            PP -> DB : T8 local commit: CAS (paymentRef, SentToBiller) -> PendingBatch; schedule T+1 result pickup and T+2 deadline; history; own audit; outbox; retry state - funds stay held
             Hub -> Biller : add row and send one CSV file at cut-off
             Biller --> Hub : batch accepted - no real-time finality
-            Hub --> PP : batch submitted event outbox notification
+            Hub --> PP : batch submitted event, S5 outbox notification
             alt result file at T+1 has row matching paymentRef
                 Biller --> Hub : result file row (success or failure)
-                Hub -> DB : consume batch event ID and verify legal transition from PendingBatch
+                Hub -> Hub : consume batch event ID and verify legal transition from PendingBatch; NetCo never calls queryStatus
                 alt result success
                     Hub --> PP : success
-                    PP -> Ledger : prepare settle: clear hold, capture 2.00 or 4.00 EGP fee, accrue 40% of collected service fee if agent-assisted
-                    Ledger --> PP : double-entry settlement lines
-                    PP -> DB : T12 atomic commit: CAS (paymentRef, PendingBatch) -> Completed; settle lines; fee; commission; history; audit; outbox
+                    PP -> Ledger : settleHold(sagaId, step=settle_funds, paymentRef, fee, commission)
+                    Ledger -> LDB : local commit: clear hold, capture fee, accrue commission; S2 audit; step ack
+                    Ledger --> PP : settled(ledgerTransactionId)
+                    PP -> DB : T12 local commit: CAS (paymentRef, PendingBatch) -> Completed; history; own audit; outbox
                     PP --> Core : Completed
                 else result failure
                     Hub --> PP : failure
-                    PP -> Ledger : prepare releaseHold(reference)
-                    Ledger --> PP : release lines
-                    PP -> DB : T13 atomic commit: CAS (paymentRef, PendingBatch) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                    PP -> Ledger : releaseHold(sagaId, step=release_hold, paymentRef)
+                    Ledger -> LDB : local commit: reverse hold; S2 audit; step ack
+                    Ledger --> PP : released(ledgerTransactionId)
+                    PP -> DB : T13 local commit: CAS (paymentRef, PendingBatch) -> Failed; history; own audit; outbox
                     PP --> Core : Failed
                 else duplicate or stale row
-                    Hub -> DB : event ID consumed or transition illegal - ignore, audit, flag discrepancy (no money movement)
+                    Hub -> Hub : event ID consumed or transition illegal - ignore, audit, flag discrepancy (no money movement)
                 end
             else no result file by T+2
-                PP -> DB : T14 atomic commit: CAS (paymentRef, PendingBatch) -> Unknown; support escalation; history; audit; outbox; retry state - funds remain held
+                PP -> DB : T14 local commit: CAS (paymentRef, PendingBatch) -> Unknown; support escalation; history; own audit; outbox; retry state - funds remain held
                 PP --> Core : Unknown - escalated, no auto-release
             end
         end
@@ -228,21 +296,23 @@ else no durable record
                 Biller --> Hub : status
                 Hub --> PP : status result
                 alt success found by re-query, callback or settlement file
-                    PP -> Ledger : prepare settle: clear hold, capture service fee and accrue 40% of it if agent-assisted
-                    Ledger --> PP : double-entry settlement lines
-                    PP -> DB : T10 atomic commit: CAS (paymentRef, Unknown) -> Completed; settle lines; fee; commission; consume callback event ID; history; audit; outbox
+                    PP -> Ledger : settleHold(sagaId, step=settle_funds, paymentRef, fee, commission)
+                    Ledger -> LDB : local commit: clear hold, capture fee, accrue commission; S2 audit; step ack
+                    Ledger --> PP : settled(ledgerTransactionId)
+                    PP -> DB : T10 local commit: CAS (paymentRef, Unknown) -> Completed; consume callback event ID; history; own audit; outbox
                     PP --> Core : Completed
                 else explicit refusal or proof of non-payment found
-                    PP -> Ledger : prepare releaseHold(reference)
-                    Ledger --> PP : release lines
-                    PP -> DB : T11 atomic commit: CAS (paymentRef, Unknown) -> Failed; release lines; RefundRecord(HOLD_RELEASE); history; audit; outbox
+                    PP -> Ledger : releaseHold(sagaId, step=release_hold, paymentRef)
+                    Ledger -> LDB : local commit: reverse hold; S2 audit; step ack
+                    Ledger --> PP : released(ledgerTransactionId)
+                    PP -> DB : T11 local commit: CAS (paymentRef, Unknown) -> Failed; history; own audit; outbox
                     PP --> Core : Failed
                 else still unknown
-                    PP -> DB : T9 atomic commit: CAS (paymentRef, Unknown) -> Unknown with attempt+1 and nextDue; history; audit; retry state - funds stay held
+                    PP -> DB : T9 local commit: CAS (paymentRef, Unknown) -> Unknown with attempt+1 and nextDue; history; own audit; retry state - funds stay held
                 end
             end
             opt no proof of payment or non-payment by T+1
-                PP -> DB : support escalation record with audit; state Unknown; funds stay held; never auto-released
+                PP -> DB : support escalation record with own audit; state Unknown; funds stay held; never auto-released
             end
         end
 
@@ -255,7 +325,9 @@ else no durable record
 
         == 6. Outbox relay, notifications and response ==
 
-        DB --> Notify : Outbox Relay publishes rows written in each transition commit
+        DB --> Notify : S3 outbox relay publishes rows written in each local commit
+        LDB --> Notify : S2 outbox relay publishes ledger events
+        RDB --> Notify : S4 outbox relay publishes risk events
         Notify -> Notify : deduplicate per (event, channel) and create SMS + push tasks
         Notify -> Customer : SMS + push on Completed, Failed, PendingBatch submit, NetCo final result and TopUpNet pending
         opt gateway failure
@@ -265,11 +337,10 @@ else no durable record
         GW --> Customer : response: state + paymentRef
     end
 end
-end
 
 note over Customer, Core
   FR-29 / 2.3: 2FA session and default-deny RBAC at the
-  Gateway, rechecked in Core before any money movement.
+  Gateway, rechecked in S3 before any money movement.
   Agent-assisted payments are allowed; a customer cannot
   pay from another customer's wallet.
 end note
@@ -284,22 +355,24 @@ note over PP, Ledger
 end note
 
 note over PP, DB
-  FR-31 / C7: each accepted transition is one atomic commit
-  containing CAS on (paymentRef, expectedState), state,
-  history, ledger lines, audit, outbox and idempotency or
-  retry state where applicable. Illegal or concurrent CAS
-  is rejected and audited; no money moves. Event IDs are
-  consumed in the same commit and only when the transition
-  is legal from the current state.
+  FR-11 / FR-31 / C7: every payment transition is one local
+  commit in s3_payment containing CAS on (paymentRef,
+  expectedState), state, history, S3 audit row and outbox.
+  Money lives in S2 and moves as a saga step keyed by
+  (sagaId, step): hold_funds, settle_funds, release_hold.
+  A step retries from its ack; the payment transitions only
+  after the step is confirmed. There is no distributed
+  transaction.
 end note
 
 note over GW, DB
-  FR-14 / FR-30 / C8: 200 means durable intake only.
-  The unique (biller_id,event_id) insert is the dedup
-  gate; the event is consumed in the T5/T6 state-change
-  commit. Duplicate or concurrent deliveries return the
-  same 200 without a second financial effect. Redis is
-  cache only.
+  FR-14 / FR-30 / C8: TopUpNet callbacks are verified by S1
+  over the exact raw body using the per-biller secret stored
+  by S5. 200 means durable S5 intake only. The unique
+  (biller_id,event_id) insert is the dedup gate; the event is
+  consumed in the S3 state-change commit. Duplicate or
+  concurrent deliveries return the same 200 without a second
+  financial effect. Redis is cache only.
 end note
 
 note over PP, DB
@@ -308,9 +381,9 @@ note over PP, DB
   TopUpNet, 2.00 or 4.00 for NetCo, and 0.00 during a
   promotion. Agent commission is 40% of the collected
   service fee; a zero-fee promotion yields zero commission.
-  Daily allowance is reserved on hold and restored only by
-  release or refund. The velocity block is durable in Core
-  DB; Redis only caches flags.
+  Daily allowance is reserved, released and restored by S4;
+  the payment service never reads or writes s4_fraud tables.
+  The velocity block is durable in s4_fraud; Redis caches flags.
 end note
 
 note over Ledger, Biller

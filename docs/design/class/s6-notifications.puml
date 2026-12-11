@@ -1,0 +1,277 @@
+@startuml S6_Notifications_Class_Diagram
+title S6 - Notifications Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S6 :: Notifications" {
+  package "Boundary" {
+    class NotificationEventConsumer <<worker>> {
+      -notifications: NotificationService
+      +onEvent(event: OutboxEventView): Promise<void>
+    }
+
+    class NotificationController <<controller>> {
+      -notifications: NotificationQueryService
+      +list(actor: AuthPrincipal, query: NotificationQuery): Promise<NotificationPage>
+      +get(notificationId: UUID, actor: AuthPrincipal): Promise<NotificationView>
+    }
+  }
+
+  package "Application" {
+    class NotificationService <<service>> {
+      -tasks: NotificationTaskRepository
+      -deliveries: NotificationDeliveryRepository
+      -dedup: DeduplicationService
+      -templates: TemplateRenderer
+      -sender: SmsPushSender
+      -retry: RetryHandler
+      +createTasks(event: OutboxEventView): Promise<List<NotificationTask>>
+      +dispatch(task: NotificationTask): Promise<NotificationDelivery>
+    }
+
+    class NotificationQueryService <<service>> {
+      -tasks: NotificationTaskRepository
+      +list(actor: AuthPrincipal, query: NotificationQuery): Promise<NotificationPage>
+      +get(notificationId: UUID, actor: AuthPrincipal): Promise<NotificationView>
+    }
+
+    class DeduplicationService <<service>> {
+      -tasks: NotificationTaskRepository
+      +claim(eventKey: String, channel: NotificationChannel): Promise<Boolean>
+      +dedupKey(eventKey: String, channel: NotificationChannel): String
+    }
+
+    class TemplateRenderer <<service>> {
+      -templates: TemplateRegistry
+      +render(template: NotificationTemplate, data: NotificationData): String
+    }
+
+    class SmsPushSender <<adapter>> {
+      -gateway: NotificationGatewayPort
+      +sendSms(phone: String, text: String): Promise<GatewayResult>
+      +sendPush(deviceId: String, text: String): Promise<GatewayResult>
+    }
+
+    class RetryHandler <<service>> {
+      -tasks: NotificationTaskRepository
+      -deliveries: NotificationDeliveryRepository
+      -sender: SmsPushSender
+      -backoff: BackoffPolicy
+      +scheduleRetry(task: NotificationTask): Promise<NotificationTask>
+      +markUndelivered(task: NotificationTask): Promise<NotificationTask>
+    }
+
+    class BackoffPolicy <<service>> {
+      +nextDue(attemptNo: Int, from: Instant): Instant
+      +maxAttempts(): Int
+    }
+  }
+
+  package "Domain" {
+    class NotificationTask <<entity>> {
+      +notificationId: UUID
+      +paymentRef: String
+      +eventId: UUID
+      +eventKey: String
+      +channel: NotificationChannel
+      +dedupKey: String
+      +status: NotificationTaskStatus
+      +attempts: Int
+      +nextDueAt: Instant
+      +deliveredAt: Instant
+    }
+
+    class NotificationDelivery <<entity>> {
+      +deliveryId: UUID
+      +notificationId: UUID
+      +eventId: UUID
+      +channel: NotificationChannel
+      +attemptNo: Int
+      +providerStatus: String
+      +errorCode: String
+      +attemptedAt: Instant
+      +deliveredAt: Instant
+    }
+
+    class NotificationTemplate <<value object>> {
+      +eventKey: String
+      +channel: NotificationChannel
+      +bodyTemplate: String
+    }
+
+    class NotificationData <<value object>> {
+      +paymentRef: String
+      +state: String
+      +amountEgp: String
+      +customerName: String
+    }
+
+    class NotificationMessage <<value object>> {
+      +channel: NotificationChannel
+      +recipient: String
+      +text: String
+    }
+
+    class NotificationQuery <<dto>> {
+      +status: NotificationTaskStatus
+      +cursor: String
+      +limit: Int
+    }
+
+    class NotificationPage <<value object>> {
+      +items: List<NotificationView>
+      +nextCursor: String
+    }
+
+    class NotificationView <<value object>> {
+      +notificationId: UUID
+      +paymentRef: String
+      +channel: NotificationChannel
+      +status: NotificationTaskStatus
+      +deliveredAt: Instant
+    }
+
+    class OutboxEventView <<value object>> {
+      +eventId: UUID
+      +eventType: String
+      +paymentRef: String
+      +payload: Json
+      +occurredAt: Instant
+    }
+
+    class GatewayResult <<value object>> {
+      +success: Boolean
+      +providerStatus: String
+      +errorCode: String
+    }
+
+    enum NotificationChannel {
+      SMS
+      PUSH
+    }
+
+    enum NotificationTaskStatus {
+      PENDING
+      SENT
+      UNDELIVERED
+    }
+  }
+
+  package "Ports" {
+    interface NotificationTaskRepository <<port>> {
+      +save(task: NotificationTask): Promise<NotificationTask>
+      +findByDedupKey(dedupKey: String): Promise<NotificationTask>
+      +findDue(now: Instant): Promise<List<NotificationTask>>
+      +findByOwner(actorId: UUID, query: NotificationQuery): Promise<List<NotificationTask>>
+      +findById(notificationId: UUID): Promise<NotificationTask>
+    }
+
+    interface NotificationDeliveryRepository <<port>> {
+      +append(delivery: NotificationDelivery): Promise<NotificationDelivery>
+      +findByTask(notificationId: UUID): Promise<List<NotificationDelivery>>
+    }
+
+    interface TemplateRegistry <<port>> {
+      +find(eventKey: String, channel: NotificationChannel): NotificationTemplate
+    }
+
+    interface NotificationGatewayPort <<port>> {
+      +send(message: NotificationMessage): Promise<GatewayResult>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaNotificationTaskRepository <<repository>> {
+      -prisma: PrismaService
+      +save(task: NotificationTask): Promise<NotificationTask>
+      +findByDedupKey(dedupKey: String): Promise<NotificationTask>
+      +findDue(now: Instant): Promise<List<NotificationTask>>
+      +findByOwner(actorId: UUID, query: NotificationQuery): Promise<List<NotificationTask>>
+      +findById(notificationId: UUID): Promise<NotificationTask>
+    }
+
+    class PrismaNotificationDeliveryRepository <<repository>> {
+      -prisma: PrismaService
+      +append(delivery: NotificationDelivery): Promise<NotificationDelivery>
+      +findByTask(notificationId: UUID): Promise<List<NotificationDelivery>>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class "Kafka" as MessageBroker <<external>> {
+    +subscribe(topic: String): OutboxEventView
+  }
+
+  class SmsPushGateway <<external>> {
+    +send(message: NotificationMessage): GatewayResult
+  }
+
+  class "PostgreSQL (s6_notification)" as CoreDatabase <<external>> {
+    +insertNotificationTask(task: NotificationTask): NotificationTask
+  }
+
+  class Customer <<external>> {
+    +receive(message: NotificationMessage): void
+  }
+}
+
+NotificationEventConsumer --> NotificationService
+NotificationController --> NotificationQueryService
+
+NotificationService --> NotificationTaskRepository
+NotificationService --> NotificationDeliveryRepository
+NotificationService --> DeduplicationService
+NotificationService --> TemplateRenderer
+NotificationService --> SmsPushSender
+NotificationService --> RetryHandler
+
+NotificationQueryService --> NotificationTaskRepository
+DeduplicationService --> NotificationTaskRepository
+RetryHandler --> NotificationTaskRepository
+RetryHandler --> NotificationDeliveryRepository
+RetryHandler --> SmsPushSender
+RetryHandler --> BackoffPolicy
+SmsPushSender --> NotificationGatewayPort
+TemplateRenderer --> TemplateRegistry
+
+NotificationTaskRepository <|.. PrismaNotificationTaskRepository
+NotificationDeliveryRepository <|.. PrismaNotificationDeliveryRepository
+PrismaNotificationTaskRepository --> CoreDatabase
+PrismaNotificationDeliveryRepository --> CoreDatabase
+
+NotificationGatewayPort ..> SmsPushGateway
+MessageBroker ..> NotificationEventConsumer
+NotificationService ..> OutboxEventView
+SmsPushSender ..> Customer
+
+NotificationTask *-- NotificationChannel
+NotificationTask *-- NotificationTaskStatus
+NotificationDelivery *-- NotificationChannel
+NotificationTemplate *-- NotificationChannel
+NotificationMessage *-- NotificationChannel
+NotificationPage *-- NotificationView
+NotificationService ..> NotificationTemplate
+NotificationService ..> NotificationMessage
+
+note right of NotificationService
+  FR-22, FR-23
+  Completion, failure, NetCo batch submission,
+  NetCo final result and refund events each
+  produce SMS and push tasks. Deduplication is
+  per (event, channel). A failed send is retried
+  three times (four attempts total) with
+  exponential backoff, then marked undelivered.
+  Notification failure never changes payment state.
+  API tag: "S6 Notifications" — docs/api/api-endpoints.md
+end note
+
+@enduml

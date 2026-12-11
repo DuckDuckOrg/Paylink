@@ -1,0 +1,120 @@
+@startuml seq_saga_payment_steps
+title Sequence Diagram - Payment Money Sagas: Hold, Settle, Release (FR-11, FR-31, C7)
+
+participant "S3 Payment Orchestration\n(saga coordinator)" as S3
+database "PostgreSQL\n(s3_payment)\nsaga_instance / saga_step" as S3DB
+participant "S2 Account & Ledger\n(step executor)" as S2
+database "PostgreSQL\n(s2_account)\nledger / allowance" as S2DB
+
+== Contract ==
+
+note over S3, S2DB
+  The four money sagas are hold_funds, settle_funds,
+  release_hold and credit_refund. This diagram shows the
+  first three; the refund saga (T17, credit_refund with its
+  compensation) is in seq-refund-completed-payment.puml.
+end note
+
+note over S3, S2DB
+  Every money move is a saga step. S3 owns payment state and
+  the saga record; S2 owns ledger lines, balance projection and
+  the daily allowance. Each S2 call carries (sagaId, step) and
+  is idempotent on that pair: a repeat returns the stored ack
+  and moves no money twice. The payment state transition commits
+  locally in S3 only after S2 confirms the step. There is no
+  distributed transaction.
+end note
+
+== 1. Hold saga (T2): hold_funds ==
+
+S3 -> S3DB : SAGA_INSTANCE(payment_hold, STARTED); SAGA_STEP(hold_funds, STARTED, attempts=1)
+S3 -> S2 : holdFunds(sagaId, hold_funds, walletId, quotedTotal, businessDate)
+S2 -> S2DB : BEGIN; lock DAILY_ALLOWANCE then WALLET then LEDGER_ACCOUNT then PROJECTION; check available; write hold lines; refresh projection; write S2 audit; SAGA_STEP_ACK(hold_funds); COMMIT
+
+alt S2 returns held
+    S2 --> S3 : held(ledgerTransactionId)
+    S3 -> S3DB : T2 local commit: payment -> FundsHeld; history; S3 audit; outbox; SAGA_STEP=COMPLETED
+else S2 returns refused (insufficient funds)
+    S2 --> S3 : refused(INSUFFICIENT_FUNDS)
+    S3 -> S3DB : T3 local commit: payment -> Rejected; SAGA_STEP=FAILED; SAGA_INSTANCE=COMPENSATED (nothing to undo)
+else S2 times out or connection drops
+    S2 --> S3 : timeout / unknown
+    S3 -> S3DB : SAGA_STEP=UNKNOWN; schedule retry at nextAttemptAt
+    S3 -> S2 : readStep(sagaId, hold_funds)
+    alt ack exists
+        S2 --> S3 : held(ledgerTransactionId)
+        S3 -> S3DB : T2 local commit as above - no second hold
+    else no ack
+        S3 -> S2 : retry holdFunds(sagaId, hold_funds, ...)
+        note right of S3
+          Retry is safe forever: S2 keys the hold by
+          (sagaId, hold_funds). Crash of S3 after this point
+          is recovered by the same readStep on startup.
+        end note
+    end
+end
+
+== 2. Settle saga (T5/T10/T12): settle_funds ==
+
+S3 -> S3DB : SAGA_STEP(settle_funds, STARTED)
+S3 -> S2 : settleHold(sagaId, settle_funds, paymentRef, feeEgp, commissionEgp)
+S2 -> S2DB : BEGIN; lock in fixed order; move hold to clearing; capture fee; accrue commission; write S2 audit; SAGA_STEP_ACK(settle_funds); COMMIT
+
+alt S2 returns settled
+    S2 --> S3 : settled(ledgerTransactionId)
+    S3 -> S3DB : T5/T10/T12 local commit: payment -> Completed; history; S3 audit; outbox; SAGA_STEP=COMPLETED
+else S2 refuses (illegal state on its side)
+    S2 --> S3 : refused(reason)
+    S3 -> S3DB : SAGA_STEP=FAILED; SAGA_INSTANCE=COMPENSATING; payment stays in its current state; S3 audit
+    S3 -> S2 : compensateSettle(sagaId, settle_funds) -> reverse_settle to hold
+    S2 -> S2DB : BEGIN; reverse partial settle lines; S2 audit; SAGA_STEP_ACK(compensation); COMMIT
+    S3 -> S3DB : SAGA_INSTANCE=COMPENSATED; support escalation
+else S2 times out or connection drops after commit
+    S2 --> S3 : timeout / unknown
+    S3 -> S2 : readStep(sagaId, settle_funds)
+    alt ack exists
+        S2 --> S3 : settled(ledgerTransactionId)
+        S3 -> S3DB : T5/T10/T12 local commit as above - no second settlement
+    else no ack
+        S3 -> S3DB : retry scheduled; payment unchanged; funds stay held
+    end
+end
+
+== 3. Release saga (T6/T11/T13/T19): release_hold ==
+
+S3 -> S3DB : SAGA_STEP(release_hold, STARTED)
+S3 -> S2 : releaseHold(sagaId, release_hold, paymentRef, holdBusinessDate)
+S2 -> S2DB : BEGIN; lock in fixed order; reverse the hold; restore daily allowance of the hold's operating day; write S2 audit; SAGA_STEP_ACK(release_hold); COMMIT
+
+alt S2 returns released
+    S2 --> S3 : released(ledgerTransactionId)
+    S3 -> S3DB : T6/T11/T13/T19 local commit: payment -> Failed; RefundRecord(HOLD_RELEASE); history; S3 audit; outbox; SAGA_STEP=COMPLETED
+else S2 refuses or times out
+    S2 --> S3 : refused / timeout
+    S3 -> S2 : readStep(sagaId, release_hold)
+    alt ack exists
+        S2 --> S3 : released(ledgerTransactionId)
+        S3 -> S3DB : T6/T11/T13/T19 local commit as above - no second release
+    else no ack
+        S3 -> S3DB : SAGA_STEP=FAILED with retry schedule; payment unchanged; funds stay held; support escalation if attempts exhaust
+        note right of S3
+          The hold is never assumed released. A payment
+          left in SentToBiller with a failed release retry
+          escalates to support rather than showing Failed
+          while funds are still held.
+        end note
+    end
+end
+
+note over S3, S2DB
+  Crash matrix:
+  - Crash before S2 call: no money moved; S3 restarts from the saga row.
+  - Crash after S2 commit, before S3 state commit: readStep finds the
+    ack; S3 commits the state once.
+  - Crash after S3 state commit, before SAGA_STEP=COMPLETED: the step
+    is re-read and marked completed; the state CAS fails harmlessly.
+  - Duplicate delivery of any step: (sagaId, step) returns the same ack.
+  No path loses money or moves it twice.
+end note
+
+@enduml

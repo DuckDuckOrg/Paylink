@@ -1,0 +1,264 @@
+@startuml S4_Fraud_Checks_Class_Diagram
+title S4 - Fraud Checks Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S4 :: Fraud Checks" {
+  package "Boundary" {
+    class FraudCheckController <<controller>> {
+      -pipeline: FraudCheckPipeline
+      +listLimits(tier: VerificationTier): Promise<List<LimitRuleView>>
+      +createLimit(command: CreateLimitRuleCommand, stepUpToken: String, idempotencyKey: String): Promise<LimitRuleView>
+      +check(context: PaymentContext): Promise<FraudDecision>
+    }
+  }
+
+  package "Application" {
+    class FraudCheckPipeline <<service>> {
+      -filters: List<FraudFilter>
+      -limits: LimitConfigService
+      -audit: AuditPort
+      +check(context: PaymentContext): Promise<FraudDecision>
+      +updateLimits(limits: List<LimitRule>): Promise<List<LimitRule>>
+    }
+
+    class FraudFilter <<interface>> {
+      +apply(context: PaymentContext): Promise<FilterResult>
+      +order(): Int
+    }
+
+    class BlockedAccountFilter <<filter>> {
+      -accounts: AccountStatusPort
+      +apply(context: PaymentContext): Promise<FilterResult>
+      +order(): Int
+    }
+
+    class AmountTierLimitFilter <<filter>> {
+      -accounts: AccountStatusPort
+      -daily: DailyAllowanceRepository
+      -limits: LimitRuleRepository
+      +apply(context: PaymentContext): Promise<FilterResult>
+      +order(): Int
+    }
+
+    class VelocityFilter <<filter>> {
+      -counter: VelocityCounter
+      -accounts: AccountStatusPort
+      +apply(context: PaymentContext): Promise<FilterResult>
+      +order(): Int
+    }
+
+    class LimitConfigService <<service>> {
+      -limits: LimitRuleRepository
+      -audit: AuditPort
+      +getEffective(tier: VerificationTier, date: Instant): Promise<LimitRule>
+      +createVersion(command: CreateLimitRuleCommand): Promise<LimitRule>
+      +list(tier: VerificationTier): Promise<List<LimitRule>>
+    }
+  }
+
+  package "Domain" {
+    class PaymentContext <<value object>> {
+      +customerId: UUID
+      +walletId: UUID
+      +billerId: UUID
+      +amountEgp: Money
+      +verificationTier: VerificationTier
+      +attemptId: UUID
+      +idempotentRetry: Boolean
+      +occurredAt: Instant
+    }
+
+    class FraudDecision <<value object>> {
+      +allowed: Boolean
+      +reasonCode: String
+      +reason: String
+    }
+
+    class FilterResult <<value object>> {
+      +passed: Boolean
+      +reasonCode: String
+      +reason: String
+    }
+
+    class LimitRule <<entity>> {
+      +limitRuleId: UUID
+      +verificationTier: VerificationTier
+      +version: Int
+      +minPaymentEgp: Money
+      +maxPaymentEgp: Money
+      +singlePaymentCapEgp: Money
+      +dailyAllowanceEgp: Money
+      +effectiveFrom: Instant
+      +effectiveTo: Instant
+      +createdByStaffId: UUID
+    }
+
+    class DailyAllowance <<entity>> {
+      +customerId: UUID
+      +businessDate: LocalDate
+      +limitRuleId: UUID
+      +consumedEgp: Money
+      +lastPaymentRef: String
+      +rowVersion: Int
+    }
+
+    class VelocityBlock <<entity>> {
+      +blockId: UUID
+      +subjectType: String
+      +subjectId: UUID
+      +reason: String
+      +attemptCount: Int
+      +windowStart: Instant
+      +windowEnd: Instant
+      +auditId: UUID
+    }
+
+    class CreateLimitRuleCommand <<dto>> {
+      +verificationTier: VerificationTier
+      +minPaymentEgp: Money
+      +maxPaymentEgp: Money
+      +singlePaymentCapEgp: Money
+      +dailyAllowanceEgp: Money
+      +effectiveFrom: Instant
+      +effectiveTo: Instant
+    }
+
+    class LimitRuleView <<value object>> {
+      +limitRuleId: UUID
+      +verificationTier: VerificationTier
+      +version: Int
+      +minPaymentEgp: Money
+      +maxPaymentEgp: Money
+      +singlePaymentCapEgp: Money
+      +dailyAllowanceEgp: Money
+    }
+
+    class Money <<value object>> {
+      +amount: Decimal
+      +currency: String
+      +isAtLeast(other: Money): Boolean
+      +isAtMost(other: Money): Boolean
+    }
+
+    enum VerificationTier {
+      BASIC
+      VERIFIED
+    }
+  }
+
+  package "Ports" {
+    interface AccountStatusPort <<port>> {
+      +isBlocked(customerId: UUID): Promise<Boolean>
+      +getTier(customerId: UUID): Promise<VerificationTier>
+      +blockAccount(customerId: UUID, reason: String, until: Instant): Promise<void>
+    }
+
+    interface DailyAllowanceRepository <<port>> {
+      +reserve(customerId: UUID, businessDate: LocalDate, amount: Money, paymentRef: String): Promise<Boolean>
+      +release(customerId: UUID, businessDate: LocalDate, amount: Money): Promise<void>
+    }
+
+    interface LimitRuleRepository <<port>> {
+      +save(rule: LimitRule): Promise<LimitRule>
+      +findEffective(tier: VerificationTier, date: Instant): Promise<LimitRule>
+      +findByTier(tier: VerificationTier): Promise<List<LimitRule>>
+    }
+
+    interface VelocityCounter <<port>> {
+      +increment(customerId: UUID, windowSeconds: Int): Promise<Int>
+      +get(customerId: UUID): Promise<Int>
+      +clear(customerId: UUID): Promise<void>
+    }
+
+    interface AuditPort <<port>> {
+      +record(actor: AuthPrincipal, action: String, reason: String, entity: String): Promise<void>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaLimitRuleRepository <<repository>> {
+      -prisma: PrismaService
+      +save(rule: LimitRule): Promise<LimitRule>
+      +findEffective(tier: VerificationTier, date: Instant): Promise<LimitRule>
+      +findByTier(tier: VerificationTier): Promise<List<LimitRule>>
+    }
+
+    class RedisVelocityCounter <<repository>> {
+      -redis: RedisService
+      +increment(customerId: UUID, windowSeconds: Int): Promise<Int>
+      +get(customerId: UUID): Promise<Int>
+      +clear(customerId: UUID): Promise<void>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class RedisService <<external>>
+  class AccountsWallet <<external>> {
+    +isBlocked(customerId: UUID): Boolean
+    +getTier(customerId: UUID): VerificationTier
+    +blockAccount(customerId: UUID, reason: String, until: Instant): void
+  }
+
+  class Cache <<external>> {
+    +increment(key: String, ttlSeconds: Int): Int
+  }
+
+  class "PostgreSQL (s4_fraud)" as CoreDatabase <<external>> {
+    +saveLimitRule(rule: LimitRule): LimitRule
+    +lockDailyAllowance(customerId: UUID, businessDate: LocalDate): DailyAllowance
+  }
+}
+
+FraudCheckController --> FraudCheckPipeline
+FraudCheckPipeline --> FraudFilter
+FraudFilter <|.. BlockedAccountFilter
+FraudFilter <|.. AmountTierLimitFilter
+FraudFilter <|.. VelocityFilter
+FraudCheckPipeline --> LimitConfigService
+FraudCheckPipeline --> AuditPort
+
+BlockedAccountFilter --> AccountStatusPort
+AmountTierLimitFilter --> AccountStatusPort
+AmountTierLimitFilter --> DailyAllowanceRepository
+AmountTierLimitFilter --> LimitRuleRepository
+VelocityFilter --> VelocityCounter
+VelocityFilter --> AccountStatusPort
+LimitConfigService --> LimitRuleRepository
+LimitConfigService --> AuditPort
+
+LimitRuleRepository <|.. PrismaLimitRuleRepository
+VelocityCounter <|.. RedisVelocityCounter
+
+PrismaLimitRuleRepository --> CoreDatabase
+AccountStatusPort ..> AccountsWallet
+VelocityCounter ..> Cache
+
+PaymentContext *-- VerificationTier
+LimitRule *-- VerificationTier
+FraudDecision ..> FilterResult
+
+note right of FraudCheckPipeline
+  FR-18, FR-19, FR-24 / requirements 2.6
+  Configurable chain of responsibility:
+  blocked account, amount and tier limits,
+  velocity. Limits are 5.00 to 10,000.00 EGP;
+  daily allowance is Basic 5,000 / Verified 30,000
+  and is consumed by an atomically locked counter.
+  The 6th accepted attempt in a rolling 60 s blocks
+  for 10 minutes. Idempotent retries and already
+  rejected attempts are excluded. Durable block
+  state lives in PostgreSQL (s4_fraud); Redis is cache only.
+  API tag: "S4 Fraud Checks" — docs/api/api-endpoints.md
+end note
+
+@enduml

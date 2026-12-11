@@ -1,0 +1,334 @@
+@startuml S7_Reconciliation_Engine_Class_Diagram
+title S7 - Reconciliation Engine Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S7 :: Reconciliation Engine" {
+  package "Boundary" {
+    class ReconciliationSchedulerWorker <<worker>> {
+      -importer: SettlementFileImporter
+      +tick(now: Instant): Promise<void>
+    }
+
+    class ReconciliationController <<controller>> {
+      -reports: ReportGenerator
+      -runs: ReconciliationEngine
+      +listReports(date: LocalDate, billerId: UUID): Promise<List<ReconciliationReportView>>
+      +getReport(runId: UUID): Promise<ReconciliationReportView>
+      +listDiscrepancies(runId: UUID, status: DiscrepancyStatus): Promise<List<DiscrepancyView>>
+    }
+  }
+
+  package "Application" {
+    class SettlementFileImporter <<worker>> {
+      -parsers: Map<BillerProtocol, SettlementFileParser>
+      -records: SettlementRecordRepository
+      -engine: ReconciliationEngine
+      +importFile(file: SettlementFile): Promise<SettlementRecord>
+      +pickParser(billerId: UUID): SettlementFileParser
+    }
+
+    class ReconciliationEngine <<service>> {
+      -records: SettlementRecordRepository
+      -payments: PaymentReadPort
+      -runs: ReconciliationRunRepository
+      -discrepancies: ReconciliationDiscrepancyRepository
+      -classifier: DiscrepancyClassifier
+      +reconcile(date: LocalDate, billerId: UUID): Promise<ReconciliationRun>
+    }
+
+    class DiscrepancyClassifier <<service>> {
+      +classify(local: PaymentSnapshot, settlement: SettlementLine): DiscrepancyType
+      +isDiscrepancy(local: PaymentSnapshot, settlement: SettlementLine): Boolean
+    }
+
+    class ReportGenerator <<service>> {
+      -runs: ReconciliationRunRepository
+      -discrepancies: ReconciliationDiscrepancyRepository
+      +generateReport(date: LocalDate): Promise<ReconciliationReport>
+      +listReports(date: LocalDate, billerId: UUID): Promise<List<ReconciliationReport>>
+      +getReport(runId: UUID): Promise<ReconciliationReport>
+    }
+  }
+
+  package "Parsers" {
+    interface SettlementFileParser <<port>> {
+      +protocol(): BillerProtocol
+      +parse(file: SettlementFile): Promise<List<SettlementLine>>
+    }
+
+    class ElectroCoSettlementParser <<adapter>> {
+      +protocol(): BillerProtocol
+      +parse(file: SettlementFile): Promise<List<SettlementLine>>
+    }
+
+    class AquaCoSettlementParser <<adapter>> {
+      +protocol(): BillerProtocol
+      +parse(file: SettlementFile): Promise<List<SettlementLine>>
+    }
+
+    class TopUpNetSettlementParser <<adapter>> {
+      +protocol(): BillerProtocol
+      +parse(file: SettlementFile): Promise<List<SettlementLine>>
+    }
+
+    class NetCoSettlementParser <<adapter>> {
+      +protocol(): BillerProtocol
+      +parse(file: SettlementFile): Promise<List<SettlementLine>>
+    }
+  }
+
+  package "Domain" {
+    class SettlementRecord <<entity>> {
+      +settlementRecordId: UUID
+      +billerId: UUID
+      +fileName: String
+      +businessDate: LocalDate
+      +checksum: String
+      +totalEgp: Money
+      +importedAt: Instant
+      +status: SettlementRecordStatus
+    }
+
+    class Settlement <<entity>> {
+      +settlementId: UUID
+      +settlementRecordId: UUID
+      +paymentRef: String
+      +amountEgp: Money
+      +status: SettlementRecordStatus
+      +billerReference: String
+    }
+
+    class ReconciliationRun <<entity>> {
+      +runId: UUID
+      +runNo: Int
+      +settlementRecordId: UUID
+      +billerId: UUID
+      +businessDate: LocalDate
+      +status: ReconciliationRunStatus
+      +startedByStaffId: UUID
+      +startedAt: Instant
+      +completedAt: Instant
+    }
+
+    class ReconciliationDiscrepancy <<entity>> {
+      +discrepancyId: UUID
+      +runId: UUID
+      +settlementRecordId: UUID
+      +billerId: UUID
+      +paymentRef: String
+      +discrepancyType: DiscrepancyType
+      +status: DiscrepancyStatus
+      +detectedAt: Instant
+      +resolvedByStaffId: UUID
+      +resolutionNotes: String
+    }
+
+    class SettlementFile <<value object>> {
+      +fileName: String
+      +billerId: UUID
+      +businessDate: LocalDate
+      +content: String
+      +checksum: String
+    }
+
+    class SettlementLine <<value object>> {
+      +paymentRef: String
+      +amountEgp: Money
+      +status: String
+      +billerReference: String
+    }
+
+    class PaymentSnapshot <<value object>> {
+      +paymentRef: String
+      +state: String
+      +amountEgp: Money
+      +feeEgp: Money
+      +billerReference: String
+    }
+
+    class ReconciliationReport <<value object>> {
+      +run: ReconciliationRun
+      +settlementRecord: SettlementRecord
+      +discrepancies: List<ReconciliationDiscrepancy>
+      +generatedAt: Instant
+    }
+
+    class ReconciliationReportView <<value object>> {
+      +runId: UUID
+      +billerId: UUID
+      +businessDate: LocalDate
+      +status: ReconciliationRunStatus
+      +settlementTotalEgp: Money
+      +discrepancyCount: Int
+      +generatedAt: Instant
+    }
+
+    class DiscrepancyView <<value object>> {
+      +discrepancyId: UUID
+      +paymentRef: String
+      +discrepancyType: DiscrepancyType
+      +status: DiscrepancyStatus
+      +detectedAt: Instant
+    }
+
+    enum SettlementRecordStatus {
+      IMPORTED
+      PROCESSED
+      REJECTED
+    }
+
+    enum ReconciliationRunStatus {
+      RUNNING
+      COMPLETED
+      FAILED
+    }
+
+    enum DiscrepancyType {
+      MISSING
+      AMOUNT_MISMATCH
+      STATUS_MISMATCH
+      STALE_SUCCESS
+      LATE_CAPTURE
+    }
+
+    enum DiscrepancyStatus {
+      OPEN
+      RESOLVED
+    }
+
+    enum BillerProtocol {
+      REST_JSON
+      SOAP_XML
+      ASYNC_REST
+      CSV_BATCH
+    }
+  }
+
+  package "Ports" {
+    interface SettlementRecordRepository <<port>> {
+      +save(record: SettlementRecord): Promise<SettlementRecord>
+      +findById(settlementRecordId: UUID): Promise<SettlementRecord>
+      +findByBillerAndDate(billerId: UUID, businessDate: LocalDate): Promise<SettlementRecord>
+    }
+
+    interface ReconciliationRunRepository <<port>> {
+      +save(run: ReconciliationRun): Promise<ReconciliationRun>
+      +findById(runId: UUID): Promise<ReconciliationRun>
+      +findByDate(date: LocalDate, billerId: UUID): Promise<List<ReconciliationRun>>
+    }
+
+    interface ReconciliationDiscrepancyRepository <<port>> {
+      +save(discrepancy: ReconciliationDiscrepancy): Promise<ReconciliationDiscrepancy>
+      +findByRun(runId: UUID, status: DiscrepancyStatus): Promise<List<ReconciliationDiscrepancy>>
+    }
+
+    interface PaymentReadPort <<port>> {
+      +findByDate(date: LocalDate, billerId: UUID): Promise<List<PaymentSnapshot>>
+      +findByRef(paymentRef: String): Promise<PaymentSnapshot>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaSettlementRecordRepository <<repository>> {
+      -prisma: PrismaService
+      +save(record: SettlementRecord): Promise<SettlementRecord>
+      +findById(settlementRecordId: UUID): Promise<SettlementRecord>
+      +findByBillerAndDate(billerId: UUID, businessDate: LocalDate): Promise<SettlementRecord>
+    }
+
+    class PrismaReconciliationRunRepository <<repository>> {
+      -prisma: PrismaService
+      +save(run: ReconciliationRun): Promise<ReconciliationRun>
+      +findById(runId: UUID): Promise<ReconciliationRun>
+      +findByDate(date: LocalDate, billerId: UUID): Promise<List<ReconciliationRun>>
+    }
+
+    class PrismaReconciliationDiscrepancyRepository <<repository>> {
+      -prisma: PrismaService
+      +save(discrepancy: ReconciliationDiscrepancy): Promise<ReconciliationDiscrepancy>
+      +findByRun(runId: UUID, status: DiscrepancyStatus): Promise<List<ReconciliationDiscrepancy>>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class SettlementFiles <<external>> {
+    +drop(file: SettlementFile): void
+  }
+
+  class "PostgreSQL (s3_payment, read-only)" as CoreDatabase <<external>> {
+    +readPayments(date: LocalDate, billerId: UUID): List<PaymentSnapshot>
+  }
+
+  class "PostgreSQL (s7_recon)" as ReconciliationStore <<external>> {
+    +saveReport(report: ReconciliationReport): void
+  }
+
+  class SupportEmployee <<external>> {
+    +review(report: ReconciliationReport): void
+  }
+}
+
+ReconciliationSchedulerWorker --> SettlementFileImporter
+ReconciliationController --> ReportGenerator
+ReconciliationController --> ReconciliationEngine
+
+SettlementFileImporter --> SettlementFileParser
+SettlementFileParser <|.. ElectroCoSettlementParser
+SettlementFileParser <|.. AquaCoSettlementParser
+SettlementFileParser <|.. TopUpNetSettlementParser
+SettlementFileParser <|.. NetCoSettlementParser
+
+SettlementFileImporter --> SettlementRecordRepository
+SettlementFileImporter --> ReconciliationEngine
+ReconciliationEngine --> SettlementRecordRepository
+ReconciliationEngine --> PaymentReadPort
+ReconciliationEngine --> ReconciliationRunRepository
+ReconciliationEngine --> ReconciliationDiscrepancyRepository
+ReconciliationEngine --> DiscrepancyClassifier
+ReportGenerator --> ReconciliationRunRepository
+ReportGenerator --> ReconciliationDiscrepancyRepository
+
+SettlementRecordRepository <|.. PrismaSettlementRecordRepository
+ReconciliationRunRepository <|.. PrismaReconciliationRunRepository
+ReconciliationDiscrepancyRepository <|.. PrismaReconciliationDiscrepancyRepository
+
+PrismaSettlementRecordRepository --> ReconciliationStore
+PrismaReconciliationRunRepository --> ReconciliationStore
+PrismaReconciliationDiscrepancyRepository --> ReconciliationStore
+PaymentReadPort ..> CoreDatabase
+SettlementFiles ..> SettlementFileImporter
+ReportGenerator ..> SupportEmployee
+
+SettlementRecord *-- Settlement
+SettlementRecord *-- SettlementRecordStatus
+ReconciliationRun *-- ReconciliationRunStatus
+ReconciliationDiscrepancy *-- DiscrepancyType
+ReconciliationDiscrepancy *-- DiscrepancyStatus
+SettlementLine ..> BillerProtocol
+ReconciliationReport *-- ReconciliationRun
+ReconciliationReport *-- SettlementRecord
+ReconciliationReport *-- ReconciliationDiscrepancy
+
+note right of ReconciliationEngine
+  FR-26 / requirements 2.5 T10, T11
+  Nightly settlement files from all four billers are
+  imported and compared with recorded payments.
+  Discrepancies are missing payment, amount mismatch,
+  status mismatch, stale success, or late capture.
+  A stale success after a released Failed payment
+  produces a discrepancy for support, never a
+  settlement. Payments in s3_payment are read-only here.
+  API tag: "S7 Reconciliation Engine" — docs/api/api-endpoints.md
+end note
+
+@enduml

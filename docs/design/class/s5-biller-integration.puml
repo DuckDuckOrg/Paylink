@@ -1,0 +1,402 @@
+@startuml S5_Biller_Integration_Class_Diagram
+title S5 - Biller Integration Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S5 :: Biller Integration" {
+  package "Boundary" {
+    class IntegrationHubRouter <<server>> {
+      -adapters: BillerAdapterFactory
+      -guard: ResilienceGuard
+      -dedup: CallbackDeduplicator
+      +inquire(billerId: UUID, fields: List<FieldValue>): Promise<BillerResult>
+      +pay(billerId: UUID, paymentRef: String, amount: Money): Promise<BillerResult>
+      +queryStatus(billerId: UUID, paymentRef: String): Promise<BillerResult>
+      +handleCallback(eventId: UUID): Promise<BillerResult>
+    }
+
+    class BatchSchedulerWorker <<worker>> {
+      -netco: NetCoBatchAdapter
+      +tick(now: Instant): Promise<void>
+    }
+  }
+
+  package "Application" {
+    class ResilienceGuard <<service>> {
+      -timeouts: Map<UUID, Int>
+      -breakers: Map<UUID, CircuitBreaker>
+      +execute(billerId: UUID, call: GuardedCall): Promise<BillerResult>
+      +timeoutFor(billerId: UUID): Int
+      +breakerFor(billerId: UUID): CircuitBreaker
+    }
+
+    class BillerAdapterFactory <<service>> {
+      -adapters: Map<String, BillerAdapter>
+      +forBiller(biller: BillerDescriptor): BillerAdapter
+    }
+
+    class CallbackDeduplicator <<service>> {
+      -events: BillerEventRepository
+      -cache: CachePort
+      +claim(billerId: UUID, eventId: String): Promise<Boolean>
+      +markConsumed(billerId: UUID, eventId: String): Promise<void>
+    }
+  }
+
+  package "Adapters" {
+    interface BillerAdapter <<port>> {
+      +protocol(): BillerProtocol
+      +inquire(billerId: UUID, fields: List<FieldValue>): Promise<BillerResult>
+      +pay(billerId: UUID, paymentRef: String, amount: Money): Promise<BillerResult>
+      +queryStatus(billerId: UUID, paymentRef: String): Promise<BillerResult>
+    }
+
+    class ElectroCoAdapter <<adapter>> {
+      -http: BinaryHttpClient
+      +protocol(): BillerProtocol
+      +inquire(billerId: UUID, fields: List<FieldValue>): Promise<BillerResult>
+      +pay(billerId: UUID, paymentRef: String, amount: Money): Promise<BillerResult>
+      +queryStatus(billerId: UUID, paymentRef: String): Promise<BillerResult>
+    }
+
+    class AquaCoAdapter <<adapter>> {
+      -xml: XmlHttpClient
+      +protocol(): BillerProtocol
+      +inquire(billerId: UUID, fields: List<FieldValue>): Promise<BillerResult>
+      +pay(billerId: UUID, paymentRef: String, amount: Money): Promise<BillerResult>
+      +queryStatus(billerId: UUID, paymentRef: String): Promise<BillerResult>
+    }
+
+    class TopUpNetAdapter <<adapter>> {
+      -http: JsonHttpClient
+      -dedup: CallbackDeduplicator
+      +protocol(): BillerProtocol
+      +inquire(billerId: UUID, fields: List<FieldValue>): Promise<BillerResult>
+      +pay(billerId: UUID, paymentRef: String, amount: Money): Promise<BillerResult>
+      +queryStatus(billerId: UUID, paymentRef: String): Promise<BillerResult>
+      +handleCallback(eventId: UUID): Promise<BillerResult>
+    }
+
+    class NetCoBatchAdapter <<adapter>> {
+      -files: BatchFileRepository
+      -items: BatchItemRepository
+      -codec: NetCoCsvCodec
+      +protocol(): BillerProtocol
+      +enqueue(payment: BatchPayment): Promise<BatchItem>
+      +submitBatch(businessDate: LocalDate): Promise<BatchFile>
+      +processResultFile(file: BatchFile): Promise<List<BatchItem>>
+      +queryStatus(billerId: UUID, paymentRef: String): Promise<BillerResult>
+    }
+  }
+
+  package "Domain" {
+    class BillerCall <<entity>> {
+      +callId: UUID
+      +billerId: UUID
+      +paymentRef: String
+      +direction: BillerCallDirection
+      +outcome: BillerCallOutcome
+      +requestPayload: Json
+      +responsePayload: Json
+      +durationMs: Int
+      +occurredAt: Instant
+    }
+
+    class BillerEvent <<entity>> {
+      +eventId: UUID
+      +billerId: UUID
+      +billerEventId: String
+      +paymentRef: String
+      +payload: Json
+      +status: BillerEventStatus
+      +receivedAt: Instant
+      +consumedAt: Instant
+    }
+
+    class BatchFile <<entity>> {
+      +batchFileId: UUID
+      +billerId: UUID
+      +businessDate: LocalDate
+      +fileName: String
+      +checksum: String
+      +status: BatchFileStatus
+      +submittedAt: Instant
+      +resultAt: Instant
+    }
+
+    class BatchItem <<entity>> {
+      +batchItemId: UUID
+      +batchFileId: UUID
+      +paymentRef: String
+      +amountEgp: Money
+      +status: BatchItemStatus
+      +billerReference: String
+      +resultMessage: String
+    }
+
+    class BillerDescriptor <<value object>> {
+      +billerId: UUID
+      +code: String
+      +protocol: BillerProtocol
+      +adapterKey: String
+      +timeoutMs: Int
+    }
+
+    class FieldValue <<value object>> {
+      +fieldName: String
+      +value: String
+    }
+
+    class BillerResult <<value object>> {
+      +success: Boolean
+      +reference: String
+      +code: String
+      +message: String
+      +raw: Json
+    }
+
+    class GuardedCall <<value object>> {
+      +billerId: UUID
+      +operation: String
+      +payload: Json
+    }
+
+    class BatchPayment <<value object>> {
+      +paymentRef: String
+      +billerId: UUID
+      +amountEgp: Money
+      +fields: List<FieldValue>
+    }
+
+    class CircuitBreaker <<value object>> {
+      +state: String
+      +failureCount: Int
+      +openUntil: Instant
+      +allow(): Boolean
+      +recordSuccess(): void
+      +recordFailure(): void
+    }
+
+    class NetCoCsvCodec <<service>> {
+      +encode(items: List<BatchPayment>): String
+      +decode(content: String): List<BatchResultRow>
+    }
+
+    class BatchResultRow <<value object>> {
+      +paymentRef: String
+      +status: BatchItemStatus
+      +billerReference: String
+      +message: String
+    }
+
+    enum BillerProtocol {
+      REST_JSON
+      SOAP_XML
+      ASYNC_REST
+      CSV_BATCH
+    }
+
+    enum BillerCallDirection {
+      INQUIRY
+      PAYMENT
+      STATUS_QUERY
+    }
+
+    enum BillerCallOutcome {
+      SUCCESS
+      REFUSAL
+      TIMEOUT
+      ERROR
+    }
+
+    enum BillerEventStatus {
+      RECEIVED
+      CONSUMED
+      IGNORED
+      DISCREPANCY
+    }
+
+    enum BatchFileStatus {
+      OPEN
+      SUBMITTED
+      RESULT_RECEIVED
+      ESCALATED
+    }
+
+    enum BatchItemStatus {
+      SUBMITTED
+      SUCCESS
+      FAILURE
+    }
+  }
+
+  package "Ports" {
+    interface BillerCallRepository <<port>> {
+      +append(call: BillerCall): Promise<BillerCall>
+      +findByPayment(paymentRef: String): Promise<List<BillerCall>>
+    }
+
+    interface BillerEventRepository <<port>> {
+      +insertIfAbsent(event: BillerEvent): Promise<BillerEvent>
+      +findByBillerAndEvent(billerId: UUID, billerEventId: String): Promise<BillerEvent>
+      +markStatus(eventId: UUID, status: BillerEventStatus): Promise<void>
+    }
+
+    interface BatchFileRepository <<port>> {
+      +save(file: BatchFile): Promise<BatchFile>
+      +findOpen(billerId: UUID, businessDate: LocalDate): Promise<BatchFile>
+    }
+
+    interface BatchItemRepository <<port>> {
+      +save(item: BatchItem): Promise<BatchItem>
+      +findByFile(batchFileId: UUID): Promise<List<BatchItem>>
+      +findByPayment(paymentRef: String): Promise<BatchItem>
+    }
+
+    interface CachePort <<port>> {
+      +get(key: String): Promise<String>
+      +put(key: String, value: String, ttlSeconds: Int): Promise<void>
+    }
+
+    interface MessageBrokerPort <<port>> {
+      +publish(topic: String, payload: Json): Promise<void>
+    }
+
+    interface BillerHttpClient <<port>> {
+      +postJson(url: String, body: Json, timeoutMs: Int): Promise<Json>
+      +postXml(url: String, body: String, timeoutMs: Int): Promise<String>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaBillerCallRepository <<repository>> {
+      -prisma: PrismaService
+      +append(call: BillerCall): Promise<BillerCall>
+      +findByPayment(paymentRef: String): Promise<List<BillerCall>>
+    }
+
+    class PrismaBillerEventRepository <<repository>> {
+      -prisma: PrismaService
+      +insertIfAbsent(event: BillerEvent): Promise<BillerEvent>
+      +findByBillerAndEvent(billerId: UUID, billerEventId: String): Promise<BillerEvent>
+      +markStatus(eventId: UUID, status: BillerEventStatus): Promise<void>
+    }
+
+    class PrismaBatchFileRepository <<repository>> {
+      -prisma: PrismaService
+      +save(file: BatchFile): Promise<BatchFile>
+      +findOpen(billerId: UUID, businessDate: LocalDate): Promise<BatchFile>
+    }
+
+    class PrismaBatchItemRepository <<repository>> {
+      -prisma: PrismaService
+      +save(item: BatchItem): Promise<BatchItem>
+      +findByFile(batchFileId: UUID): Promise<List<BatchItem>>
+      +findByPayment(paymentRef: String): Promise<BatchItem>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class ElectroCo <<external>> {
+    +inquire(meterNumber: String): Json
+    +pay(reference: String, amount: Money): Json
+    +queryStatus(reference: String): Json
+  }
+
+  class AquaCo <<external>> {
+    +validate(accountRef: String): String
+    +pay(reference: String, amount: Money): String
+    +queryStatus(reference: String): String
+  }
+
+  class TopUpNet <<external>> {
+    +submit(paymentRef: String, amount: Money): Json
+    +queryStatus(reference: String): Json
+  }
+
+  class NetCo <<external>> {
+    +submitCsv(file: String): void
+    +fetchResult(): String
+  }
+
+  class "PostgreSQL (s5_biller)" as CoreDatabase <<external>> {
+    +insertCall(call: BillerCall): BillerCall
+    +insertBatchItem(item: BatchItem): BatchItem
+  }
+
+  class "Kafka" as MessageBroker <<external>> {
+    +publish(topic: String, payload: Json): void
+  }
+}
+
+IntegrationHubRouter --> BillerAdapterFactory
+IntegrationHubRouter --> ResilienceGuard
+IntegrationHubRouter --> CallbackDeduplicator
+BatchSchedulerWorker --> NetCoBatchAdapter
+
+BillerAdapterFactory --> BillerAdapter
+BillerAdapter <|.. ElectroCoAdapter
+BillerAdapter <|.. AquaCoAdapter
+BillerAdapter <|.. TopUpNetAdapter
+BillerAdapter <|.. NetCoBatchAdapter
+
+ResilienceGuard --> CircuitBreaker
+ElectroCoAdapter --> BillerHttpClient
+AquaCoAdapter --> BillerHttpClient
+TopUpNetAdapter --> BillerHttpClient
+TopUpNetAdapter --> CallbackDeduplicator
+NetCoBatchAdapter --> BatchFileRepository
+NetCoBatchAdapter --> BatchItemRepository
+NetCoBatchAdapter --> NetCoCsvCodec
+
+BillerCallRepository <|.. PrismaBillerCallRepository
+BillerEventRepository <|.. PrismaBillerEventRepository
+BatchFileRepository <|.. PrismaBatchFileRepository
+BatchItemRepository <|.. PrismaBatchItemRepository
+
+PrismaBillerCallRepository --> CoreDatabase
+PrismaBillerEventRepository --> CoreDatabase
+PrismaBatchFileRepository --> CoreDatabase
+PrismaBatchItemRepository --> CoreDatabase
+CallbackDeduplicator --> CachePort
+CallbackDeduplicator --> BillerEventRepository
+NetCoBatchAdapter --> MessageBrokerPort
+
+ElectroCoAdapter ..> ElectroCo
+AquaCoAdapter ..> AquaCo
+TopUpNetAdapter ..> TopUpNet
+NetCoBatchAdapter ..> NetCo
+MessageBrokerPort ..> MessageBroker
+
+BillerCall *-- BillerCallDirection
+BillerCall *-- BillerCallOutcome
+BillerEvent *-- BillerEventStatus
+BatchFile *-- BatchFileStatus
+BatchItem *-- BatchItemStatus
+BillerDescriptor *-- BillerProtocol
+
+note right of IntegrationHubRouter
+  FR-14, FR-15 / requirements 2.4, QA3, QA4
+  Router selects the adapter and runs every call
+  through the per-biller resilience guard.
+  Live billers time out at 10 s; NetCo has no
+  real-time timeout. One biller outage cannot
+  affect another. TopUpNet callback IDs are
+  consumed once in PostgreSQL (s5_biller); Redis is a fast
+  path only. NetCo collects the day's requests,
+  submits one CSV at cut-off, and processes the
+  next-day result file. A new biller touches only
+  a new adapter plus configuration.
+  API tag: "S5 Biller Integration" — docs/api/api-endpoints.md
+end note
+
+@enduml
