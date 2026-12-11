@@ -1,0 +1,7 @@
+# Dev-only findings. Production lockfiles stay clean under
+# `npm audit --omit=dev`; revisit when jest ships a glob >= 14.
+
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2027-06-01
+reason = "glob 7 is pulled by jest 29 (devDependency only); no production path uses it."

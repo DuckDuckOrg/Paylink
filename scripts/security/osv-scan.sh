@@ -13,7 +13,7 @@ docker run --rm \
   -c '
     status=0
     for lockfile in backend/package-lock.json backend/platform/package-lock.json backend/apps/*/package-lock.json; do
-      osv-scanner scan -L "$lockfile" || status=1
+      /osv-scanner scan -L "$lockfile" --config /src/.osv-scanner.toml || status=1
     done
     exit "$status"
   '
