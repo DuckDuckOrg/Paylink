@@ -1,0 +1,479 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["public", "s2_account"]
+}
+
+enum VerificationTier {
+  BASIC
+  VERIFIED
+
+  @@schema("s2_account")
+}
+
+enum AccountStatus {
+  ACTIVE
+  BLOCKED
+
+  @@schema("s2_account")
+}
+
+enum StaffRole {
+  ADMIN
+  SUPPORT
+  AUDITOR
+  SYSTEM
+
+  @@schema("s2_account")
+}
+
+enum StaffStatus {
+  ACTIVE
+  DISABLED
+
+  @@schema("s2_account")
+}
+
+enum BlockSubjectType {
+  CUSTOMER
+  AGENT
+
+  @@schema("s2_account")
+}
+
+enum WalletType {
+  CUSTOMER_WALLET
+  AGENT_FLOAT
+
+  @@schema("s2_account")
+}
+
+enum WalletStatus {
+  ACTIVE
+  FROZEN
+
+  @@schema("s2_account")
+}
+
+enum LedgerAccountType {
+  CUSTOMER_WALLET
+  AGENT_FLOAT
+  CLEARING
+  FEE_REVENUE
+  COMMISSION_PAYABLE
+  SUSPENSE
+
+  @@schema("s2_account")
+}
+
+enum LedgerAccountStatus {
+  ACTIVE
+  CLOSED
+
+  @@schema("s2_account")
+}
+
+enum LedgerTransactionType {
+  TOPUP
+  HOLD
+  HOLD_RELEASE
+  SETTLEMENT
+  FEE
+  COMMISSION
+  COMMISSION_REVERSAL
+  REFUND
+
+  @@schema("s2_account")
+}
+
+enum LedgerDirection {
+  DEBIT
+  CREDIT
+
+  @@schema("s2_account")
+}
+
+enum LedgerEffect {
+  PRINCIPAL
+  HOLD
+  FEE
+  COMMISSION
+
+  @@schema("s2_account")
+}
+
+enum HoldStatus {
+  ACTIVE
+  RELEASED
+  SETTLED
+
+  @@schema("s2_account")
+}
+
+enum ActorType {
+  CUSTOMER
+  AGENT
+  STAFF
+  SYSTEM
+
+  @@schema("s2_account")
+}
+
+
+model Customer {
+  customerId       String           @id @default(uuid()) @map("customer_id") @db.Uuid
+  phone            String           @unique @db.VarChar(20)
+  fullName         String           @map("full_name") @db.VarChar(120)
+  nationalIdHash   String           @map("national_id_hash") @db.Char(64)
+  verificationTier VerificationTier @map("verification_tier")
+  accountStatus    AccountStatus    @map("account_status")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+  rowVersion       Int              @default(0) @map("row_version")
+
+  wallets         Wallet[]
+  accountBlocks   AccountBlock[]
+
+  @@map("customer")
+  @@schema("s2_account")
+}
+
+model Agent {
+  agentId       String        @id @default(uuid()) @map("agent_id") @db.Uuid
+  terminalId    String        @unique @map("terminal_id") @db.VarChar(40)
+  businessName  String        @map("business_name") @db.VarChar(120)
+  phone         String        @db.VarChar(20)
+  accountStatus AccountStatus @map("account_status")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  wallets       Wallet[]
+  accountBlocks AccountBlock[]
+
+  @@map("agent")
+  @@schema("s2_account")
+}
+
+model StaffUser {
+  staffId       String      @id @default(uuid()) @map("staff_id") @db.Uuid
+  email         String      @unique @db.VarChar(120)
+  fullName      String      @map("full_name") @db.VarChar(120)
+  role          StaffRole
+  accountStatus StaffStatus @map("account_status")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  accountBlocks      AccountBlock[]
+
+  @@map("staff_user")
+  @@schema("s2_account")
+}
+
+model AccountBlock {
+  blockId           String           @id @default(uuid()) @map("block_id") @db.Uuid
+  subjectType       BlockSubjectType @map("subject_type")
+  customerId        String?          @map("customer_id") @db.Uuid
+  agentId           String?          @map("agent_id") @db.Uuid
+  causingPaymentRef String?          @map("causing_payment_ref") @db.VarChar(40)
+  auditId           String?          @map("audit_id") @db.Uuid
+  reasonCode        String           @map("reason_code") @db.VarChar(40)
+  reasonText        String           @map("reason_text") @db.VarChar(255)
+  blockedUntil      DateTime?        @map("blocked_until")
+  active            Boolean          @default(true)
+  createdByStaffId  String           @map("created_by_staff_id") @db.Uuid
+  createdAt         DateTime         @default(now()) @map("created_at")
+
+  customer       Customer?    @relation(fields: [customerId], references: [customerId])
+  agent          Agent?       @relation(fields: [agentId], references: [agentId])
+  audit          AuditRecord? @relation(fields: [auditId], references: [auditId])
+  createdByStaff StaffUser    @relation(fields: [createdByStaffId], references: [staffId])
+
+  @@index([subjectType, customerId, agentId, active])
+  @@index([causingPaymentRef])
+  @@index([auditId])
+  @@map("account_block")
+  @@schema("s2_account")
+}
+
+model Wallet {
+  walletId      String       @id @default(uuid()) @map("wallet_id") @db.Uuid
+  customerId    String?      @map("customer_id") @db.Uuid
+  agentId       String?      @map("agent_id") @db.Uuid
+  walletType    WalletType   @map("wallet_type")
+  currency      String       @db.Char(3)
+  accountStatus WalletStatus @map("account_status")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  rowVersion    Int          @default(0) @map("row_version")
+
+  customer          Customer?                @relation(fields: [customerId], references: [customerId])
+  agent             Agent?                   @relation(fields: [agentId], references: [agentId])
+  ledgerAccount     LedgerAccount?
+  balanceProjection WalletBalanceProjection?
+  fundHolds         FundHold[]
+
+  @@map("wallet")
+  @@schema("s2_account")
+}
+
+model WalletBalanceProjection {
+  walletId       String   @id @map("wallet_id") @db.Uuid
+  availableEgp   Decimal  @map("available_egp") @db.Decimal(14, 2)
+  heldEgp        Decimal  @map("held_egp") @db.Decimal(14, 2)
+  sourcePosition BigInt   @map("source_position")
+  rebuiltAt      DateTime @map("rebuilt_at")
+
+  wallet Wallet @relation(fields: [walletId], references: [walletId])
+
+  @@map("wallet_balance_projection")
+  @@schema("s2_account")
+}
+
+model LedgerAccount {
+  ledgerAccountId String              @id @default(uuid()) @map("ledger_account_id") @db.Uuid
+  accountCode     String              @unique @map("account_code") @db.VarChar(40)
+  accountType     LedgerAccountType   @map("account_type")
+  walletId        String?             @unique @map("wallet_id") @db.Uuid
+  currency        String              @db.Char(3)
+  accountStatus   LedgerAccountStatus @map("account_status")
+
+  wallet      Wallet?      @relation(fields: [walletId], references: [walletId])
+  ledgerLines LedgerLine[]
+
+  @@map("ledger_account")
+  @@schema("s2_account")
+}
+
+model LedgerTransaction {
+  transactionId   String                @id @default(uuid()) @map("transaction_id") @db.Uuid
+  reference       String                @unique @db.VarChar(60)
+  transactionType LedgerTransactionType @map("transaction_type")
+  paymentRef      String?               @map("payment_ref") @db.VarChar(40)
+  auditId         String?               @map("audit_id") @db.Uuid
+  totalEgp        Decimal               @map("total_egp") @db.Decimal(14, 2)
+  reversalOfId    String?               @map("reversal_of") @db.Uuid
+  actorType       ActorType             @map("actor_type")
+  actorId         String                @map("actor_id") @db.Uuid
+  occurredAt      DateTime              @map("occurred_at")
+
+  audit      AuditRecord?        @relation(fields: [auditId], references: [auditId])
+  reversalOf LedgerTransaction?  @relation("LedgerTransactionReversal", fields: [reversalOfId], references: [transactionId])
+  reversals  LedgerTransaction[] @relation("LedgerTransactionReversal")
+
+  ledgerLines      LedgerLine[]
+  fundHolds        FundHold[]
+  holdReleases     HoldRelease[]
+  settlements      Settlement[]
+
+  @@index([paymentRef])
+  @@index([auditId])
+  @@map("ledger_transaction")
+  @@schema("s2_account")
+}
+
+model LedgerLine {
+  lineId          String          @id @default(uuid()) @map("line_id") @db.Uuid
+  transactionId   String          @map("transaction_id") @db.Uuid
+  ledgerAccountId String          @map("ledger_account_id") @db.Uuid
+  paymentRef      String?         @map("payment_ref") @db.VarChar(40)
+  auditId         String?         @map("audit_id") @db.Uuid
+  direction       LedgerDirection
+  effect          LedgerEffect
+  amountEgp       Decimal         @map("amount_egp") @db.Decimal(14, 2)
+  sequenceNo      BigInt          @map("sequence_no")
+  createdAt       DateTime        @default(now()) @map("created_at")
+
+  transaction   LedgerTransaction @relation(fields: [transactionId], references: [transactionId])
+  ledgerAccount LedgerAccount     @relation(fields: [ledgerAccountId], references: [ledgerAccountId])
+  audit         AuditRecord?      @relation(fields: [auditId], references: [auditId])
+
+  @@index([transactionId])
+  @@index([ledgerAccountId, sequenceNo])
+  @@map("ledger_line")
+  @@schema("s2_account")
+}
+
+model FundHold {
+  holdId              String     @id @default(uuid()) @map("hold_id") @db.Uuid
+  paymentRef          String     @unique @map("payment_ref") @db.VarChar(40)
+  walletId            String     @map("wallet_id") @db.Uuid
+  ledgerTransactionId String?    @unique @map("ledger_transaction_id") @db.Uuid
+  amountEgp           Decimal    @map("amount_egp") @db.Decimal(14, 2)
+  status              HoldStatus
+  auditId             String?    @map("audit_id") @db.Uuid
+  createdAt           DateTime   @default(now()) @map("created_at")
+  resolvedAt          DateTime?  @map("resolved_at")
+
+  wallet            Wallet             @relation(fields: [walletId], references: [walletId])
+  ledgerTransaction LedgerTransaction? @relation(fields: [ledgerTransactionId], references: [transactionId])
+  audit             AuditRecord?       @relation(fields: [auditId], references: [auditId])
+  holdRelease       HoldRelease?
+  settlement        Settlement?
+
+  @@index([walletId, status])
+  @@map("fund_hold")
+  @@schema("s2_account")
+}
+
+model HoldRelease {
+  releaseId           String   @id @default(uuid()) @map("release_id") @db.Uuid
+  holdId              String   @unique @map("hold_id") @db.Uuid
+  refundId            String   @unique @map("refund_id") @db.Uuid
+  paymentRef          String   @map("payment_ref") @db.VarChar(40)
+  ledgerTransactionId String?  @unique @map("ledger_transaction_id") @db.Uuid
+  amountEgp           Decimal  @map("amount_egp") @db.Decimal(14, 2)
+  reason              String?  @db.VarChar(255)
+  auditId             String?  @map("audit_id") @db.Uuid
+  releasedAt          DateTime @map("released_at")
+
+  hold              FundHold           @relation(fields: [holdId], references: [holdId])
+  ledgerTransaction LedgerTransaction? @relation(fields: [ledgerTransactionId], references: [transactionId])
+  audit             AuditRecord?       @relation(fields: [auditId], references: [auditId])
+
+  @@index([paymentRef])
+  @@map("hold_release")
+  @@schema("s2_account")
+}
+
+model Settlement {
+  settlementId        String   @id @default(uuid()) @map("settlement_id") @db.Uuid
+  paymentRef          String   @unique @map("payment_ref") @db.VarChar(40)
+  holdId              String   @unique @map("hold_id") @db.Uuid
+  settlementRecordId  String?  @map("settlement_record_id") @db.Uuid
+  ledgerTransactionId String?  @unique @map("ledger_transaction_id") @db.Uuid
+  principalEgp        Decimal  @map("principal_egp") @db.Decimal(14, 2)
+  feeEgp              Decimal  @map("fee_egp") @db.Decimal(14, 2)
+  auditId             String?  @map("audit_id") @db.Uuid
+  settledAt           DateTime @map("settled_at")
+
+  hold              FundHold           @relation(fields: [holdId], references: [holdId])
+  ledgerTransaction LedgerTransaction? @relation(fields: [ledgerTransactionId], references: [transactionId])
+  audit             AuditRecord?       @relation(fields: [auditId], references: [auditId])
+
+  @@index([settlementRecordId])
+  @@map("settlement")
+  @@schema("s2_account")
+}
+
+model AuditRecord {
+  auditId        String    @id @default(uuid()) @map("audit_id") @db.Uuid
+  actorType      ActorType @map("actor_type")
+  actorId        String    @map("actor_id") @db.Uuid
+  actorLabel     String    @map("actor_label") @db.VarChar(80)
+  action         String    @db.VarChar(80)
+  entityType     String    @map("entity_type") @db.VarChar(60)
+  entityId       String    @map("entity_id") @db.VarChar(60)
+  paymentRef     String?   @map("payment_ref") @db.VarChar(40)
+  reason         String?   @db.VarChar(255)
+  occurredAt     DateTime  @map("occurred_at")
+  retentionUntil DateTime  @map("retention_until")
+
+
+  accountBlocks      AccountBlock[]
+  ledgerTransactions LedgerTransaction[]
+  ledgerLines        LedgerLine[]
+  fundHolds          FundHold[]
+  holdReleases       HoldRelease[]
+  settlements        Settlement[]
+
+  @@index([paymentRef, occurredAt])
+  @@index([actorType, actorId, occurredAt])
+  @@index([retentionUntil])
+  @@map("audit_record")
+  @@schema("s2_account")
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+  FAILED
+
+  @@schema("s2_account")
+}
+
+enum IdempotencyStatus {
+  IN_FLIGHT
+  COMPLETED
+
+  @@schema("s2_account")
+}
+
+enum ArchiveStatus {
+  PENDING
+  EXPORTED
+
+  @@schema("s2_account")
+}
+
+/// Transactional outbox owned by S2; relayed by S2, never by another service.
+model OutboxEvent {
+  eventId       String       @id @default(uuid()) @map("event_id") @db.Uuid
+  sequenceNo    BigInt       @unique @default(autoincrement()) @map("sequence_no")
+  eventType     String       @map("event_type") @db.VarChar(60)
+  aggregateType String       @map("aggregate_type") @db.VarChar(60)
+  aggregateId   String       @map("aggregate_id") @db.VarChar(60)
+  payload       Json
+  occurredAt    DateTime     @map("occurred_at")
+  publishedAt   DateTime?    @map("published_at")
+  status        OutboxStatus
+  attempts      Int          @default(0)
+
+  @@index([status, sequenceNo])
+  @@index([status, occurredAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_event")
+  @@schema("s2_account")
+}
+
+/// Claimed before work and completed in the same local transaction as the effect.
+model IdempotencyRecord {
+  idempotencyId    String            @id @default(uuid()) @map("idempotency_id") @db.Uuid
+  actorType        ActorType         @map("actor_type")
+  actorId          String            @map("actor_id") @db.Uuid
+  endpoint         String            @db.VarChar(80)
+  idempotencyKey   String            @map("idempotency_key") @db.VarChar(120)
+  payloadHash      String            @map("payload_hash") @db.Char(64)
+  responseSnapshot Json?             @map("response_snapshot")
+  responseStatus   Int?              @map("response_status")
+  status           IdempotencyStatus
+  startedAt        DateTime          @map("started_at")
+  completedAt      DateTime?         @map("completed_at")
+  retentionUntil   DateTime          @map("retention_until")
+
+  @@unique([actorType, actorId, endpoint, idempotencyKey])
+  @@index([status, startedAt])
+  @@index([retentionUntil])
+  @@map("idempotency_record")
+  @@schema("s2_account")
+}
+
+/// Consumer-side dedupe; one row per consumed event id.
+model ProcessedEvent {
+  eventId     String   @map("event_id") @db.Uuid
+  consumer    String   @db.VarChar(80)
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@id([eventId, consumer])
+  @@map("processed_event")
+  @@schema("s2_account")
+}
+
+/// Manifest commits before the exported rows are deleted.
+model ArchiveManifest {
+  manifestId String        @id @default(uuid()) @map("manifest_id") @db.Uuid
+  tableName  String        @map("table_name") @db.VarChar(80)
+  rangeStart DateTime      @map("range_start")
+  rangeEnd   DateTime      @map("range_end")
+  rowCount   Int           @map("row_count")
+  objectKey  String        @map("object_key") @db.VarChar(255)
+  sha256     String        @db.Char(64)
+  status     ArchiveStatus
+  exportedAt DateTime?     @map("exported_at")
+  createdAt  DateTime      @default(now()) @map("created_at")
+
+  @@index([tableName, rangeStart, rangeEnd])
+  @@map("archive_manifest")
+  @@schema("s2_account")
+}

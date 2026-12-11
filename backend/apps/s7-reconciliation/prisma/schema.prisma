@@ -1,0 +1,187 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+
+enum ActorType {
+  CUSTOMER
+  AGENT
+  STAFF
+  SYSTEM
+
+  @@schema("s7_recon")
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["public", "s7_recon"]
+}
+
+enum SettlementRecordStatus {
+  IMPORTED
+  PROCESSED
+  REJECTED
+
+  @@schema("s7_recon")
+}
+
+enum ReconciliationRunStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+
+  @@schema("s7_recon")
+}
+
+enum DiscrepancyType {
+  MISSING
+  AMOUNT_MISMATCH
+  STATUS_MISMATCH
+  STALE_SUCCESS
+  LATE_CAPTURE
+
+  @@schema("s7_recon")
+}
+
+enum DiscrepancyStatus {
+  OPEN
+  RESOLVED
+
+  @@schema("s7_recon")
+}
+
+model SettlementRecord {
+  settlementRecordId String                 @id @default(uuid()) @map("settlement_record_id") @db.Uuid
+  billerId           String                 @map("biller_id") @db.Uuid
+  fileName           String                 @map("file_name") @db.VarChar(120)
+  businessDate       DateTime               @map("business_date") @db.Date
+  checksum           String                 @db.Char(64)
+  totalEgp           Decimal                @map("total_egp") @db.Decimal(14, 2)
+  importedAt         DateTime               @default(now()) @map("imported_at")
+  status             SettlementRecordStatus
+
+  reconciliationRun ReconciliationRun?
+  discrepancies     ReconciliationDiscrepancy[]
+
+  @@unique([billerId, businessDate, fileName])
+  @@index([status])
+  @@map("settlement_record")
+  @@schema("s7_recon")
+}
+
+model ReconciliationRun {
+  runId              String                  @id @default(uuid()) @map("run_id") @db.Uuid
+  runNo              Int                     @map("run_no")
+  settlementRecordId String                  @unique @map("settlement_record_id") @db.Uuid
+  billerId           String                  @map("biller_id") @db.Uuid
+  businessDate       DateTime                @map("business_date") @db.Date
+  status             ReconciliationRunStatus
+  startedByStaffId   String?                 @map("started_by_staff_id") @db.Uuid
+  startedAt          DateTime                @map("started_at")
+  completedAt        DateTime?               @map("completed_at")
+
+  settlementRecord SettlementRecord            @relation(fields: [settlementRecordId], references: [settlementRecordId])
+  discrepancies    ReconciliationDiscrepancy[]
+
+  @@unique([billerId, businessDate, runNo])
+  @@map("reconciliation_run")
+  @@schema("s7_recon")
+}
+
+model ReconciliationDiscrepancy {
+  discrepancyId      String            @id @default(uuid()) @map("discrepancy_id") @db.Uuid
+  runId              String            @map("run_id") @db.Uuid
+  settlementRecordId String?           @map("settlement_record_id") @db.Uuid
+  billerId           String            @map("biller_id") @db.Uuid
+  paymentRef         String?           @map("payment_ref") @db.VarChar(40)
+  discrepancyType    DiscrepancyType   @map("discrepancy_type")
+  status             DiscrepancyStatus
+  detectedAt         DateTime          @map("detected_at")
+  resolvedByStaffId  String?           @map("resolved_by_staff_id") @db.Uuid
+  resolutionNotes    String?           @map("resolution_notes") @db.VarChar(500)
+
+  run              ReconciliationRun @relation(fields: [runId], references: [runId])
+  settlementRecord SettlementRecord? @relation(fields: [settlementRecordId], references: [settlementRecordId])
+
+  @@unique([paymentRef, discrepancyType, runId])
+  @@index([runId, status])
+  @@index([settlementRecordId])
+  @@map("reconciliation_discrepancy")
+  @@schema("s7_recon")
+}
+
+enum ArchiveStatus {
+  PENDING
+  EXPORTED
+
+  @@schema("s7_recon")
+}
+
+/// Consumer-side dedupe; one row per consumed event id.
+model ProcessedEvent {
+  eventId     String   @map("event_id") @db.Uuid
+  consumer    String   @db.VarChar(80)
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@id([eventId, consumer])
+  @@map("processed_event")
+  @@schema("s7_recon")
+}
+
+/// Manifest commits before the exported rows are deleted.
+model ArchiveManifest {
+  manifestId String        @id @default(uuid()) @map("manifest_id") @db.Uuid
+  tableName  String        @map("table_name") @db.VarChar(80)
+  rangeStart DateTime      @map("range_start")
+  rangeEnd   DateTime      @map("range_end")
+  rowCount   Int           @map("row_count")
+  objectKey  String        @map("object_key") @db.VarChar(255)
+  sha256     String        @db.Char(64)
+  status     ArchiveStatus
+  exportedAt DateTime?     @map("exported_at")
+  createdAt  DateTime      @default(now()) @map("created_at")
+
+  @@index([tableName, rangeStart, rangeEnd])
+  @@map("archive_manifest")
+  @@schema("s7_recon")
+}
+
+/// Event-fed projection. S7 reads this, never another service's money tables.
+model ReconProjection {
+  projectionId  String   @id @default(uuid()) @map("projection_id") @db.Uuid
+  aggregateType String   @map("aggregate_type") @db.VarChar(40)
+  aggregateId   String   @map("aggregate_id") @db.VarChar(60)
+  eventId       String   @map("event_id") @db.Uuid
+  eventType     String   @map("event_type") @db.VarChar(60)
+  payload       Json
+  occurredAt    DateTime @map("occurred_at")
+  asOf          DateTime @map("as_of")
+
+  @@unique([aggregateType, aggregateId, eventId])
+  @@index([aggregateType, aggregateId, occurredAt])
+  @@map("recon_projection")
+  @@schema("s7_recon")
+}
+
+/// Each service writes its own audit row in its own schema and local transaction.
+model AuditRecord {
+  auditId        String    @id @default(uuid()) @map("audit_id") @db.Uuid
+  actorType      ActorType @map("actor_type")
+  actorId        String    @map("actor_id") @db.Uuid
+  actorLabel     String    @map("actor_label") @db.VarChar(80)
+  action         String    @db.VarChar(80)
+  entityType     String    @map("entity_type") @db.VarChar(60)
+  entityId       String    @map("entity_id") @db.VarChar(60)
+  paymentRef     String?   @map("payment_ref") @db.VarChar(40)
+  reason         String?   @db.VarChar(255)
+  occurredAt     DateTime  @map("occurred_at")
+  retentionUntil DateTime  @map("retention_until")
+
+  @@index([paymentRef, occurredAt])
+  @@index([actorType, actorId, occurredAt])
+  @@index([retentionUntil])
+  @@map("audit_record")
+  @@schema("s7_recon")
+}

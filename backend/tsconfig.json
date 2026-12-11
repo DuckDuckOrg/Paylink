@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "module": "commonjs",
+    "moduleResolution": "node",
     "declaration": true,
     "removeComments": true,
     "emitDecoratorMetadata": true,
@@ -12,17 +13,25 @@
     "sourceMap": true,
     "outDir": "./dist",
     "baseUrl": "./",
+    "paths": {
+      "@paylink/platform": ["./platform/src/index.ts"],
+      "@paylink/platform/*": ["./platform/src/*"]
+    },
     "incremental": true,
     "skipLibCheck": true,
     "strict": true,
     "strictNullChecks": false,
     "noImplicitAny": false,
-    "forceConsistentCasingInFileNames": true,
-    "paths": {
-      "@app/*": ["apps/core-service/src/*"],
-      "@libs/*": ["libs/*"]
-    }
+    "forceConsistentCasingInFileNames": true
   },
-  "include": ["apps/**/*.ts", "libs/**/*.ts", "test/**/*.ts"],
-  "exclude": ["node_modules", "dist", "coverage"]
+  "include": [
+    "platform/**/*.ts",
+    "apps/**/*.ts",
+    "test/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "coverage"
+  ]
 }

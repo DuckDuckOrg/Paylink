@@ -3,6 +3,6 @@
   "compilerOptions": {
     "outDir": "./dist"
   },
-  "include": ["apps/**/*.ts", "libs/**/*.ts"],
+  "include": ["platform/**/*.ts", "apps/**/*.ts"],
   "exclude": ["node_modules", "dist", "coverage", "test", "**/*spec.ts"]
 }
