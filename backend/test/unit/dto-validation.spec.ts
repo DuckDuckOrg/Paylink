@@ -1,0 +1,89 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { LoginRequestDto } from '../../apps/s1-access-security/src/auth-rbac/dto/auth.dto';
+import { TopUpNetCallbackDto } from '../../apps/s1-access-security/src/webhook-ingress/dto/webhook.dto';
+import { TopUpRequestDto } from '../../apps/s2-account-ledger/src/account-ledger/dto/accounts-wallet.dto';
+import { PayRequestDto } from '../../apps/s3-payment-orchestration/src/payments/dto/payments.dto';
+import { CreateLimitRuleRequestDto } from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
+import { CreateBillerRequestDto } from '../../apps/s5-biller-integration/src/biller-catalog/dto/billers.dto';
+import { NotificationsQueryDto } from '../../apps/s6-notification/src/notifications/dto/notifications.dto';
+import { DailyTotalsQueryDto } from '../../apps/s7-reconciliation/src/reconciliation/dto/reconciliation.dto';
+
+const uuid = '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11';
+
+async function errors(type: new () => object, value: object): Promise<number> {
+  return (await validate(plainToInstance(type, value))).length;
+}
+
+describe('request DTO validation', () => {
+  it.each([
+    [
+      'S1 login accepts a valid credential pair',
+      LoginRequestDto,
+      { username: 'agent01', password: 'password1' },
+      0,
+    ],
+    [
+      'S1 login rejects a short password',
+      LoginRequestDto,
+      { username: 'agent01', password: 'short' },
+      1,
+    ],
+    [
+      'S1 webhook requires a two-decimal amount',
+      TopUpNetCallbackDto,
+      {
+        eventId: 'evt_1',
+        paymentRef: 'PAY-1',
+        status: 'SUCCESS',
+        billerReference: 'B-1',
+        amountEgp: '100.5',
+        occurredAt: '2026-12-05T09:00:00.000Z',
+      },
+      1,
+    ],
+    [
+      'S2 top-up rejects a malformed card suffix',
+      TopUpRequestDto,
+      { source: 'CARD', amountEgp: '10.00', card: { token: 'tok', last4: '123' } },
+      1,
+    ],
+    [
+      'S3 payment requires at least one biller field',
+      PayRequestDto,
+      { quoteId: uuid, billerFields: [] },
+      1,
+    ],
+    [
+      'S4 limit rule rejects an unknown verification tier',
+      CreateLimitRuleRequestDto,
+      {
+        verificationTier: 'GOLD',
+        minPaymentEgp: '1.00',
+        maxPaymentEgp: '100.00',
+        singlePaymentCapEgp: '50.00',
+        dailyAllowanceEgp: '500.00',
+        effectiveFrom: '2026-12-05T09:00:00.000Z',
+      },
+      1,
+    ],
+    [
+      'S5 biller rejects an empty service list',
+      CreateBillerRequestDto,
+      {
+        code: 'ABC',
+        name: 'ABC Biller',
+        protocol: 'REST_JSON',
+        adapterKey: 'abc',
+        timeoutMs: 5000,
+        settlementCycle: 'REAL_TIME',
+        services: [],
+      },
+      1,
+    ],
+    ['S6 notifications reject an unknown status', NotificationsQueryDto, { status: 'LOST' }, 1],
+    ['S7 daily totals require a date', DailyTotalsQueryDto, {}, 1],
+  ])('%s', async (_title, type, value, expected) => {
+    await expect(errors(type, value)).resolves.toBe(expected);
+  });
+});
