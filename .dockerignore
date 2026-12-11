@@ -21,11 +21,16 @@
 .env.*
 !.env.example
 
-# Root-only docs and tooling: not consumed by any Dockerfile stage. Excluding
+# Nix / direnv
+.devenv/
+.direnv/
+
+# Docs and diagram sources: not consumed by any Dockerfile stage. Excluding
 # them stops unrelated edits from invalidating the `COPY backend/ ./` layers.
 docs/
 prompts/
 scripts/
 docker/
+**/*.puml
 *.md
 *.log

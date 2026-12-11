@@ -1,5 +1,5 @@
 name: Set up backend
-description: Prepare the Node backend for CI checks.
+description: Prepare the Node services and tooling for CI checks.
 
 runs:
   using: composite
@@ -9,20 +9,53 @@ runs:
       with:
         node-version-file: backend/.nvmrc
         cache: npm
-        cache-dependency-path: backend/package-lock.json
+        cache-dependency-path: |
+          backend/package-lock.json
+          backend/platform/package-lock.json
+          backend/apps/*/package-lock.json
 
-    - name: Install dependencies from lockfile
+    # One cache entry for every install. Keyed by all lockfiles, so a hit means
+    # the exact dependency tree (including the generated Prisma clients).
+    - name: Restore installed modules
+      id: modules
+      uses: actions/cache@v4
+      with:
+        path: |
+          backend/node_modules
+          backend/platform/node_modules
+          backend/apps/*/node_modules
+        key: node-modules-${{ runner.os }}-${{ hashFiles('backend/package-lock.json', 'backend/platform/package-lock.json', 'backend/apps/*/package-lock.json') }}
+
+    - name: Install tooling
+      if: steps.modules.outputs.cache-hit != 'true'
       shell: bash
-      env:
-        DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
       run: |
         cd backend
         npm ci
 
-    - name: Generate Prisma client
+    - name: Install platform and services
+      if: steps.modules.outputs.cache-hit != 'true'
       shell: bash
       env:
         DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
       run: |
         cd backend
-        npm run prisma:generate
+        pids=()
+        (cd platform && npm ci) & pids+=($!)
+        for app in apps/*; do
+          (cd "$app" && npm ci) & pids+=($!)
+        done
+        status=0
+        for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+        exit "$status"
+
+    - name: Generate one Prisma client per service
+      if: steps.modules.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+      run: |
+        cd backend
+        for app in apps/*; do
+          (cd "$app" && npx prisma generate) || exit 1
+        done

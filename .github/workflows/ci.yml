@@ -7,6 +7,9 @@ on:
   pull_request:
     branches:
       - main
+  # Nightly full run: every service, full Docker stack.
+  schedule:
+    - cron: "0 3 * * *"
 
 permissions:
   contents: read
@@ -33,6 +36,8 @@ jobs:
       docker: ${{ steps.filter.outputs.docker }}
       ci: ${{ steps.filter.outputs.ci }}
       docs: ${{ steps.filter.outputs.docs }}
+      deps: ${{ steps.filter.outputs.deps }}
+      services: ${{ steps.services.outputs.services }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -52,12 +57,22 @@ jobs:
             docker:
               - 'docker/**'
               - '.dockerignore'
+              - '.node-version'
+              - 'devenv.nix'
+              - 'devenv.yaml'
               - 'scripts/verification/verify.sh'
+              - 'scripts/docker/**'
+              - 'scripts/security/**'
+              - 'scripts/check-versions.mjs'
               - 'backend/package.json'
               - 'backend/package-lock.json'
-              - 'backend/prisma/**'
+              - 'backend/.npmrc'
+              - 'backend/.nvmrc'
               - 'backend/tsconfig*.json'
-              - 'backend/nest-cli.json'
+              - 'backend/platform/**'
+              - 'backend/apps/*/Dockerfile'
+              - 'backend/apps/*/prisma/**'
+              - 'backend/apps/*/package*.json'
             ci:
               - '.github/workflows/**'
               - '.github/actions/**'
@@ -70,11 +85,76 @@ jobs:
               - '.github/ISSUE_TEMPLATE/**'
               - '.github/CODEOWNERS'
               - '.github/dependabot.yml'
+            deps:
+              - 'backend/package-lock.json'
+              - 'backend/platform/package-lock.json'
+              - 'backend/apps/*/package-lock.json'
+              - 'backend/package.json'
+              - 'backend/apps/*/package.json'
+              - 'backend/platform/package.json'
+            platform:
+              - 'backend/platform/**'
+            shared:
+              - 'backend/package.json'
+              - 'backend/package-lock.json'
+              - 'backend/tsconfig*.json'
+              - 'backend/.npmrc'
+              - 'backend/test/**'
+              - 'backend/jest*.js'
+            s1:
+              - 'backend/apps/s1-access-security/**'
+            s2:
+              - 'backend/apps/s2-account-ledger/**'
+            s3:
+              - 'backend/apps/s3-payment-orchestration/**'
+            s4:
+              - 'backend/apps/s4-fraud-risk/**'
+            s5:
+              - 'backend/apps/s5-biller-integration/**'
+            s6:
+              - 'backend/apps/s6-notification/**'
+            s7:
+              - 'backend/apps/s7-reconciliation/**'
+
+      - name: Select services to build
+        id: services
+        env:
+          EVENT: ${{ github.event_name }}
+          PLATFORM: ${{ steps.filter.outputs.platform }}
+          SHARED: ${{ steps.filter.outputs.shared }}
+          S1: ${{ steps.filter.outputs.s1 }}
+          S2: ${{ steps.filter.outputs.s2 }}
+          S3: ${{ steps.filter.outputs.s3 }}
+          S4: ${{ steps.filter.outputs.s4 }}
+          S5: ${{ steps.filter.outputs.s5 }}
+          S6: ${{ steps.filter.outputs.s6 }}
+          S7: ${{ steps.filter.outputs.s7 }}
+        run: |
+          all=(s1-access-security s2-account-ledger s3-payment-orchestration \
+            s4-fraud-risk s5-biller-integration s6-notification s7-reconciliation)
+          list=()
+          if [ "$EVENT" = schedule ] || [ "$PLATFORM" = true ] || [ "$SHARED" = true ]; then
+            list=("${all[@]}")
+          else
+            if [ "$S1" = true ]; then list+=(s1-access-security); fi
+            if [ "$S2" = true ]; then list+=(s2-account-ledger); fi
+            if [ "$S3" = true ]; then list+=(s3-payment-orchestration); fi
+            if [ "$S4" = true ]; then list+=(s4-fraud-risk); fi
+            if [ "$S5" = true ]; then list+=(s5-biller-integration); fi
+            if [ "$S6" = true ]; then list+=(s6-notification); fi
+            if [ "$S7" = true ]; then list+=(s7-reconciliation); fi
+          fi
+          if [ "${#list[@]}" -eq 0 ]; then
+            echo 'services=[]' >> "$GITHUB_OUTPUT"
+          else
+            json="$(printf '"%s",' "${list[@]}")"
+            printf 'services=[%s]\n' "${json%,}" >> "$GITHUB_OUTPUT"
+          fi
 
   lint:
     name: lint
     needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' }}
+    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -88,6 +168,9 @@ jobs:
         working-directory: backend
         run: npm run format:check
 
+      - name: Check version pins
+        run: node scripts/check-versions.mjs
+
       - name: Lint
         working-directory: backend
         run: npm run lint
@@ -95,7 +178,7 @@ jobs:
   build:
     name: build
     needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' }}
+    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -105,14 +188,20 @@ jobs:
       - name: Set up backend
         uses: ./.github/actions/setup-backend
 
-      - name: Build all NestJS apps
+      - name: Build platform and changed services
         working-directory: backend
-        run: npm run build
+        env:
+          SERVICES: ${{ needs.changes.outputs.services }}
+        run: |
+          npm --prefix platform run build
+          for app in $(node -e 'console.log(JSON.parse(process.env.SERVICES).join(" "))'); do
+            npm --prefix "apps/$app" run build || exit 1
+          done
 
   test:
     name: test
     needs: changes
-    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' }}
+    if: ${{ needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -124,14 +213,43 @@ jobs:
 
       - name: Test
         working-directory: backend
-        run: npm test -- --runInBand
+        run: npm test -- --maxWorkers=2
+
+  security:
+    name: security
+    needs: changes
+    if: ${{ needs.changes.outputs.deps == 'true' || needs.changes.outputs.ci == 'true' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up backend
+        uses: ./.github/actions/setup-backend
+
+      - name: Dependency audit
+        working-directory: backend
+        run: |
+          npm audit --omit=dev --audit-level=high
+          for app in apps/* platform; do
+            (cd "$app" && npm audit --omit=dev --audit-level=high) || exit 1
+          done
+
+      - name: OSV scan
+        run: ./scripts/security/osv-scan.sh
 
   verify:
     name: verify
     needs: changes
-    if: ${{ needs.changes.outputs.docker == 'true' || needs.changes.outputs.ci == 'true' }}
+    if: ${{ needs.changes.outputs.docker == 'true' || needs.changes.outputs.ci == 'true' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
+    env:
+      # PRs check compose config only. Push to main and the nightly run boot
+      # the full stack; Docker layer cache is shared through the GHA backend.
+      VERIFY_STACK: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      GHA_CACHE: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -146,7 +264,7 @@ jobs:
   # applicable, so this gate keeps branch protection compatible with filtering.
   ci:
     name: ci
-    needs: [changes, lint, build, test, verify]
+    needs: [changes, lint, build, test, security, verify]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -157,6 +275,7 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           BACKEND_CHANGED: ${{ needs.changes.outputs.backend }}
           DOCKER_CHANGED: ${{ needs.changes.outputs.docker }}
@@ -165,7 +284,7 @@ jobs:
         run: |
           printf 'changed: backend=%s docker=%s ci=%s docs=%s\n' \
             "$BACKEND_CHANGED" "$DOCKER_CHANGED" "$CI_CHANGED" "$DOCS_CHANGED"
-          for result in "$CHANGES_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$TEST_RESULT" "$VERIFY_RESULT"; do
+          for result in "$CHANGES_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$TEST_RESULT" "$SECURITY_RESULT" "$VERIFY_RESULT"; do
             if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
               echo "A required CI job did not pass: $result" >&2
               exit 1

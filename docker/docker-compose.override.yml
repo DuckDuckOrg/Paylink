@@ -1,39 +1,86 @@
+# Local-only development overrides: hot reload with the host source tree.
+# `docker compose -f docker-compose.yml -f docker-compose.override.yml up`
+# Node modules stay in anonymous volumes so host installs and container
+# installs never overwrite each other.
+
 services:
-  core-service:
+  s1-access-security:
     build:
       target: development
-    # The development stage already CMDs `npm run start:dev` (tsx watch);
-    # kept explicit here so the override is self-documenting.
-    command: npm run start:dev
     volumes:
-      # Source is bind-mounted; node_modules stays in an anonymous volume
-      # seeded from the image so host node_modules never shadow it.
-      - ..:/app
-      - /app/node_modules
+      - ../backend:/app
+      - ../backend/platform/dist:/app/platform/dist
+      - /app/platform/node_modules
+      - /app/apps/s1-access-security/node_modules
     environment:
       NODE_ENV: development
 
-  # Interactive shell with the full development toolchain (npm, tsx, Prisma).
-  # Profile-gated so it is never started by `up`; use `run --rm shell`.
-  shell:
-    profiles: [tools]
+  s2-account-ledger:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile
       target: development
-    # Default bridge keeps this container off paylink-net, so verify.sh's
-    # `compose down -v` can remove that network cleanly. Health checks run
-    # inside core-service instead of via host.docker.internal.
-    working_dir: /app
+    volumes:
+      - ../backend:/app
+      - ../backend/platform/dist:/app/platform/dist
+      - /app/platform/node_modules
+      - /app/apps/s2-account-ledger/node_modules
     environment:
       NODE_ENV: development
-      DATABASE_URL: postgresql://paylink:paylink@postgres:5432/paylink?schema=public
-      REDIS_URL: redis://redis:6379
-      VERIFY_HEALTH_MODE: exec
+
+  s3-payment-orchestration:
+    build:
+      target: development
     volumes:
-      - ..:/app
-      - /app/node_modules
-      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
-    stdin_open: true
-    tty: true
-    command: bash
+      - ../backend:/app
+      - ../backend/platform/dist:/app/platform/dist
+      - /app/platform/node_modules
+      - /app/apps/s3-payment-orchestration/node_modules
+    environment:
+      NODE_ENV: development
+
+  s4-fraud-risk:
+    build:
+      target: development
+    volumes:
+      - ../backend:/app
+      - ../backend/platform/dist:/app/platform/dist
+      - /app/platform/node_modules
+      - /app/apps/s4-fraud-risk/node_modules
+    environment:
+      NODE_ENV: development
+
+  s5-biller-integration:
+    build:
+      target: development
+    volumes:
+      - ../backend:/app
+      - ../backend/platform/dist:/app/platform/dist
+      - /app/platform/node_modules
+      - /app/apps/s5-biller-integration/node_modules
+    environment:
+      NODE_ENV: development
+
+  s6-notification:
+    build:
+      target: development
+    volumes:
+      - ../backend:/app
+      - ../backend/platform/dist:/app/platform/dist
+      - /app/platform/node_modules
+      - /app/apps/s6-notification/node_modules
+    environment:
+      NODE_ENV: development
+
+  s7-reconciliation:
+    build:
+      target: development
+    volumes:
+      - ../backend:/app
+      - ../backend/platform/dist:/app/platform/dist
+      - /app/platform/node_modules
+      - /app/apps/s7-reconciliation/node_modules
+    environment:
+      NODE_ENV: development
+
+  # Dev-only: no AOF fsync cost while iterating.
+  redis:
+    command: [redis-server, --appendonly, "no"]
