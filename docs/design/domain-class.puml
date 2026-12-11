@@ -70,20 +70,6 @@ package "Accounts and Wallets" as AccountsWallets {
     - status: String
   }
 
-  class Refund <<Entity>> {
-    - refundId: UUID
-    - amount: Money
-    - reason: String
-    - requestedAt: Instant
-    - refundDeadline: Instant
-    - priorState: PaymentState
-    - approvalId: String
-    - decisionId: String
-    - approvedAt: Instant
-    - approvedBy: UUID
-    - status: String
-  }
-
   class AuditRecord <<Entity>> {
     - auditId: UUID
     - actorId: UUID
@@ -138,10 +124,6 @@ package "Accounts and Wallets" as AccountsWallets {
     - code: String
   }
 
-  class RefundKind <<ValueObject>> {
-    - code: String
-  }
-
   Account <|-- Customer
   Account <|-- Agent
 
@@ -162,9 +144,6 @@ package "Accounts and Wallets" as AccountsWallets {
   Hold "0..*" --> "1" Wallet : reservesOn
   Hold "0..*" --> "1" HoldStatus : status
   Hold "0..1" --> "0..*" LedgerEntry : evidencedBy
-
-  Refund "0..*" --> "1" RefundKind : kind
-  Refund "0..1" --> "1" LedgerEntry : reversingEntry
 
   Account "1" --> "0..*" AuditRecord : performs
 }
@@ -207,18 +186,6 @@ end note
 note right of TopUpSource
   FR-4: CARD and AGENT_CASH are the top-up sources;
   both create atomic double-entry top-up lines.
-end note
-
-note right of Refund
-  FR-27: completed payments are
-  reversed only with support approval (principal,
-  fee and commission). A failed payment gets a
-  hold release plus RefundRecord(HOLD_RELEASE)
-  audit record, not a second credit; a real reversal
-  occurs only if funds were actually captured and
-  now <= refundDeadline. A rejected request restores
-  the prior state and may be resubmitted while the
-  refund window remains open.
 end note
 
 note right of AuditRecord
@@ -329,6 +296,36 @@ package "Payment Processing" as PaymentProcessing {
     - actor: String
     - reason: String
   }
+
+  class Refund <<Entity>> {
+    - refundId: UUID
+    - amount: Money
+    - reason: String
+    - requestedAt: Instant
+    - refundDeadline: Instant
+    - priorState: PaymentState
+    - approvalId: String
+    - decisionId: String
+    - approvedAt: Instant
+    - approvedBy: UUID
+    - status: String
+  }
+
+  class RefundKind <<ValueObject>> {
+    - code: String
+  }
+
+  note right of Refund
+    FR-27: completed payments are
+    reversed only with support approval (principal,
+    fee and commission). A failed payment gets a
+    hold release plus RefundRecord(HOLD_RELEASE)
+    audit record, not a second credit; a real reversal
+    occurs only if funds were actually captured and
+    now <= refundDeadline. A rejected request restores
+    the prior state and may be resubmitted while the
+    refund window remains open.
+  end note
 
   class NotificationTask <<Entity>> {
     - taskId: UUID
@@ -452,18 +449,20 @@ note right of PaymentState
   Unknown -> Unknown (1/5/15 min; T+1 silence stays Unknown
   and escalates), Completed or Failed (only on proof);
   PendingBatch -> Completed, Failed or Unknown (T+2);
-  Completed/Failed -> RefundRequested -> Refunded or prior state.
-  Completed and Failed are settled, not final: T15/T16 may
-  reopen them while refundDeadline is open. isFinal() is true
-  only for Rejected and Refunded; isSettled() is true for
-  Completed and Failed while a refund may be requested.
-  Final: Rejected, Refunded. "Closed" is derived from state, refundDeadline and
-  open refund requests, not a stored state.
+  FundsHeld -> Failed only via T19 (dispatch aborted before
+  send, no external reference).
+  Completed -> RefundRequested -> Refunded or Completed.
+  Completed is settled, not final: T15 may reopen it while
+  refundDeadline is open and T18 returns it to Completed.
+  Failed is not refundable; a late capture is a discrepancy.
+  isFinal() is true only for Rejected and Refunded; isSettled()
+  is true for Completed and Failed. "Closed" is derived from
+  state, refundDeadline and open refund requests, not stored.
   No automatic refund of Unknown/PendingBatch.
 end note
 
 note right of IdempotencyKey
-  FR-10 / QA1: the unique key is claimed in Core DB
+  FR-10 / QA1: the unique key is claimed in s3_payment
   before work starts; a duplicate with the same payload
   returns the stored snapshot, including a refund
   "nothing to refund" explanation. A different payload is
@@ -536,6 +535,8 @@ Payment "0..*" --> "1" FeeRule : applies
 Payment "0..*" --> "0..1" PromotionWindow : promotionApplied
 
 Refund "0..*" --> "1" Payment : reverses
+Refund "0..*" --> "1" RefundKind : kind
+Refund "0..1" --> "1" LedgerEntry : reversingEntry
 Agent "1" --> "0..*" Commission : earns
 NotificationTask "0..*" --> "1" Customer : recipient
 FieldValue "0..*" --> "1" RequiredInputField : satisfies

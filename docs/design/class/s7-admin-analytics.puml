@@ -1,0 +1,125 @@
+@startuml S7_Admin_Analytics_Class_Diagram
+title S7 - Admin Analytics Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S7 :: Admin Analytics" {
+  package "Boundary" {
+    class AdminAnalyticsController <<controller>> {
+      -analytics: AdminAnalyticsService
+      +getDailyTotals(date: LocalDate, billerId: UUID): Promise<DailyTotalsView>
+    }
+  }
+
+  package "Application" {
+    class AdminAnalyticsService <<service>> {
+      -payments: PaymentAnalyticsRepository
+      +getDailyTotals(date: LocalDate, billerId: UUID): Promise<DailyTotals>
+    }
+  }
+
+  package "Domain" {
+    class DailyTotals <<value object>> {
+      +businessDate: LocalDate
+      +billerId: UUID
+      +paymentCount: Int
+      +paymentAmountEgp: Money
+      +feeEgp: Money
+      +commissionEgp: Money
+      +failureCount: Int
+      +failureAmountEgp: Money
+    }
+
+    class DailyTotalsQuery <<dto>> {
+      +businessDate: LocalDate
+      +billerId: UUID
+    }
+
+    class DailyTotalsView <<value object>> {
+      +businessDate: LocalDate
+      +billerId: UUID
+      +paymentCount: Int
+      +paymentAmountEgp: Money
+      +feeEgp: Money
+      +commissionEgp: Money
+      +failureCount: Int
+      +failureAmountEgp: Money
+    }
+
+    class PaymentAnalyticsRow <<value object>> {
+      +billerId: UUID
+      +state: String
+      +paymentCount: Int
+      +paymentAmountEgp: Money
+      +feeEgp: Money
+      +commissionEgp: Money
+    }
+
+    class Money <<value object>> {
+      +amount: Decimal
+      +currency: String
+      +add(other: Money): Money
+    }
+  }
+
+  package "Ports" {
+    interface PaymentAnalyticsRepository <<port>> {
+      +aggregateDaily(date: LocalDate, billerId: UUID): Promise<List<PaymentAnalyticsRow>>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaPaymentAnalyticsRepository <<repository>> {
+      -prisma: PrismaService
+      +aggregateDaily(date: LocalDate, billerId: UUID): Promise<List<PaymentAnalyticsRow>>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class "PostgreSQL (s3_payment, read-only)" as CoreDatabase <<external>> {
+    +readPayments(date: LocalDate, billerId: UUID): List<PaymentAnalyticsRow>
+  }
+
+  class Admin <<external>> {
+    +view(totals: DailyTotals): void
+  }
+
+  class Auditor <<external>> {
+    +read(totals: DailyTotals): void
+  }
+}
+
+AdminAnalyticsController --> AdminAnalyticsService
+AdminAnalyticsService --> PaymentAnalyticsRepository
+PaymentAnalyticsRepository <|.. PrismaPaymentAnalyticsRepository
+PrismaPaymentAnalyticsRepository --> CoreDatabase
+AdminAnalyticsService ..> DailyTotals
+AdminAnalyticsController ..> DailyTotalsView
+AdminAnalyticsController ..> Admin
+AdminAnalyticsController ..> Auditor
+
+DailyTotals *-- Money
+DailyTotalsView *-- Money
+PaymentAnalyticsRow *-- Money
+
+note right of AdminAnalyticsService
+  FR-28 / requirements 2.1
+  Daily totals are read-only aggregates from the
+  s3_payment: payments, fees earned, commissions (read-only)
+  paid and failures per biller. The operating day is
+  the Egypt local calendar day (Africa/Cairo).
+  Admin and auditor can read totals; support cannot
+  change them. No money movement happens here.
+  API tag: "S7 Admin Analytics" — docs/api/api-endpoints.md
+end note
+
+@enduml

@@ -3,12 +3,12 @@
 LAYOUT_WITH_LEGEND()
 title S7 - Reconciliation & Reporting Subsystem (Style)
 
-Container_Ext(gateway, "API Gateway", "Authorized admin/support queries")
-ContainerDb_Ext(coredb, "Core Database", "Recorded payments read-only")
+Container_Ext(gateway, "S1 Access & Security Gateway", "Authorized admin/support queries")
+ContainerDb_Ext(coredb, "PostgreSQL (s3_payment, s2_account)", "Recorded payments read-only")
 System_Ext(settlement, "Settlement Files", "Daily biller files")
-ContainerDb_Ext(recon_db, "Reconciliation Store", "Settlement/discrepancy/archive")
+ContainerDb_Ext(recon_db, "PostgreSQL (s7_recon)", "Settlement/runs/discrepancies")
 
-Container_Boundary(recon, "Reconciliation & Reporting") {
+Container_Boundary(recon, "S7 Reconciliation") {
   Component(sched, "Reconciliation Scheduler", "Worker", "Nightly trigger")
   Component(importer, "Settlement File Importer", "Worker", "Ingest/parse files")
   Component(engine, "Reconciliation Engine", "Module", "Compare and flag discrepancies")

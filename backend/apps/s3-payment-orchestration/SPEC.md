@@ -1,0 +1,241 @@
+# SPEC - S3 Payment Orchestration
+
+Behavioral contract for `s3-payment-orchestration`. Tests cite SPEC ids; a test that never failed is not evidence.
+
+Sources: `docs/api/openapi.yaml`, `docs/api/api-endpoints.md`, `docs/requirements.md`,
+`docs/design/class/*.puml`.
+
+Rules:
+
+- One section per endpoint. Fill every `TBD` in the implementing issue before writing tests.
+- Code and SPEC disagree: fix one deliberately. A SPEC change is reviewed, not a test edit.
+- Status is `stub` until the route stops returning 501, then `implemented` with a test file.
+
+## S3-PAY-01 - inquireBill
+
+- Route: `POST /billers/{billerId}/services/{serviceId}/inquiries`
+- Module: Payment Processing
+- FRs: FR-8, FR-16
+- Auth: bearer (global security)
+- Request: InquiryRequest (application/json)
+- Parameters: path:billerId, path:serviceId
+- Success: `200` - Quote created.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `422` UnprocessableEntity; `502` BadGateway; `504` GatewayTimeout
+- Invariants: a live biller returns the amount; a batch-only biller (NetCo) requires `amountEgp` in the request because it has no real-time inquiry.
+- Side effects / transaction: one quote row locking the fee-rule version and promotion for 5 minutes; no funds move.
+- Idempotency: a quote is read-only until it is used by a payment; a repeated inquiry creates a new quote.
+- Example: `POST /api/v1/billers/{billerId}/services/{serviceId}/inquiries` with `{"fields":[{"fieldName":"meterNumber","value":"ELC-88213"}]}`.
+
+## S3-PAY-02 - searchPayments
+
+- Route: `GET /payments`
+- Module: Payment Processing
+- FRs: FR-20
+- Auth: bearer (global security)
+- Request: none
+- Parameters: query:paymentRef, query:customerId, query:agentId, query:billerId, query:state, query:from, query:to, query:limit, query:cursor
+- Success: `200` - Paginated payments.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-PAY-03 - payBill
+
+- Route: `POST /payments`
+- Module: Payment Processing
+- FRs: FR-9, FR-10, FR-11, FR-12, FR-13, FR-31
+- Auth: bearer (global security)
+- Request: PayRequest (application/json)
+- Parameters: header:Idempotency-Key
+- Success: `201` - Payment accepted. State may be COMPLETED, FAILED, UNKNOWN or PENDINGBATCH.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `409` Conflict; `422` UnprocessableEntity; `500` InternalError
+- Invariants: an illegal transition is impossible; `UNKNOWN` keeps the hold until reconciliation; a failure before anything is sent moves the payment to `Failed` (T19); a late capture after `Failed` is a reconciliation discrepancy, not a silent success.
+- Side effects / transaction: S3 commits payment, state history, audit, outbox, idempotency and retry policy in one local transaction; the hold and settle steps are saga steps idempotent by `(sagaId, step)` with `release_hold` as the named compensation. No transaction spans S2 and S3.
+- Idempotency: unique claim on `(actor_type, actor, endpoint, key)` before work; a different payload hash returns `409` and stores no conflict row.
+- Example: `POST /api/v1/payments` with `Idempotency-Key: 7f6c...`; body `{"quoteId":"q-1","walletId":"w-1","idempotencyKey":"7f6c..."}`.
+
+## S3-PAY-04 - getPayment
+
+- Route: `GET /payments/{paymentRef}`
+- Module: Payment Processing
+- FRs: FR-20
+- Auth: bearer (global security)
+- Request: none
+- Parameters: path:paymentRef
+- Success: `200` - Payment detail.
+- Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-PAY-05 - getPaymentHistory
+
+- Route: `GET /payments/{paymentRef}/history`
+- Module: Payment Processing
+- FRs: FR-11, FR-20
+- Auth: bearer (global security)
+- Request: none
+- Parameters: path:paymentRef
+- Success: `200` - State history.
+- Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-REF-01 - requestRefund
+
+- Route: `POST /payments/{paymentRef}/refunds`
+- Module: Payment Processing
+- FRs: FR-10, FR-27
+- Auth: bearer (global security)
+- Request: RefundRequestCommand (application/json)
+- Parameters: path:paymentRef, header:Idempotency-Key
+- Success: `200` - Nothing to refund; audit record only, no second credit.; `201` - Refund request created.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-REF-02 - approveRefund
+
+- Route: `POST /refunds/{refundRequestId}/approve`
+- Module: Payment Processing
+- FRs: FR-10, FR-25, FR-27
+- Auth: bearer (global security)
+- Request: RefundDecisionCommand (application/json)
+- Parameters: path:refundRequestId, header:X-Step-Up-Token, header:Idempotency-Key
+- Success: `200` - Refund approved and posted.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-REF-03 - rejectRefund
+
+- Route: `POST /refunds/{refundRequestId}/reject`
+- Module: Payment Processing
+- FRs: FR-10, FR-25, FR-27
+- Auth: bearer (global security)
+- Request: RefundDecisionCommand (application/json)
+- Parameters: path:refundRequestId, header:X-Step-Up-Token, header:Idempotency-Key
+- Success: `200` - Refund rejected.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-FEE-01 - listFeeRules
+
+- Route: `GET /admin/fee-rules`
+- Module: Fees & Commissions
+- FRs: FR-16, FR-24
+- Auth: bearer (global security)
+- Request: none
+- Parameters: query:billerId, query:effectiveAt, query:limit, query:cursor
+- Success: `200` - Paginated fee rules.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-FEE-02 - createFeeRule
+
+- Route: `POST /admin/fee-rules`
+- Module: Fees & Commissions
+- FRs: FR-16, FR-24, FR-25
+- Auth: bearer (global security)
+- Request: CreateFeeRuleRequest (application/json)
+- Parameters: header:X-Step-Up-Token, header:Idempotency-Key
+- Success: `201` - Fee rule version created.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-FEE-03 - listPromotions
+
+- Route: `GET /admin/promotions`
+- Module: Fees & Commissions
+- FRs: FR-16, FR-24
+- Auth: bearer (global security)
+- Request: none
+- Parameters: query:billerId, query:status, query:limit, query:cursor
+- Success: `200` - Paginated promotions.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-FEE-04 - createPromotion
+
+- Route: `POST /admin/promotions`
+- Module: Fees & Commissions
+- FRs: FR-16, FR-24, FR-25
+- Auth: bearer (global security)
+- Request: CreatePromotionRequest (application/json)
+- Parameters: header:X-Step-Up-Token, header:Idempotency-Key
+- Success: `201` - Promotion created.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-FEE-05 - updatePromotion
+
+- Route: `PATCH /admin/promotions/{promotionId}`
+- Module: Fees & Commissions
+- FRs: FR-16, FR-24, FR-25
+- Auth: bearer (global security)
+- Request: UpdatePromotionRequest (application/json)
+- Parameters: path:promotionId, header:X-Step-Up-Token
+- Success: `200` - Promotion updated.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
+- Invariants: TBD
+- Side effects / transaction: TBD
+- Idempotency: TBD
+- Example: TBD
+
+## S3-UNKNOWN-01 - resolveUnknownPayment
+
+- Route: `POST /support/payments/{paymentRef}/resolution`
+- Module: Unknown Resolution
+- FRs: FR-13, FR-26
+- Auth: bearer, SUPPORT + step-up 2FA
+- Request: ResolveUnknownRequest (application/json)
+- Parameters: path:paymentRef, header:X-Step-Up-Token
+- Success: `200` - Payment resolved.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
+- Invariants: only an `Unknown` payment can be resolved; the ledger decides the outcome - captured funds resolve to `Completed`, a released hold to `Failed`; silence never releases a hold.
+- Side effects / transaction: one S3 local transaction with the state transition, history, audit and outbox; any ledger correction is a separate S2 saga step with a named compensation.
+- Idempotency: optional `Idempotency-Key`; the evidence is stored with the decision.
+- Example: `POST /api/v1/support/payments/PL-2026-000123/resolution` with `X-Step-Up-Token` and `{"outcome":"FAILED","evidence":"Biller has no record of TUN-7712; hold released."}`.
+
+## Traceability
+
+| SPEC id       | FR                                      | operationId           | Test file | Status |
+| ------------- | --------------------------------------- | --------------------- | --------- | ------ |
+| S3-PAY-01     | FR-8, FR-16                             | inquireBill           | -         | stub   |
+| S3-PAY-02     | FR-20                                   | searchPayments        | -         | stub   |
+| S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | -         | stub   |
+| S3-PAY-04     | FR-20                                   | getPayment            | -         | stub   |
+| S3-PAY-05     | FR-11, FR-20                            | getPaymentHistory     | -         | stub   |
+| S3-REF-01     | FR-10, FR-27                            | requestRefund         | -         | stub   |
+| S3-REF-02     | FR-10, FR-25, FR-27                     | approveRefund         | -         | stub   |
+| S3-UNKNOWN-01 | FR-13, FR-26                            | resolveUnknownPayment | -         | stub   |
+| S3-REF-03     | FR-10, FR-25, FR-27                     | rejectRefund          | -         | stub   |
+| S3-FEE-01     | FR-16, FR-24                            | listFeeRules          | -         | stub   |
+| S3-FEE-02     | FR-16, FR-24, FR-25                     | createFeeRule         | -         | stub   |
+| S3-FEE-03     | FR-16, FR-24                            | listPromotions        | -         | stub   |
+| S3-FEE-04     | FR-16, FR-24, FR-25                     | createPromotion       | -         | stub   |
+| S3-FEE-05     | FR-16, FR-24, FR-25                     | updatePromotion       | -         | stub   |

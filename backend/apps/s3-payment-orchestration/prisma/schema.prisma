@@ -1,0 +1,483 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["public", "s3_payment"]
+}
+
+enum CommissionStatus {
+  ACCRUED
+  REVERSED
+
+  @@schema("s3_payment")
+}
+
+enum FeeFormulaType {
+  FLAT
+  PERCENT_WITH_FLOOR
+  TIERED
+  ZERO
+
+  @@schema("s3_payment")
+}
+
+enum PromotionStatus {
+  SCHEDULED
+  ACTIVE
+  ENDED
+  DISABLED
+
+  @@schema("s3_payment")
+}
+
+enum PaymentState {
+  INITIATED
+  FUNDSHELD
+  SENTTOBILLER
+  UNKNOWN
+  PENDINGBATCH
+  COMPLETED
+  FAILED
+  REFUNDREQUESTED
+  REFUNDED
+  REJECTED
+
+  @@schema("s3_payment")
+}
+
+enum PaymentActorType {
+  CUSTOMER
+  AGENT
+  SYSTEM
+
+  @@schema("s3_payment")
+}
+
+enum RetryKind {
+  TIMEOUT_REQUERY
+  BATCH_RESULT
+
+  @@schema("s3_payment")
+}
+
+enum RetryStatus {
+  PENDING
+  DONE
+  EXHAUSTED
+
+  @@schema("s3_payment")
+}
+
+enum IdempotencyStatus {
+  IN_FLIGHT
+  COMPLETED
+
+  @@schema("s3_payment")
+}
+
+enum RefundRequestStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+
+  @@schema("s3_payment")
+}
+
+enum RefundType {
+  HOLD_RELEASE
+  FULL_REVERSAL
+
+  @@schema("s3_payment")
+}
+
+enum RefundRecordStatus {
+  POSTED
+  REVERSAL_POSTED
+
+  @@schema("s3_payment")
+}
+
+enum ActorType {
+  CUSTOMER
+  AGENT
+  STAFF
+  SYSTEM
+
+  @@schema("s3_payment")
+}
+
+model AgentCommission {
+  commissionId        String           @id @default(uuid()) @map("commission_id") @db.Uuid
+  paymentRef          String           @map("payment_ref") @db.VarChar(40)
+  agentId             String           @map("agent_id") @db.Uuid
+  settlementId        String?          @map("settlement_id") @db.Uuid
+  ledgerTransactionId String?          @map("ledger_transaction_id") @db.Uuid
+  baseFeeEgp          Decimal          @map("base_fee_egp") @db.Decimal(14, 2)
+  rateBps             Int              @map("rate_bps")
+  amountEgp           Decimal          @map("amount_egp") @db.Decimal(14, 2)
+  status              CommissionStatus
+  reversalOfId        String?          @map("reversal_of") @db.Uuid
+  auditId             String?          @map("audit_id") @db.Uuid
+  accruedAt           DateTime         @map("accrued_at")
+
+  payment           Payment            @relation(fields: [paymentRef], references: [paymentRef])
+  reversalOf        AgentCommission?   @relation("AgentCommissionReversal", fields: [reversalOfId], references: [commissionId])
+  reversals         AgentCommission[]  @relation("AgentCommissionReversal")
+
+  @@index([agentId, accruedAt])
+  @@index([reversalOfId])
+  @@map("agent_commission")
+  @@schema("s3_payment")
+}
+
+model FeeRule {
+  feeRuleId        String         @id @default(uuid()) @map("fee_rule_id") @db.Uuid
+  billerId         String         @map("biller_id") @db.Uuid
+  version          Int
+  formulaType      FeeFormulaType @map("formula_type")
+  flatAmountEgp    Decimal?       @map("flat_amount_egp") @db.Decimal(14, 2)
+  rateBps          Int?           @map("rate_bps")
+  minFeeEgp        Decimal?       @map("min_fee_egp") @db.Decimal(14, 2)
+  maxFeeEgp        Decimal?       @map("max_fee_egp") @db.Decimal(14, 2)
+  tierThresholdEgp Decimal?       @map("tier_threshold_egp") @db.Decimal(14, 2)
+  effectiveFrom    DateTime       @map("effective_from")
+  effectiveTo      DateTime?      @map("effective_to")
+  createdByStaffId String         @map("created_by_staff_id") @db.Uuid
+
+  quotes         Quote[]
+
+  @@unique([billerId, version])
+  @@map("fee_rule")
+  @@schema("s3_payment")
+}
+
+model Promotion {
+  promotionId      String          @id @default(uuid()) @map("promotion_id") @db.Uuid
+  billerId         String          @map("biller_id") @db.Uuid
+  name             String          @db.VarChar(120)
+  startsAt         DateTime        @map("starts_at")
+  endsAt           DateTime        @map("ends_at")
+  feeOverrideEgp   Decimal?        @map("fee_override_egp") @db.Decimal(14, 2)
+  status           PromotionStatus
+  createdByStaffId String          @map("created_by_staff_id") @db.Uuid
+
+  quotes         Quote[]
+
+  @@map("promotion")
+  @@schema("s3_payment")
+}
+
+model Quote {
+  quoteId         String    @id @default(uuid()) @map("quote_id") @db.Uuid
+  customerId      String    @map("customer_id") @db.Uuid
+  billerServiceId String    @map("biller_service_id") @db.Uuid
+  feeRuleId       String    @map("fee_rule_id") @db.Uuid
+  feeRuleVersion  Int       @map("fee_rule_version")
+  promotionId     String?   @map("promotion_id") @db.Uuid
+  amountEgp       Decimal   @map("amount_egp") @db.Decimal(14, 2)
+  feeEgp          Decimal   @map("fee_egp") @db.Decimal(14, 2)
+  totalEgp        Decimal   @map("total_egp") @db.Decimal(14, 2)
+  currency        String    @db.Char(3)
+  payloadHash     String    @map("payload_hash") @db.Char(64)
+  createdAt       DateTime  @default(now()) @map("created_at")
+  expiresAt       DateTime  @map("expires_at")
+  consumedAt      DateTime? @map("consumed_at")
+
+  feeRule       FeeRule       @relation(fields: [feeRuleId], references: [feeRuleId])
+  promotion     Promotion?    @relation(fields: [promotionId], references: [promotionId])
+  payment       Payment?
+
+  @@map("quote")
+  @@schema("s3_payment")
+}
+
+model Payment {
+  paymentRef      String           @id @map("payment_ref") @db.VarChar(40)
+  customerId      String           @map("customer_id") @db.Uuid
+  agentId         String?          @map("agent_id") @db.Uuid
+  walletId        String           @map("wallet_id") @db.Uuid
+  quoteId         String?          @unique @map("quote_id") @db.Uuid
+  billerId        String           @map("biller_id") @db.Uuid
+  serviceId       String           @map("service_id") @db.Uuid
+  amountEgp       Decimal          @map("amount_egp") @db.Decimal(14, 2)
+  feeEgp          Decimal          @map("fee_egp") @db.Decimal(14, 2)
+  totalEgp        Decimal          @map("total_egp") @db.Decimal(14, 2)
+  currency        String           @db.Char(3)
+  state           PaymentState
+  stateVersion    Int              @default(0) @map("state_version")
+  actorType       PaymentActorType @map("actor_type")
+  actorId         String           @map("actor_id") @db.Uuid
+  rejectionReason String?          @map("rejection_reason") @db.VarChar(255)
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+  completedAt     DateTime?        @map("completed_at")
+  refundDeadline  DateTime?        @map("refund_deadline")
+
+  quote         Quote?        @relation(fields: [quoteId], references: [quoteId])
+
+  stateHistory                PaymentStateHistory[]
+  retries                     PaymentRetry[]
+  idempotencyRecords          IdempotencyRecord[]
+  refundRequests              RefundRequest[]
+  refundRecords               RefundRecord[]
+  agentCommissions            AgentCommission[]
+
+  @@index([customerId, createdAt(sort: Desc)])
+  @@index([billerId, state, createdAt])
+  @@index([state, updatedAt])
+  @@index([state, refundDeadline])
+  @@map("payment")
+  @@schema("s3_payment")
+}
+
+model PaymentStateHistory {
+  historyId            String   @id @default(uuid()) @map("history_id") @db.Uuid
+  paymentRef           String   @map("payment_ref") @db.VarChar(40)
+  fromState            String?  @map("from_state") @db.VarChar(24)
+  toState              String   @map("to_state") @db.VarChar(24)
+  transitionEvent      String   @map("transition_event") @db.VarChar(40)
+  expectedStateVersion Int      @map("expected_state_version")
+  actorType            String   @map("actor_type") @db.VarChar(20)
+  actorId              String   @map("actor_id") @db.Uuid
+  reason               String?  @db.VarChar(255)
+  occurredAt           DateTime @map("occurred_at")
+
+  payment Payment @relation(fields: [paymentRef], references: [paymentRef])
+
+  @@map("payment_state_history")
+  @@schema("s3_payment")
+}
+
+model PaymentRetry {
+  retryId     String      @id @default(uuid()) @map("retry_id") @db.Uuid
+  paymentRef  String      @map("payment_ref") @db.VarChar(40)
+  retryKind   RetryKind   @map("retry_kind")
+  attemptNo   Int         @map("attempt_no")
+  maxAttempts Int         @map("max_attempts")
+  nextDueAt   DateTime    @map("next_due_at")
+  status      RetryStatus
+  lastResult  String?     @map("last_result") @db.VarChar(255)
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  payment Payment @relation(fields: [paymentRef], references: [paymentRef])
+
+  @@map("payment_retry")
+  @@schema("s3_payment")
+}
+
+model IdempotencyRecord {
+  idempotencyId    String            @id @default(uuid()) @map("idempotency_id") @db.Uuid
+  actorType        ActorType         @map("actor_type")
+  actorId          String            @map("actor_id") @db.Uuid
+  endpoint         String            @db.VarChar(80)
+  idempotencyKey   String            @map("idempotency_key") @db.VarChar(120)
+  payloadHash      String            @map("payload_hash") @db.Char(64)
+  responseSnapshot Json?             @map("response_snapshot")
+  responseStatus   Int?              @map("response_status")
+  status           IdempotencyStatus
+  paymentRef       String?           @map("payment_ref") @db.VarChar(40)
+  startedAt        DateTime          @map("started_at")
+  completedAt      DateTime?         @map("completed_at")
+  retentionUntil   DateTime          @map("retention_until")
+
+  payment Payment? @relation(fields: [paymentRef], references: [paymentRef])
+
+  @@unique([actorType, actorId, endpoint, idempotencyKey])
+  @@index([status, startedAt])
+  @@index([retentionUntil])
+  @@map("idempotency_record")
+  @@schema("s3_payment")
+}
+
+model RefundRequest {
+  refundRequestId       String              @id @default(uuid()) @map("refund_request_id") @db.Uuid
+  paymentRef            String              @map("payment_ref") @db.VarChar(40)
+  requestedByCustomerId String?             @map("requested_by_customer_id") @db.Uuid
+  priorState            String?             @map("prior_state") @db.VarChar(24)
+  refundDeadline        DateTime            @map("refund_deadline")
+  reason                String?             @db.VarChar(255)
+  status                RefundRequestStatus
+  approvalId            String?             @unique @map("approval_id") @db.VarChar(80)
+  decisionId            String?             @unique @map("decision_id") @db.VarChar(80)
+  approvedByStaffId     String?             @map("approved_by_staff_id") @db.Uuid
+  auditId               String?             @map("audit_id") @db.Uuid
+  requestedAt           DateTime            @map("requested_at")
+  decidedAt             DateTime?           @map("decided_at")
+  attempts              Int                 @default(0)
+  nextAttemptAt         DateTime?           @map("next_attempt_at")
+  lastError             String?             @map("last_error") @db.VarChar(255)
+
+  payment      Payment       @relation(fields: [paymentRef], references: [paymentRef])
+  refundRecord RefundRecord?
+
+  @@index([requestedByCustomerId, requestedAt])
+  @@index([status, nextAttemptAt])
+  @@map("refund_request")
+  @@schema("s3_payment")
+}
+
+model RefundRecord {
+  refundId            String             @id @default(uuid()) @map("refund_id") @db.Uuid
+  paymentRef          String             @map("payment_ref") @db.VarChar(40)
+  refundRequestId     String?            @unique @map("refund_request_id") @db.Uuid
+  refundType          RefundType         @map("refund_type")
+  principalEgp        Decimal            @map("principal_egp") @db.Decimal(14, 2)
+  feeEgp              Decimal            @map("fee_egp") @db.Decimal(14, 2)
+  commissionEgp       Decimal            @map("commission_egp") @db.Decimal(14, 2)
+  status              RefundRecordStatus
+  ledgerTransactionId String?            @unique @map("ledger_transaction_id") @db.Uuid
+  auditId             String?            @map("audit_id") @db.Uuid
+  reason              String?            @db.VarChar(255)
+  createdAt           DateTime           @default(now()) @map("created_at")
+
+  payment           Payment            @relation(fields: [paymentRef], references: [paymentRef])
+  refundRequest     RefundRequest?     @relation(fields: [refundRequestId], references: [refundRequestId])
+
+  @@unique([paymentRef, refundType])
+  @@index([refundRequestId])
+  @@map("refund_record")
+  @@schema("s3_payment")
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+  FAILED
+
+  @@schema("s3_payment")
+}
+
+enum SagaStatus {
+  STARTED
+  COMPLETED
+  COMPENSATING
+  COMPENSATED
+  FAILED
+  UNKNOWN
+
+  @@schema("s3_payment")
+}
+
+enum SagaStepStatus {
+  PENDING
+  RUNNING
+  DONE
+  FAILED
+  COMPENSATED
+
+  @@schema("s3_payment")
+}
+
+enum ArchiveStatus {
+  PENDING
+  EXPORTED
+
+  @@schema("s3_payment")
+}
+
+/// Transactional outbox owned by S3; written in the same local transaction as the payment/refund.
+model OutboxEvent {
+  eventId       String       @id @default(uuid()) @map("event_id") @db.Uuid
+  sequenceNo    BigInt       @unique @default(autoincrement()) @map("sequence_no")
+  eventType     String       @map("event_type") @db.VarChar(60)
+  aggregateType String       @map("aggregate_type") @db.VarChar(60)
+  aggregateId   String       @map("aggregate_id") @db.VarChar(60)
+  payload       Json
+  occurredAt    DateTime     @map("occurred_at")
+  publishedAt   DateTime?    @map("published_at")
+  status        OutboxStatus
+  attempts      Int          @default(0)
+
+  @@index([status, sequenceNo])
+  @@index([status, occurredAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_event")
+  @@schema("s3_payment")
+}
+
+/// One saga per aggregate; S3 is the orchestrator and owns this state.
+model SagaInstance {
+  sagaId     String     @id @default(uuid()) @map("saga_id") @db.Uuid
+  sagaType   String     @map("saga_type") @db.VarChar(40)
+  paymentRef String     @map("payment_ref") @db.VarChar(40)
+  status     SagaStatus
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+  steps      SagaStep[]
+
+  @@unique([sagaType, paymentRef])
+  @@index([status])
+  @@map("saga_instance")
+  @@schema("s3_payment")
+}
+
+/// Step is idempotent by (sagaId, step); failure runs the named compensation.
+model SagaStep {
+  sagaId        String         @map("saga_id") @db.Uuid
+  step          String         @db.VarChar(20)
+  status        SagaStepStatus
+  attempts      Int            @default(0)
+  compensation  String?        @db.VarChar(40)
+  nextAttemptAt DateTime?      @map("next_attempt_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+  saga          SagaInstance   @relation(fields: [sagaId], references: [sagaId], onDelete: Cascade)
+
+  @@id([sagaId, step])
+  @@index([status, nextAttemptAt])
+  @@map("saga_step")
+  @@schema("s3_payment")
+}
+
+/// Consumer-side dedupe; one row per consumed event id.
+model ProcessedEvent {
+  eventId     String   @map("event_id") @db.Uuid
+  consumer    String   @db.VarChar(80)
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@id([eventId, consumer])
+  @@map("processed_event")
+  @@schema("s3_payment")
+}
+
+/// Manifest commits before the exported rows are deleted.
+model ArchiveManifest {
+  manifestId String        @id @default(uuid()) @map("manifest_id") @db.Uuid
+  tableName  String        @map("table_name") @db.VarChar(80)
+  rangeStart DateTime      @map("range_start")
+  rangeEnd   DateTime      @map("range_end")
+  rowCount   Int           @map("row_count")
+  objectKey  String        @map("object_key") @db.VarChar(255)
+  sha256     String        @db.Char(64)
+  status     ArchiveStatus
+  exportedAt DateTime?     @map("exported_at")
+  createdAt  DateTime      @default(now()) @map("created_at")
+
+  @@index([tableName, rangeStart, rangeEnd])
+  @@map("archive_manifest")
+  @@schema("s3_payment")
+}
+
+/// Each service writes its own audit row in its own schema and local transaction.
+model AuditRecord {
+  auditId        String    @id @default(uuid()) @map("audit_id") @db.Uuid
+  actorType      ActorType @map("actor_type")
+  actorId        String    @map("actor_id") @db.Uuid
+  actorLabel     String    @map("actor_label") @db.VarChar(80)
+  action         String    @db.VarChar(80)
+  entityType     String    @map("entity_type") @db.VarChar(60)
+  entityId       String    @map("entity_id") @db.VarChar(60)
+  paymentRef     String?   @map("payment_ref") @db.VarChar(40)
+  reason         String?   @db.VarChar(255)
+  occurredAt     DateTime  @map("occurred_at")
+  retentionUntil DateTime  @map("retention_until")
+
+  @@index([paymentRef, occurredAt])
+  @@index([actorType, actorId, occurredAt])
+  @@index([retentionUntil])
+  @@map("audit_record")
+  @@schema("s3_payment")
+}

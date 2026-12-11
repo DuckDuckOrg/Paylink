@@ -1,0 +1,124 @@
+import { jest } from '@jest/globals';
+import type { OutboxEvent } from '@prisma/client';
+import type { ConfigService } from '@nestjs/config';
+import { InMemoryOutboxPublisher } from '../../apps/s3-payment-orchestration/src/outbox/in-memory-outbox-publisher.adapter';
+import { OutboxEventFactory } from '../../apps/s3-payment-orchestration/src/outbox/outbox-event-factory.service';
+import { OutboxPoller } from '../../apps/s3-payment-orchestration/src/outbox/outbox-poller.service';
+import { OutboxService } from '../../apps/s3-payment-orchestration/src/outbox/outbox-service.service';
+import { OutboxEventRepository } from '../../apps/s3-payment-orchestration/src/outbox/repositories/outbox-event.repository';
+import { OutboxRelayWorker } from '../../apps/s3-payment-orchestration/src/outbox/workers/outbox-relay-worker.worker';
+
+class FakeOutboxRepository extends OutboxEventRepository {
+  rows: OutboxEvent[] = [];
+
+  async create(data: Parameters<OutboxEventRepository['create']>[0]): Promise<OutboxEvent> {
+    const row = {
+      ...data,
+      sequenceNo: BigInt(this.rows.length + 1),
+      publishedAt: null,
+    } as unknown as OutboxEvent;
+    this.rows.push(row);
+    return row;
+  }
+
+  async findPending(limit: number): Promise<OutboxEvent[]> {
+    return this.rows.filter((row) => row.status === 'PENDING').slice(0, limit);
+  }
+
+  async markPublished(eventId: string, publishedAt: Date): Promise<void> {
+    const row = this.rows.find((item) => item.eventId === eventId);
+    if (row) Object.assign(row, { status: 'PUBLISHED', publishedAt });
+  }
+
+  async markAttempt(
+    eventId: string,
+    attempts: number,
+    status: 'PENDING' | 'FAILED',
+  ): Promise<void> {
+    const row = this.rows.find((item) => item.eventId === eventId);
+    if (row) Object.assign(row, { attempts, status });
+  }
+}
+
+const config = {
+  get: (key: string) => (key === 'kafkaTopics' ? { payments: 'paylink.payments' } : undefined),
+} as unknown as ConfigService;
+
+function build() {
+  const repository = new FakeOutboxRepository();
+  const publisher = new InMemoryOutboxPublisher();
+  const outbox = new OutboxService(repository, new OutboxEventFactory());
+  const relay = new OutboxRelayWorker(new OutboxPoller(repository), publisher, outbox, config);
+  return { repository, publisher, outbox, relay };
+}
+
+const append = (outbox: OutboxService, id: string) =>
+  outbox.append({
+    eventType: 'payment.settled',
+    aggregateType: 'Payment',
+    aggregateId: id,
+    payload: { id },
+  });
+
+describe('S3-PAY-03 - S3 relays its own outbox', () => {
+  it('publishes pending events in sequence order with the eventId header', async () => {
+    const { repository, publisher, outbox, relay } = build();
+    await append(outbox, 'pay-1');
+    await append(outbox, 'pay-2');
+
+    await expect(relay.relayOnce()).resolves.toBe(2);
+
+    expect(publisher.published.map((message) => message.key)).toEqual(['pay-1', 'pay-2']);
+    expect(publisher.published[0].topic).toBe('paylink.payments');
+    expect(publisher.published[0].headers?.eventId).toBe(repository.rows[0].eventId);
+    expect(repository.rows.every((row) => row.status === 'PUBLISHED')).toBe(true);
+  });
+
+  it('keeps the row pending and counts the attempt when publishing fails', async () => {
+    const { repository, publisher, outbox, relay } = build();
+    await append(outbox, 'pay-1');
+    publisher.failNext = new Error('broker unavailable');
+
+    await expect(relay.relayOnce()).resolves.toBe(0);
+
+    expect(repository.rows[0].status).toBe('PENDING');
+    expect(repository.rows[0].attempts).toBe(1);
+  });
+
+  it('marks the row FAILED once attempts reach the limit', async () => {
+    const { repository, publisher, outbox, relay } = build();
+    await append(outbox, 'pay-1');
+    Object.assign(repository.rows[0], { attempts: 4 });
+    publisher.failNext = new Error('broker unavailable');
+
+    await relay.relayOnce();
+
+    expect(repository.rows[0].status).toBe('FAILED');
+    expect(repository.rows[0].attempts).toBe(5);
+  });
+
+  it('does not start the interval when the relay is disabled', () => {
+    jest.useFakeTimers();
+    try {
+      const repository = new FakeOutboxRepository();
+      const outbox = new OutboxService(repository, new OutboxEventFactory());
+      const disabled = {
+        get: (key: string) => (key === 'outboxRelayEnabled' ? false : undefined),
+      } as unknown as ConfigService;
+      const relay = new OutboxRelayWorker(
+        new OutboxPoller(repository),
+        new InMemoryOutboxPublisher(),
+        outbox,
+        disabled,
+      );
+      const run = jest.spyOn(relay, 'relayOnce').mockResolvedValue(0);
+
+      relay.onApplicationBootstrap();
+      jest.advanceTimersByTime(1000);
+
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

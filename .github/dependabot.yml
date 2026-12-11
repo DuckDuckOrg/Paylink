@@ -1,13 +1,39 @@
 version: 2
 updates:
   - package-ecosystem: npm
-    directory: '/'
+    directories:
+      - "/backend"
+      - "/backend/platform"
+      - "/backend/apps/*"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      nest:
+        patterns:
+          - "@nestjs/*"
+      test-and-lint:
+        patterns:
+          - "jest"
+          - "ts-jest"
+          - "eslint"
+          - "@eslint/*"
+          - "typescript-eslint"
+          - "prettier"
+      patches:
+        update-types:
+          - "patch"
+
+  - package-ecosystem: github-actions
+    directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
 
-  - package-ecosystem: github-actions
-    directory: '/'
+  - package-ecosystem: docker
+    directories:
+      - "/docker"
+      - "/backend/apps/*"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

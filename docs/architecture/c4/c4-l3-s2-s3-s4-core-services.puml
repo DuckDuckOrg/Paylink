@@ -1,0 +1,113 @@
+@startuml c4-l3-s2-s3-s4-core-services
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Component Diagram (C4 Level 3) - S2-S6 feature modules across their owning services
+
+Container_Ext(cs_gateway, "S1 Access & Security Gateway", "NestJS service", "Authenticated, authorized requests")
+Container_Ext(cs_integration, "S5 Biller Integration", "NestJS service", "Biller inquiry, payment, status")
+ContainerQueue_Ext(cs_broker, "Kafka", "Event log", "Payment events, async results, retry jobs")
+ContainerDb_Ext(cs_redis, "Cache", "Redis", "Idempotency keys, velocity counters")
+ContainerDb_Ext(cs_core_db, "PostgreSQL", "One schema per service", "s2_account, s3_payment, s4_fraud, s5_biller, s6_notification")
+System_Ext(cs_card_gateway, "Simulated Card Gateway", "Simulated card top-ups")
+
+Container_Boundary(cs_s2, "S2 Account & Ledger") {
+
+    Component(accounts, "Accounts & Wallet", "Module", "[S2] Customers, agents, tiers, top-ups, block/unblock, refund ledger credits")
+    Component(ledger, "Ledger", "Module", "[S2] Immutable entries; hold, settle, release; derived balances")
+    Component(card_client, "Card Gateway Client", "Client", "[S2] Authorizes simulated card top-ups")
+    Component(audit, "Audit Trail", "Module", "[S2] Who, when, why for money movements and admin actions")
+}
+
+Container_Boundary(cs_s3, "S3 Payment Orchestration") {
+
+    Component(core_api, "S3 API", "REST controllers", "Entry point for inquiry, payment, refund, admin and support requests")
+
+    Component(payment, "Payment Processing", "Module", "[S3] Orchestrates inquiry and payment; payment lookup")
+    Component(state_machine, "Payment State Machine", "Module", "[S3] Allows only legal lifecycle transitions")
+    Component(idempotency, "Idempotency Store", "Module", "[S3] Returns the original result for a repeated key")
+    Component(fees, "Fees & Commissions", "Module", "[S3] Per-biller fees, promotions, 40% agent commission")
+    Component(unknown_resolver, "Unknown Resolver", "Scheduled job", "[S3] Re-queries Unknown payments after 1, 5 and 15 minutes")
+    Component(result_listener, "Async Result Listener", "Event consumer", "[S3] Applies TopUpNet and NetCo results from the broker")
+    Component(core_scheduler, "Scheduler", "Timer", "[S3] Triggers due Unknown re-queries")
+}
+
+Container_Boundary(cs_s4, "S4 Fraud & Risk") {
+
+    Component(fraud, "Fraud Check Pipeline", "Module", "[S4] Runs the configured checks in order")
+    Component(blocked_check, "Blocked Account Check", "Rule", "[S4] Rejects blocked accounts")
+    Component(limit_check, "Amount & Tier Limit Check", "Rule", "[S4] Min/max payment, single and daily tier limits")
+    Component(velocity_check, "Velocity Check", "Rule", "[S4] 6th accepted attempt in 60 s blocks for 10 min; durable state")
+}
+
+Container_Boundary(cs_s5, "S5 Biller Integration") {
+
+    Component(catalog, "Biller Catalog", "Module", "[S5] Billers, services, input fields, enable/disable")
+}
+
+Container_Boundary(cs_s6, "S6 Notification") {
+
+    Component(outbox, "Outbox Relay", "Scheduled job", "[S6] Publishes stored events in global sequence_no order; commits checkpoint after publish")
+}
+
+Rel(cs_gateway, core_api, "C-05: Forwards authorized requests", "REST / JSON")
+
+' S2
+Rel(core_api, accounts, "C-18: register, topUp, getBalance, block, creditRefund")
+Rel(accounts, ledger, "C-10: postEntry, getBalances")
+Rel(accounts, card_client, "C-11: authorizeTopUp")
+Rel(accounts, audit, "C-12: record")
+Rel(accounts, cs_core_db, "C-13: Accounts", "SQL")
+Rel(ledger, audit, "C-14: record")
+Rel(ledger, cs_core_db, "C-15: Entries, balances", "SQL")
+Rel(card_client, cs_card_gateway, "C-16: Authorizes card top-ups", "HTTPS / JSON")
+Rel(audit, cs_core_db, "C-17: Audit records", "SQL")
+
+' S3
+Rel(core_api, payment, "C-19: inquire, pay, getPayment, search")
+Rel(payment, idempotency, "C-20: get / put(key)")
+Rel(payment, fraud, "C-21: check(paymentContext)", "REST / JSON")
+Rel(payment, fees, "C-22: calculateFee, calculateCommission")
+Rel(payment, catalog, "C-23: Resolves biller, fields", "REST / JSON")
+Rel(payment, state_machine, "C-24: transition")
+Rel(payment, ledger, "C-25: hold, settle, release", "REST / JSON")
+Rel(payment, cs_integration, "C-26: inquire, pay (unique reference)", "REST / JSON")
+Rel(payment, cs_core_db, "C-27: Payment, history, outbox event (one transaction)", "SQL")
+Rel(idempotency, cs_redis, "C-28: Keys and results", "Redis protocol")
+Rel(fees, cs_core_db, "C-29: Fee and promotion config", "SQL")
+Rel(unknown_resolver, cs_integration, "C-30: queryStatus", "REST / JSON")
+Rel(unknown_resolver, payment, "C-31: applyResult")
+Rel(core_scheduler, unknown_resolver, "C-32: runDue (due re-query tick)")
+Rel(payment, unknown_resolver, "C-75: scheduleRequery(paymentRef)")
+Rel(unknown_resolver, cs_core_db, "C-76: Retry state", "SQL")
+Rel(cs_broker, result_listener, "C-33: Async biller results", "Kafka")
+Rel(result_listener, payment, "C-34: applyResult")
+
+' Runtime configuration (FR-24) and audit
+Rel(core_api, fees, "C-79: editFeeRules, editPromotion")
+Rel(core_api, fraud, "C-80: updateLimits")
+Rel(fees, audit, "C-81: record", "REST / JSON")
+Rel(fraud, audit, "C-82: record", "REST / JSON")
+
+' S4
+Rel(fraud, blocked_check, "C-35: apply")
+Rel(fraud, limit_check, "C-36: apply")
+Rel(fraud, velocity_check, "C-37: apply")
+Rel(blocked_check, accounts, "C-38: isBlocked", "REST / JSON")
+Rel(limit_check, accounts, "C-39: getTier", "REST / JSON")
+Rel(limit_check, cs_core_db, "C-40: Daily total, limit config", "SQL")
+Rel(velocity_check, cs_redis, "C-41: Increment counter", "Redis protocol")
+Rel(velocity_check, accounts, "C-42: blockAccount", "REST / JSON")
+
+' S5 (core part)
+Rel(core_api, catalog, "C-43: listBillers, getFields, upsert, disable", "REST / JSON")
+Rel(catalog, cs_core_db, "C-44: Catalog", "SQL")
+Rel(catalog, audit, "C-45: record", "REST / JSON")
+
+' S6 (core part)
+Rel(core_scheduler, outbox, "C-77: Poll tick")
+Rel(outbox, cs_core_db, "C-58: Reads pending events by global sequence_no; commits publish checkpoint", "SQL")
+Rel(outbox, cs_broker, "C-59: Publishes events in sequence_no order (at-least-once)", "Kafka")
+
+@enduml

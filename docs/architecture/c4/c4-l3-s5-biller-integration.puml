@@ -1,0 +1,46 @@
+@startuml c4-l3-s5-biller-integration
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Component Diagram (C4 Level 3) - S5 Biller Integration
+
+Container_Ext(ih_core, "S3 Payment Orchestration", "NestJS service", "Payment Processing, Unknown Resolver")
+Container_Ext(ih_gateway, "S1 Access & Security Gateway", "NestJS service", "Forwards verified callbacks (Webhook Ingress)")
+ContainerQueue_Ext(ih_broker, "Kafka", "Event log", "Async and batch results")
+ContainerDb_Ext(ih_redis, "Cache", "Redis", "Processed callback ids")
+
+System_Ext(ih_electroco, "ElectroCo", "REST/JSON, immediate response")
+System_Ext(ih_aquaco, "AquaCo", "SOAP-style XML over HTTP")
+System_Ext(ih_topupnet, "TopUpNet", "REST/JSON, async callbacks")
+System_Ext(ih_netco, "NetCo", "Daily CSV batch")
+
+Container_Boundary(ih_hub, "S5 Biller Integration") {
+    Component(router, "Biller Integration Router", "REST controllers", "[S5] Picks the biller client and runs each call through the guard")
+    Component(guard, "Resilience Guard", "Module", "[S5] Per-biller timeout, connection pool, circuit breaker")
+    Component(electro_client, "ElectroCo Client", "REST/JSON client", "[S5] Immediate request; bill or error object")
+    Component(aqua_client, "AquaCo Client", "XML client", "[S5] Validates first, then pays the exact amount")
+    Component(topup_client, "TopUpNet Client", "REST/JSON client + listener", "[S5] Non-blocking submission; result by callback; ignores duplicates")
+    Component(net_client, "NetCo Batch Client", "CSV file client", "[S5] Collects the day's requests; sends one file on schedule")
+    Component(hub_scheduler, "Batch Scheduler", "Timer", "[S5] Triggers the daily NetCo submission and result pickup")
+}
+
+Rel(ih_core, router, "C-26, C-30: inquire, pay, queryStatus", "REST / JSON")
+Rel(ih_gateway, router, "C-09: handleCallback", "REST / JSON")
+
+Rel(router, guard, "C-46: execute")
+Rel(router, electro_client, "C-47: dispatch")
+Rel(router, aqua_client, "C-48: dispatch")
+Rel(router, topup_client, "C-49: dispatch")
+Rel(router, net_client, "C-50: enqueue")
+Rel(hub_scheduler, net_client, "C-83: submitBatch, processResultFile")
+
+Rel(electro_client, ih_electroco, "C-51: Inquiry and payment", "REST / JSON")
+Rel(aqua_client, ih_aquaco, "C-52: Validate, then pay", "SOAP-style XML / HTTP")
+Rel(topup_client, ih_topupnet, "C-53: Payment requests", "REST / JSON (async)")
+Rel(topup_client, ih_redis, "C-54: Callback ids", "Redis protocol")
+Rel(topup_client, ih_broker, "C-55: Final result", "Kafka")
+Rel(net_client, ih_netco, "C-56: Daily batch file", "CSV file")
+Rel(net_client, ih_broker, "C-57: Batch result", "Kafka")
+
+@enduml

@@ -1,0 +1,312 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["public", "s5_biller"]
+}
+
+enum BillerProtocol {
+  REST_JSON
+  SOAP_XML
+  ASYNC_REST
+  CSV_BATCH
+
+  @@schema("s5_biller")
+}
+
+enum SettlementCycle {
+  REAL_TIME
+  BATCH
+
+  @@schema("s5_biller")
+}
+
+enum FieldDataType {
+  STRING
+  NUMBER
+  PHONE
+
+  @@schema("s5_biller")
+}
+
+enum BillerCallDirection {
+  INQUIRY
+  PAYMENT
+  STATUS_QUERY
+
+  @@schema("s5_biller")
+}
+
+enum BillerCallOutcome {
+  SUCCESS
+  REFUSAL
+  TIMEOUT
+  ERROR
+
+  @@schema("s5_biller")
+}
+
+enum BillerEventStatus {
+  RECEIVED
+  CONSUMED
+  IGNORED
+  DISCREPANCY
+
+  @@schema("s5_biller")
+}
+
+enum BatchFileStatus {
+  OPEN
+  SUBMITTED
+  RESULT_RECEIVED
+  ESCALATED
+
+  @@schema("s5_biller")
+}
+
+enum BatchItemStatus {
+  SUBMITTED
+  SUCCESS
+  FAILURE
+
+  @@schema("s5_biller")
+}
+
+model Biller {
+  billerId        String          @id @default(uuid()) @map("biller_id") @db.Uuid
+  code            String          @unique @db.VarChar(30)
+  name            String          @db.VarChar(120)
+  protocol        BillerProtocol
+  adapterKey      String          @map("adapter_key") @db.VarChar(60)
+  enabled         Boolean         @default(true)
+  timeoutMs       Int             @map("timeout_ms")
+  settlementCycle SettlementCycle @map("settlement_cycle")
+  webhookSecret   String?         @map("webhook_secret") @db.VarChar(128)
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  services           BillerService[]
+  billerCalls        BillerCall[]
+  billerEvents       BillerEvent[]
+  batchFiles         BatchFile[]
+
+  @@map("biller")
+  @@schema("s5_biller")
+}
+
+model BillerService {
+  serviceId String  @id @default(uuid()) @map("service_id") @db.Uuid
+  billerId  String  @map("biller_id") @db.Uuid
+  code      String  @db.VarChar(40)
+  name      String  @db.VarChar(120)
+  enabled   Boolean @default(true)
+
+  biller      Biller              @relation(fields: [billerId], references: [billerId])
+  inputFields ServiceInputField[]
+
+  @@unique([billerId, code])
+  @@map("biller_service")
+  @@schema("s5_biller")
+}
+
+model ServiceInputField {
+  fieldId         String        @id @default(uuid()) @map("field_id") @db.Uuid
+  serviceId       String        @map("service_id") @db.Uuid
+  fieldName       String        @map("field_name") @db.VarChar(60)
+  dataType        FieldDataType @map("data_type")
+  required        Boolean
+  validationRegex String?       @map("validation_regex") @db.VarChar(255)
+  displayOrder    Int           @map("display_order")
+
+  service BillerService @relation(fields: [serviceId], references: [serviceId])
+
+  @@unique([serviceId, fieldName])
+  @@map("service_input_field")
+  @@schema("s5_biller")
+}
+
+model BillerCall {
+  callId            String              @id @default(uuid()) @map("call_id") @db.Uuid
+  paymentRef        String?             @map("payment_ref") @db.VarChar(40)
+  billerId          String              @map("biller_id") @db.Uuid
+  direction         BillerCallDirection
+  externalReference String?             @map("external_reference") @db.VarChar(80)
+  requestHash       String?             @map("request_hash") @db.Char(64)
+  responseHash      String?             @map("response_hash") @db.Char(64)
+  outcome           BillerCallOutcome?
+  attemptedAt       DateTime            @map("attempted_at")
+  latencyMs         Int?                @map("latency_ms")
+
+  biller  Biller   @relation(fields: [billerId], references: [billerId])
+
+  @@map("biller_call")
+  @@schema("s5_biller")
+}
+
+model BillerEvent {
+  billerId            String            @map("biller_id") @db.Uuid
+  eventId             String            @map("event_id") @db.VarChar(80)
+  nonce               String            @unique @db.VarChar(80)
+  payloadHash         String            @map("payload_hash") @db.Char(64)
+  paymentRef          String?           @map("payment_ref") @db.VarChar(40)
+  eventAt             DateTime          @map("event_at")
+  signatureVerifiedAt DateTime?         @map("signature_verified_at")
+  status              BillerEventStatus
+  receivedAt          DateTime          @default(now()) @map("received_at")
+  consumedAt          DateTime?         @map("consumed_at")
+
+  biller  Biller   @relation(fields: [billerId], references: [billerId])
+
+  @@id([billerId, eventId])
+  @@index([paymentRef, status])
+  @@index([status, receivedAt])
+  @@map("biller_event")
+  @@schema("s5_biller")
+}
+
+model BatchFile {
+  batchId          String          @id @default(uuid()) @map("batch_id") @db.Uuid
+  billerId         String          @map("biller_id") @db.Uuid
+  fileName         String          @map("file_name") @db.VarChar(120)
+  businessDate     DateTime        @map("business_date") @db.Date
+  checksum         String          @db.Char(64)
+  submittedAt      DateTime?       @map("submitted_at")
+  resultReceivedAt DateTime?       @map("result_received_at")
+  status           BatchFileStatus
+
+  biller Biller      @relation(fields: [billerId], references: [billerId])
+  items  BatchItem[]
+
+  @@map("batch_file")
+  @@schema("s5_biller")
+}
+
+model BatchItem {
+  batchItemId      String          @id @default(uuid()) @map("batch_item_id") @db.Uuid
+  batchId          String          @map("batch_id") @db.Uuid
+  paymentRef       String          @unique @map("payment_ref") @db.VarChar(40)
+  rowStatus        BatchItemStatus @map("row_status")
+  resultCode       String?         @map("result_code") @db.VarChar(40)
+  resultReceivedAt DateTime?       @map("result_received_at")
+
+  batch   BatchFile @relation(fields: [batchId], references: [batchId])
+
+  @@map("batch_item")
+  @@schema("s5_biller")
+}
+
+enum ActorType {
+  CUSTOMER
+  AGENT
+  STAFF
+  SYSTEM
+
+  @@schema("s5_biller")
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+  FAILED
+
+  @@schema("s5_biller")
+}
+
+enum IdempotencyStatus {
+  IN_FLIGHT
+  COMPLETED
+
+  @@schema("s5_biller")
+}
+
+enum ArchiveStatus {
+  PENDING
+  EXPORTED
+
+  @@schema("s5_biller")
+}
+
+/// Transactional outbox owned by S5; written in the same local transaction as the callback intake.
+model OutboxEvent {
+  eventId       String       @id @default(uuid()) @map("event_id") @db.Uuid
+  sequenceNo    BigInt       @unique @default(autoincrement()) @map("sequence_no")
+  eventType     String       @map("event_type") @db.VarChar(60)
+  aggregateType String       @map("aggregate_type") @db.VarChar(60)
+  aggregateId   String       @map("aggregate_id") @db.VarChar(60)
+  payload       Json
+  occurredAt    DateTime     @map("occurred_at")
+  publishedAt   DateTime?    @map("published_at")
+  status        OutboxStatus
+  attempts      Int          @default(0)
+
+  @@index([status, sequenceNo])
+  @@index([status, occurredAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_event")
+  @@schema("s5_biller")
+}
+
+/// Claimed before work and completed in the same local transaction as the effect.
+model IdempotencyRecord {
+  idempotencyId    String            @id @default(uuid()) @map("idempotency_id") @db.Uuid
+  actorType        ActorType         @map("actor_type")
+  actorId          String            @map("actor_id") @db.Uuid
+  endpoint         String            @db.VarChar(80)
+  idempotencyKey   String            @map("idempotency_key") @db.VarChar(120)
+  payloadHash      String            @map("payload_hash") @db.Char(64)
+  responseSnapshot Json?             @map("response_snapshot")
+  responseStatus   Int?              @map("response_status")
+  status           IdempotencyStatus
+  startedAt        DateTime          @map("started_at")
+  completedAt      DateTime?         @map("completed_at")
+  retentionUntil   DateTime          @map("retention_until")
+
+  @@unique([actorType, actorId, endpoint, idempotencyKey])
+  @@index([status, startedAt])
+  @@index([retentionUntil])
+  @@map("idempotency_record")
+  @@schema("s5_biller")
+}
+
+/// Manifest commits before the exported rows are deleted.
+model ArchiveManifest {
+  manifestId String        @id @default(uuid()) @map("manifest_id") @db.Uuid
+  tableName  String        @map("table_name") @db.VarChar(80)
+  rangeStart DateTime      @map("range_start")
+  rangeEnd   DateTime      @map("range_end")
+  rowCount   Int           @map("row_count")
+  objectKey  String        @map("object_key") @db.VarChar(255)
+  sha256     String        @db.Char(64)
+  status     ArchiveStatus
+  exportedAt DateTime?     @map("exported_at")
+  createdAt  DateTime      @default(now()) @map("created_at")
+
+  @@index([tableName, rangeStart, rangeEnd])
+  @@map("archive_manifest")
+  @@schema("s5_biller")
+}
+
+/// Each service writes its own audit row in its own schema and local transaction.
+model AuditRecord {
+  auditId        String    @id @default(uuid()) @map("audit_id") @db.Uuid
+  actorType      ActorType @map("actor_type")
+  actorId        String    @map("actor_id") @db.Uuid
+  actorLabel     String    @map("actor_label") @db.VarChar(80)
+  action         String    @db.VarChar(80)
+  entityType     String    @map("entity_type") @db.VarChar(60)
+  entityId       String    @map("entity_id") @db.VarChar(60)
+  paymentRef     String?   @map("payment_ref") @db.VarChar(40)
+  reason         String?   @db.VarChar(255)
+  occurredAt     DateTime  @map("occurred_at")
+  retentionUntil DateTime  @map("retention_until")
+
+  @@index([paymentRef, occurredAt])
+  @@index([actorType, actorId, occurredAt])
+  @@index([retentionUntil])
+  @@map("audit_record")
+  @@schema("s5_biller")
+}

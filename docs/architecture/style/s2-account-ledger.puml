@@ -3,18 +3,20 @@
 LAYOUT_WITH_LEGEND()
 title S2 - Account & Ledger Subsystem
 
-Container_Ext(gateway, "API Gateway", "Authorized requests")
+Container_Ext(gateway, "S1 Access & Security Gateway", "Authorized requests")
+Container_Ext(payments, "S3 Payment Orchestration", "Refund recovery credit")
 System_Ext(card, "Simulated Card Gateway", "Card top-up")
-ContainerDb_Ext(coredb, "Core Database", "ACID")
+ContainerDb_Ext(coredb, "PostgreSQL (s2_account)", "ACID")
 
-Container_Boundary(core, "PayLink Core Service") {
-  Component(api, "Core API", "REST controllers", "Routes wallet requests")
-  Component(acct, "Accounts & Wallet", "Module", "Register, tier, top-up, block, refund")
+Container_Boundary(core, "S2 Account & Ledger") {
+  Component(api, "HTTP API", "NestJS controllers", "Routes wallet requests")
+  Component(acct, "Accounts & Wallet", "Module", "Register, tier, top-up, block, refund credit")
   Component(ledger, "Ledger", "Module", "Append-only entries, hold/settle/release")
   Component(cardc, "Card Gateway Client", "Adapter", "Authorize top-up")
   Component(audit, "Audit Trail", "Module", "Who/when/why")
 }
 Rel(gateway, api, "C-05: authorized", "REST/JSON")
+Rel(payments, api, "C-18a: credit(refundRequestId)", "REST/JSON")
 Rel(api, acct, "C-18: wallet ops")
 Rel(acct, ledger, "C-10: postEntry/getBalances")
 Rel(acct, cardc, "C-11: authorizeTopUp")

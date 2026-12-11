@@ -1,0 +1,42 @@
+@startuml s5-biller-integration
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+LAYOUT_WITH_LEGEND()
+title S5 - Biller Catalog & Integration Subsystem (Style)
+
+Container_Ext(core, "S3 Payment Orchestration", "Payment/Catalog requests")
+Container_Ext(gateway, "S1 Access & Security Gateway", "Verified callbacks")
+ContainerQueue_Ext(broker, "Kafka", "Async/batch results")
+ContainerDb_Ext(coredb, "PostgreSQL (s5_biller)", "Catalog, dedup IDs")
+ContainerDb_Ext(redis, "Cache", "Callback dedup fast path")
+System_Ext(electroco, "ElectroCo", "REST/JSON")
+System_Ext(aquaco, "AquaCo", "SOAP-style XML")
+System_Ext(topupnet, "TopUpNet", "REST + callback")
+System_Ext(netco, "NetCo", "CSV batch")
+
+Container_Boundary(hub, "S5 Biller Integration") {
+  Component(router, "Biller Integration Router", "NestJS controllers", "Select adapter, route calls")
+  Component(guard, "Resilience Guard", "Component", "Timeout/pool/circuit breaker")
+  Component(elec, "ElectroCo Adapter", "Adapter", "Inquiry/pay/status")
+  Component(aqua, "AquaCo Adapter", "Adapter", "Validate then pay")
+  Component(topup, "TopUpNet Adapter", "Adapter", "Async pay/callback/status")
+  Component(net, "NetCo Batch Adapter", "Adapter", "Batch enqueue/submit/result")
+  Component(sched, "Batch Scheduler", "Worker", "Daily submit/result pickup")
+}
+
+Rel(core, router, "C-26/C-30: inquire/pay/status", "REST/JSON")
+Rel(gateway, router, "C-09: handleCallback", "REST/JSON")
+Rel(router, guard, "C-46: execute")
+Rel(router, elec, "C-47 dispatch")
+Rel(router, aqua, "C-48 dispatch")
+Rel(router, topup, "C-49 dispatch")
+Rel(router, net, "C-50 enqueue")
+Rel(elec, electroco, "C-51", "REST/JSON")
+Rel(aqua, aquaco, "C-52", "XML/HTTP")
+Rel(topup, topupnet, "C-53", "REST/JSON")
+Rel(topup, coredb, "C-54 dedup", "SQL")
+Rel(topup, redis, "C-54 fast path", "Redis")
+Rel(topup, broker, "C-55 result", "Kafka")
+Rel(net, netco, "C-56 batch file", "CSV")
+Rel(net, broker, "C-57 result", "Kafka")
+Rel(sched, net, "C-83 submit/pickup")
+@enduml

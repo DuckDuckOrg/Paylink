@@ -1,0 +1,147 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+
+enum ActorType {
+  CUSTOMER
+  AGENT
+  STAFF
+  SYSTEM
+
+  @@schema("s1_access")
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["public", "s1_access"]
+}
+
+
+
+model User {
+  id               String    @id
+  name             String
+  email            String    @unique
+  emailVerified    Boolean   @default(false)
+  image            String?
+  createdAt        DateTime
+  updatedAt        DateTime
+  role             String?
+  banned           Boolean?  @default(false)
+  banReason        String?
+  banExpires       DateTime?
+  twoFactorEnabled Boolean?  @default(false)
+
+  sessions   Session[]
+  accounts   Account[]
+  twoFactors TwoFactor[]
+
+  @@map("user")
+  @@schema("s1_access")
+}
+
+model Session {
+  id             String   @id
+  expiresAt      DateTime
+  token          String   @unique
+  createdAt      DateTime
+  updatedAt      DateTime
+  ipAddress      String?
+  userAgent      String?
+  userId         String
+  impersonatedBy String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+  @@schema("s1_access")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime
+  updatedAt             DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("account")
+  @@schema("s1_access")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime
+  updatedAt  DateTime
+
+  @@index([identifier])
+  @@map("verification")
+  @@schema("s1_access")
+}
+
+model TwoFactor {
+  id                      String    @id
+  secret                  String
+  backupCodes             String
+  userId                  String
+  verified                Boolean?  @default(true)
+  failedVerificationCount Int?      @default(0)
+  lockedUntil             DateTime?
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([secret])
+  @@index([userId])
+  @@map("twoFactor")
+  @@schema("s1_access")
+}
+
+/// Exactly one owner per movable route. The fencing token increases on takeover.
+model ServiceLease {
+  name         String   @id @db.VarChar(40)
+  owner        String   @db.VarChar(40)
+  fencingToken BigInt   @default(0) @map("fencing_token")
+  expiresAt    DateTime @map("expires_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("service_lease")
+  @@schema("s1_access")
+}
+
+/// Each service writes its own audit row in its own schema and local transaction.
+model AuditRecord {
+  auditId        String    @id @default(uuid()) @map("audit_id") @db.Uuid
+  actorType      ActorType @map("actor_type")
+  actorId        String    @map("actor_id") @db.Uuid
+  actorLabel     String    @map("actor_label") @db.VarChar(80)
+  action         String    @db.VarChar(80)
+  entityType     String    @map("entity_type") @db.VarChar(60)
+  entityId       String    @map("entity_id") @db.VarChar(60)
+  paymentRef     String?   @map("payment_ref") @db.VarChar(40)
+  reason         String?   @db.VarChar(255)
+  occurredAt     DateTime  @map("occurred_at")
+  retentionUntil DateTime  @map("retention_until")
+
+  @@index([paymentRef, occurredAt])
+  @@index([actorType, actorId, occurredAt])
+  @@index([retentionUntil])
+  @@map("audit_record")
+  @@schema("s1_access")
+}

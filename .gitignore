@@ -22,3 +22,19 @@ npm-debug.log*
 .idea/
 .vscode/
 .DS_Store
+
+# OpenCode framework runtime (source tracked, runtime ignored)
+opencode/logs/
+opencode/node_modules/
+opencode/.cache/
+opencode/.env
+opencode/.env.*
+!opencode/.env.example
+opencode/**/.DS_Store
+
+# Generated project-local install (dogfood/validation artifact)
+opencode/
+
+# devenv / direnv
+.devenv/
+.direnv/

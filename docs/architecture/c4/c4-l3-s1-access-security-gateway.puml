@@ -3,30 +3,35 @@
 
 LAYOUT_WITH_LEGEND()
 
-title Component Diagram (C4 Level 3) - API Gateway
+title Component Diagram (C4 Level 3) - S1 Access & Security Gateway
 
 Person(gw_users, "Customer, Agent, Admin, Support", "Mobile app, agent terminal, admin and support tools")
 System_Ext(gw_topupnet, "TopUpNet", "Sends payment status callbacks")
-Container_Ext(gw_core, "PayLink Core Service", "Backend service", "Core API")
-Container_Ext(gw_recon, "Reconciliation Service", "Scheduled worker", "Authorized reports and daily totals")
-Container_Ext(gw_hub, "Biller Integration Hub", "Backend service", "Integration Hub Router")
-ContainerQueue_Ext(gw_broker, "Message Broker", "Message queue / event bus", "Events")
+Container_Ext(gw_s2, "S2 Account & Ledger", "NestJS service", "Accounts, wallet, audit")
+Container_Ext(gw_s3, "S3 Payment Orchestration", "NestJS service", "Inquiry, payment, refund")
+Container_Ext(gw_s5, "S5 Biller Integration", "NestJS service", "Biller catalog and adapters")
+Container_Ext(gw_s7, "S7 Reconciliation", "NestJS service", "Authorized reports and daily totals")
+ContainerQueue_Ext(gw_broker, "Kafka", "Event log", "Events")
 
-Container_Boundary(gw_gw, "API Gateway") {
-    Component(api_gw, "API Gateway", "Reverse proxy", "[S1] Single entry point for users and external callbacks: TLS, routing, rate limiting")
+Container_Boundary(gw_gw, "S1 Access & Security Gateway") {
+    Component(api_gw, "HTTP API", "NestJS controllers", "[S1] Single public entry point for users and external callbacks: routing, rate limiting")
     Component(auth, "Auth & RBAC", "Module", "[S1] Login, 2FA, token validation, role permission checks")
-    Component(webhook, "Webhook Ingress", "Module", "[S1] Verifies and forwards signed callbacks routed by the API Gateway")
+    Component(gateway, "Service Gateway", "Module", "[S1] Path-prefix proxy to S2-S7; refund paths always go to S3")
+    Component(webhook, "Webhook Ingress", "Module", "[S1] Verifies and forwards signed callbacks routed by the S1 HTTP API")
 }
 
 Rel(gw_users, api_gw, "C-01: All user requests", "HTTPS / JSON")
 Rel(api_gw, auth, "C-02: authenticate, authorize")
-Rel(auth, gw_core, "C-03: getAccount", "REST / JSON")
-Rel(auth, gw_broker, "C-04: Publishes OTP event", "AMQP / events")
-Rel(api_gw, gw_core, "C-05: Routes authorized requests", "REST / JSON")
-Rel(api_gw, gw_recon, "C-06: Routes authorized report and daily-total queries (admin/support)", "REST / JSON")
+Rel(auth, gw_s2, "C-03: getAccount", "REST / JSON")
+Rel(auth, gw_broker, "C-04: Publishes OTP event", "Kafka")
+Rel(api_gw, gateway, "C-05: forward authorized request")
+Rel(gateway, gw_s2, "Route account, wallet and refund-credit paths", "REST / JSON")
+Rel(gateway, gw_s3, "Route payment, inquiry, refund and admin paths", "REST / JSON")
+Rel(gateway, gw_s5, "Route biller paths", "REST / JSON")
+Rel(gateway, gw_s7, "Route reconciliation paths", "REST / JSON")
 Rel(gw_topupnet, api_gw, "C-07: Signed status callback", "HTTPS Webhook")
 Rel(api_gw, webhook, "C-78: receiveCallback")
 Rel(webhook, auth, "C-08: Verify signature")
-Rel(webhook, gw_hub, "C-09: handleCallback", "REST / JSON")
+Rel(webhook, gw_s5, "C-09: handleCallback", "REST / JSON")
 
 @enduml

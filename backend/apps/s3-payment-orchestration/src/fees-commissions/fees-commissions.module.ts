@@ -1,0 +1,37 @@
+import { Module } from '@nestjs/common';
+import { CommissionCalculator } from './commission-calculator.service';
+import { FeeCalculator } from './fee-calculator.service';
+import { FeeRuleVersioningService } from './fee-rule-versioning-service.service';
+import { FeesCommissionsController } from './fees-commissions.controller';
+import { FeesCommissionsService } from './fees-commissions.service';
+import { FlatFeeStrategy } from './flat-fee-strategy.service';
+import { PercentWithFloorStrategy } from './percent-with-floor-strategy.service';
+import { FeesCommissionsPort } from './ports/fees-commissions-port.port';
+import { PromotionPolicy } from './promotion-policy.service';
+import { QuoteFactory } from './quote-factory.service';
+import { PrismaQuoteRepository, QuoteRepository } from './repositories/quote.repository';
+import { RoundingPolicy } from './rounding-policy.service';
+import { TieredFeeStrategy } from './tiered-fee-strategy.service';
+import { ZeroFeeStrategy } from './zero-fee-strategy.service';
+
+@Module({
+  controllers: [FeesCommissionsController],
+  providers: [
+    { provide: QuoteRepository, useClass: PrismaQuoteRepository },
+    PrismaQuoteRepository,
+    FeesCommissionsService,
+    FeeCalculator,
+    FeeRuleVersioningService,
+    FlatFeeStrategy,
+    PercentWithFloorStrategy,
+    TieredFeeStrategy,
+    ZeroFeeStrategy,
+    QuoteFactory,
+    RoundingPolicy,
+    CommissionCalculator,
+    PromotionPolicy,
+    FeesCommissionsPort,
+  ],
+  exports: [QuoteRepository],
+})
+export class FeesCommissionsModule {}

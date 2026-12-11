@@ -1,0 +1,372 @@
+@startuml S3_Fees_Commissions_Class_Diagram
+title S3 - Fees & Commissions Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S3 :: Fees & Commissions" {
+  package "Boundary" {
+    class FeesCommissionsController <<controller>> {
+      -fees: FeesCommissionsService
+      +quote(billerId: UUID, amount: Money, date: Instant): Promise<QuoteView>
+      +listFeeRules(billerId: UUID): Promise<List<FeeRuleView>>
+      +createFeeRule(command: CreateFeeRuleCommand, stepUpToken: String, idempotencyKey: String): Promise<FeeRuleView>
+      +listPromotions(billerId: UUID): Promise<List<PromotionView>>
+      +createPromotion(command: CreatePromotionCommand, stepUpToken: String, idempotencyKey: String): Promise<PromotionView>
+      +updatePromotion(promotionId: UUID, command: UpdatePromotionCommand, stepUpToken: String): Promise<PromotionView>
+    }
+  }
+
+  package "Application" {
+    class FeesCommissionsService <<service>> {
+      -fees: FeeCalculator
+      -promotions: PromotionPolicy
+      -quotes: QuoteFactory
+      -commissions: CommissionCalculator
+      -versions: FeeRuleVersioningService
+      -audit: AuditTrailPort
+      +quote(billerId: UUID, amount: Money, date: Instant): Promise<Quote>
+      +calculateCommission(fee: Money, agentId: UUID): Promise<Money>
+      +editFeeRules(rules: List<FeeRule>): Promise<List<FeeRule>>
+      +editPromotion(promo: Promotion): Promise<Promotion>
+      +listFeeRules(billerId: UUID): Promise<List<FeeRule>>
+      +listPromotions(billerId: UUID): Promise<List<Promotion>>
+    }
+
+    class FeeCalculator <<service>> {
+      -rules: FeeRuleRepository
+      -promotions: PromotionPolicy
+      -rounding: RoundingPolicy
+      +calculate(billerId: UUID, amount: Money, date: Instant): Promise<FeeCalculation>
+    }
+
+    class FeeFormulaStrategy <<interface>> {
+      +supports(type: FeeFormulaType): Boolean
+      +calculate(rule: FeeRule, amount: Money): Money
+    }
+
+    class FlatFeeStrategy <<service>> {
+      +supports(type: FeeFormulaType): Boolean
+      +calculate(rule: FeeRule, amount: Money): Money
+    }
+
+    class PercentWithFloorStrategy <<service>> {
+      +supports(type: FeeFormulaType): Boolean
+      +calculate(rule: FeeRule, amount: Money): Money
+    }
+
+    class TieredFeeStrategy <<service>> {
+      +supports(type: FeeFormulaType): Boolean
+      +calculate(rule: FeeRule, amount: Money): Money
+    }
+
+    class ZeroFeeStrategy <<service>> {
+      +supports(type: FeeFormulaType): Boolean
+      +calculate(rule: FeeRule, amount: Money): Money
+    }
+
+    class PromotionPolicy <<service>> {
+      -promotions: PromotionRepository
+      -clock: Clock
+      +activePromotion(billerId: UUID, date: Instant): Promise<Promotion>
+      +isActive(promotion: Promotion, date: Instant): Boolean
+    }
+
+    class QuoteFactory <<service>> {
+      -rounding: RoundingPolicy
+      +create(billerId: UUID, amount: Money, fee: Money, rule: FeeRule, promo: Promotion): Quote
+    }
+
+    class CommissionCalculator <<service>> {
+      -rate: Decimal
+      +calculate(fee: Money, agentId: UUID): Money
+      +reverse(fee: Money, agentId: UUID): Money
+    }
+
+    class FeeRuleVersioningService <<service>> {
+      -fees: FeeRuleRepository
+      -audit: AuditTrailPort
+      +createVersion(command: CreateFeeRuleCommand): Promise<FeeRule>
+      +effectiveRule(billerId: UUID, date: Instant): Promise<FeeRule>
+    }
+
+    class RoundingPolicy <<service>> {
+      +roundHalfUp(amount: Money): Money
+    }
+  }
+
+  package "Domain" {
+    class FeeRule <<entity>> {
+      +feeRuleId: UUID
+      +billerId: UUID
+      +version: Int
+      +formulaType: FeeFormulaType
+      +flatAmountEgp: Money
+      +rateBps: Int
+      +minFeeEgp: Money
+      +maxFeeEgp: Money
+      +tierThresholdEgp: Money
+      +effectiveFrom: Instant
+      +effectiveTo: Instant
+      +createdByStaffId: UUID
+    }
+
+    class Promotion <<entity>> {
+      +promotionId: UUID
+      +billerId: UUID
+      +name: String
+      +startsAt: Instant
+      +endsAt: Instant
+      +feeOverrideEgp: Money
+      +status: PromotionStatus
+      +createdByStaffId: UUID
+    }
+
+    class Quote <<entity>> {
+      +quoteId: UUID
+      +customerId: UUID
+      +billerServiceId: UUID
+      +feeRuleId: UUID
+      +feeRuleVersion: Int
+      +promotionId: UUID
+      +amountEgp: Money
+      +feeEgp: Money
+      +totalEgp: Money
+      +currency: String
+      +payloadHash: String
+      +createdAt: Instant
+      +expiresAt: Instant
+      +consumedAt: Instant
+    }
+
+    class AgentCommission <<entity>> {
+      +commissionId: UUID
+      +agentId: UUID
+      +paymentRef: String
+      +feeEgp: Money
+      +commissionEgp: Money
+      +status: CommissionStatus
+      +ledgerTransactionId: UUID
+      +createdAt: Instant
+    }
+
+    class FeeCalculation <<value object>> {
+      +fee: Money
+      +effectiveRule: FeeRule
+      +promotion: Promotion
+    }
+
+    class Money <<value object>> {
+      +amount: Decimal
+      +currency: String
+      +add(other: Money): Money
+      +subtract(other: Money): Money
+      +multiply(factor: Decimal): Money
+      +roundHalfUp(): Money
+    }
+
+    class CreateFeeRuleCommand <<dto>> {
+      +billerId: UUID
+      +formulaType: FeeFormulaType
+      +flatAmountEgp: Money
+      +rateBps: Int
+      +minFeeEgp: Money
+      +maxFeeEgp: Money
+      +tierThresholdEgp: Money
+      +effectiveFrom: Instant
+      +effectiveTo: Instant
+    }
+
+    class CreatePromotionCommand <<dto>> {
+      +billerId: UUID
+      +name: String
+      +startsAt: Instant
+      +endsAt: Instant
+      +feeOverrideEgp: Money
+    }
+
+    class UpdatePromotionCommand <<dto>> {
+      +status: PromotionStatus
+      +startsAt: Instant
+      +endsAt: Instant
+      +feeOverrideEgp: Money
+    }
+
+    class FeeRuleView <<value object>> {
+      +feeRuleId: UUID
+      +billerId: UUID
+      +version: Int
+      +formulaType: FeeFormulaType
+      +effectiveFrom: Instant
+      +effectiveTo: Instant
+    }
+
+    class PromotionView <<value object>> {
+      +promotionId: UUID
+      +billerId: UUID
+      +name: String
+      +status: PromotionStatus
+      +startsAt: Instant
+      +endsAt: Instant
+    }
+
+    class QuoteView <<value object>> {
+      +quoteId: UUID
+      +amountEgp: Money
+      +feeEgp: Money
+      +totalEgp: Money
+      +feeRuleVersion: Int
+      +promotionId: UUID
+      +expiresAt: Instant
+    }
+
+    enum FeeFormulaType {
+      FLAT
+      PERCENT_WITH_FLOOR
+      TIERED
+      ZERO
+    }
+
+    enum PromotionStatus {
+      SCHEDULED
+      ACTIVE
+      ENDED
+      DISABLED
+    }
+
+    enum CommissionStatus {
+      ACCRUED
+      REVERSED
+    }
+  }
+
+  package "Ports" {
+    interface FeeRuleRepository <<port>> {
+      +save(rule: FeeRule): Promise<FeeRule>
+      +findById(feeRuleId: UUID): Promise<FeeRule>
+      +findEffective(billerId: UUID, date: Instant): Promise<FeeRule>
+      +findByBiller(billerId: UUID): Promise<List<FeeRule>>
+    }
+
+    interface PromotionRepository <<port>> {
+      +save(promotion: Promotion): Promise<Promotion>
+      +findById(promotionId: UUID): Promise<Promotion>
+      +findActive(billerId: UUID, date: Instant): Promise<Promotion>
+      +findByBiller(billerId: UUID): Promise<List<Promotion>>
+    }
+
+    interface QuoteRepository <<port>> {
+      +save(quote: Quote): Promise<Quote>
+      +findById(quoteId: UUID): Promise<Quote>
+    }
+
+    interface AgentCommissionRepository <<port>> {
+      +save(commission: AgentCommission): Promise<AgentCommission>
+      +findByPayment(paymentRef: String): Promise<List<AgentCommission>>
+    }
+
+    interface AuditTrailPort <<port>> {
+      +record(actor: AuthPrincipal, action: String, reason: String, entity: String): Promise<void>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaFeeRuleRepository <<repository>> {
+      -prisma: PrismaService
+      +save(rule: FeeRule): Promise<FeeRule>
+      +findById(feeRuleId: UUID): Promise<FeeRule>
+      +findEffective(billerId: UUID, date: Instant): Promise<FeeRule>
+      +findByBiller(billerId: UUID): Promise<List<FeeRule>>
+    }
+
+    class PrismaPromotionRepository <<repository>> {
+      -prisma: PrismaService
+      +save(promotion: Promotion): Promise<Promotion>
+      +findById(promotionId: UUID): Promise<Promotion>
+      +findActive(billerId: UUID, date: Instant): Promise<Promotion>
+      +findByBiller(billerId: UUID): Promise<List<Promotion>>
+    }
+
+    class PrismaQuoteRepository <<repository>> {
+      -prisma: PrismaService
+      +save(quote: Quote): Promise<Quote>
+      +findById(quoteId: UUID): Promise<Quote>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class "PostgreSQL (s3_payment)" as CoreDatabase <<external>> {
+    +insertFeeRule(rule: FeeRule): FeeRule
+    +insertPromotion(promotion: Promotion): Promotion
+  }
+
+  class AuditTrail <<external>> {
+    +record(actor: AuthPrincipal, action: String, reason: String, entity: String): void
+  }
+
+  class PaymentProcessing <<external>> {
+    +quote(billerId: UUID, amount: Money, date: Instant): Quote
+    +calculateCommission(fee: Money, agentId: UUID): Money
+  }
+}
+
+FeesCommissionsController --> FeesCommissionsService
+FeesCommissionsService --> FeeCalculator
+FeesCommissionsService --> PromotionPolicy
+FeesCommissionsService --> QuoteFactory
+FeesCommissionsService --> CommissionCalculator
+FeesCommissionsService --> FeeRuleVersioningService
+FeesCommissionsService --> AuditTrailPort
+
+FeeCalculator --> FeeRuleRepository
+FeeCalculator --> PromotionPolicy
+FeeCalculator --> RoundingPolicy
+FeeCalculator --> FeeFormulaStrategy
+FeeFormulaStrategy <|.. FlatFeeStrategy
+FeeFormulaStrategy <|.. PercentWithFloorStrategy
+FeeFormulaStrategy <|.. TieredFeeStrategy
+FeeFormulaStrategy <|.. ZeroFeeStrategy
+
+PromotionPolicy --> PromotionRepository
+QuoteFactory --> RoundingPolicy
+FeeRuleVersioningService --> FeeRuleRepository
+FeeRuleVersioningService --> AuditTrailPort
+CommissionCalculator ..> AgentCommission
+
+FeeRuleRepository <|.. PrismaFeeRuleRepository
+PromotionRepository <|.. PrismaPromotionRepository
+QuoteRepository <|.. PrismaQuoteRepository
+
+PrismaFeeRuleRepository --> CoreDatabase
+PrismaPromotionRepository --> CoreDatabase
+AuditTrailPort ..> AuditTrail
+FeesCommissionsService ..> PaymentProcessing
+
+FeeRule *-- FeeFormulaType
+Promotion *-- PromotionStatus
+AgentCommission *-- CommissionStatus
+FeeCalculation *-- FeeRule
+FeeCalculation *-- Promotion
+
+note right of FeesCommissionsService
+  FR-16, FR-17, FR-24 / requirements 2.6
+  Fees are versioned per biller. An inquiry locks
+  the fee-rule version and promotion ID for five
+  minutes. Admin edits affect only later quotes.
+  Active promotion makes the whole window zero fee.
+  Rounding is half-up once, at quote time.
+  Agent commission is 40% of the collected service
+  fee, accrued on Completed and reversed on refund.
+  A zero-fee promotion yields zero commission.
+  API tag: "S3 Fees & Commissions" — docs/api/api-endpoints.md
+end note
+
+@enduml

@@ -3,14 +3,14 @@
 
 LAYOUT_WITH_LEGEND()
 
-title Component Diagram (C4 Level 3) - Reconciliation Service
+title Component Diagram (C4 Level 3) - S7 Reconciliation
 
-Container_Ext(rc_gateway, "API Gateway", "Reverse proxy", "Authorized report and totals queries (admin/support)")
+Container_Ext(rc_gateway, "S1 Access & Security Gateway", "NestJS service", "Authorized report and totals queries (admin/support)")
 System_Ext(rc_settlement_files, "Settlement Files", "Daily files listing payments received by billers")
-ContainerDb_Ext(rc_core_db, "Core Database", "Relational DB (ACID)", "Recorded payments (read-only)")
-ContainerDb_Ext(rc_recon_db, "Reconciliation Store", "Relational DB / file store", "Settlement records, discrepancy reports")
+ContainerDb_Ext(rc_core_db, "PostgreSQL (s3_payment, s2_account)", "Read-only for S7", "Recorded payments, fees, commissions, failures")
+ContainerDb_Ext(rc_recon_db, "PostgreSQL (s7_recon)", "Owned by S7", "Settlement records, reconciliation runs, discrepancies")
 
-Container_Boundary(rc_recon, "Reconciliation Service") {
+Container_Boundary(rc_recon, "S7 Reconciliation") {
     Component(importer, "Settlement File Importer", "Scheduled job", "[S7] Ingests and parses daily settlement files")
     Component(engine, "Reconciliation Engine", "Module", "[S7] Compares settlement lines with recorded payments; flags differences")
     Component(report, "Report Generator", "Module", "[S7] Produces the reconciliation report")
@@ -22,10 +22,10 @@ Rel(rc_settlement_files, importer, "C-68: Daily settlement file", "File")
 Rel(recon_scheduler, importer, "C-84: Nightly run")
 Rel(importer, rc_recon_db, "C-69: Settlement data", "SQL")
 Rel(importer, engine, "C-70: reconcile(date, billerId)")
-Rel(engine, rc_core_db, "C-71: Reads recorded payments", "SQL (read-only)")
+Rel(engine, rc_core_db, "C-71: Reads recorded payments", "SQL (read-only, s3_payment)")
 Rel(engine, rc_recon_db, "C-72: Flagged differences", "SQL")
 Rel(report, rc_recon_db, "C-73: Report data", "SQL")
-Rel(analytics, rc_core_db, "C-74: Daily totals", "SQL (read-only)")
+Rel(analytics, rc_core_db, "C-74: Daily totals", "SQL (read-only, s2_account + s3_payment)")
 Rel(rc_gateway, report, "C-06: Authorized report queries (admin/support)", "REST / JSON")
 Rel(rc_gateway, analytics, "C-06: Authorized daily-total queries (admin/support)", "REST / JSON")
 

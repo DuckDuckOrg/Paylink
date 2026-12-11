@@ -1,9 +1,42 @@
 name: paylink
 
-# Infrastructure is deliberately independent of core-service: rebuilding or
-# restarting the app with `--no-deps` leaves these containers (and their data
-# volumes) untouched. All service-to-service traffic uses the named network
-# below, so it can be inspected/attached without touching the default network.
+# Seven independently deployable services, each built from its own Dockerfile.
+# `docker compose up` runs the whole set on one host; a single service can be
+# deployed on its own with `docker compose up s3` (or its image alone).
+# S1 is the only service publishing a host port by default.
+
+x-app-env: &app-env
+  NODE_ENV: production
+  PORT: 3000
+  REDIS_URL: redis://redis:6379
+  KAFKA_BROKERS: kafka:9092
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in docker/.env}
+  BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+  ARCJET_KEY: ${ARCJET_KEY:-}
+  ARCJET_MODE: ${ARCJET_MODE:-DRY_RUN}
+  SERVICE_VERSION: ${PAYLINK_TAG:-local}
+  S1_URL: http://s1-access-security:3000
+  S2_URL: http://s2-account-ledger:3000
+  S3_URL: http://s3-payment-orchestration:3000
+  S4_URL: http://s4-fraud-risk:3000
+  S5_URL: http://s5-biller-integration:3000
+  S6_URL: http://s6-notification:3000
+  S7_URL: http://s7-reconciliation:3000
+  # Movable refund route ownership; the non-owner answers 503.
+
+x-healthcheck: &healthcheck
+  test:
+    - CMD
+    - node
+    - -e
+    - "fetch('http://localhost:3000/api/v1/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 15s
+
+x-database-url: &database-url postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@postgres:5432/${POSTGRES_DB:-paylink}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -13,75 +46,403 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paylink}
       POSTGRES_DB: ${POSTGRES_DB:-paylink}
     ports:
-      - '5432:5432'
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     networks:
       - paylink-net
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-paylink} -d ${POSTGRES_DB:-paylink}']
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-paylink} -d ${POSTGRES_DB:-paylink}",
+        ]
       interval: 5s
       timeout: 3s
       retries: 12
       start_period: 5s
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     restart: unless-stopped
-    command: ['redis-server', '--appendonly', 'yes']
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - '6379:6379'
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis-data:/data
     networks:
       - paylink-net
     healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 12
       start_period: 5s
 
-  core-service:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-      target: production
-      args:
-        APP: core-service
+  # Single-node KRaft broker: no ZooKeeper. Eventing is a contract only in this
+  # phase; no service producer or consumer starts yet.
+  kafka:
+    image: apache/kafka:3.9.0
     restart: unless-stopped
     environment:
-      NODE_ENV: production
-      PORT: 3000
-      DATABASE_URL: postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@postgres:5432/${POSTGRES_DB:-paylink}?schema=public
-      REDIS_URL: redis://redis:6379
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     ports:
-      - '3000:3000'
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - paylink-net
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  # Declares the topic contract once. Producers and consumers are added in the
+  # implementation phase; until then this only creates the agreed topics.
+  kafka-init:
+    image: apache/kafka:3.9.0
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - paylink-net
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for topic in paylink.payments paylink.payment-results paylink.biller-events paylink.notifications paylink.audit; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
+        done
+
+  # One-shot migration per service. Apps never run migrations themselves.
+  # Serialized: concurrent Prisma migrations deadlock on the advisory lock
+  # (P1002). Each job waits for the previous service to finish.
+  migrate-s1-access-security:
+    image: paylink/s1-access-security-migrate:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s1-access-security/Dockerfile
+      target: migrate
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
     networks:
       - paylink-net
     depends_on:
       postgres:
         condition: service_healthy
+
+  migrate-s2-account-ledger:
+    image: paylink/s2-account-ledger-migrate:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s2-account-ledger/Dockerfile
+      target: migrate
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+    networks:
+      - paylink-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate-s1-access-security:
+        condition: service_completed_successfully
+
+  migrate-s3-payment-orchestration:
+    image: paylink/s3-payment-orchestration-migrate:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s3-payment-orchestration/Dockerfile
+      target: migrate
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+    networks:
+      - paylink-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate-s2-account-ledger:
+        condition: service_completed_successfully
+
+  migrate-s4-fraud-risk:
+    image: paylink/s4-fraud-risk-migrate:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s4-fraud-risk/Dockerfile
+      target: migrate
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+    networks:
+      - paylink-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate-s3-payment-orchestration:
+        condition: service_completed_successfully
+
+  migrate-s5-biller-integration:
+    image: paylink/s5-biller-integration-migrate:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s5-biller-integration/Dockerfile
+      target: migrate
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+    networks:
+      - paylink-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate-s4-fraud-risk:
+        condition: service_completed_successfully
+
+  migrate-s6-notification:
+    image: paylink/s6-notification-migrate:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s6-notification/Dockerfile
+      target: migrate
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+    networks:
+      - paylink-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate-s5-biller-integration:
+        condition: service_completed_successfully
+
+  migrate-s7-reconciliation:
+    image: paylink/s7-reconciliation-migrate:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s7-reconciliation/Dockerfile
+      target: migrate
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+    networks:
+      - paylink-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate-s6-notification:
+        condition: service_completed_successfully
+
+  s1-access-security:
+    image: paylink/s1-access-security:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s1-access-security/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      SERVICE_NAME: s1-access-security
+      DATABASE_URL: *database-url
+    ports:
+      - "127.0.0.1:${S1_PORT:-3000}:3000"
+    networks:
+      - paylink-net
+    healthcheck: *healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - "fetch('http://localhost:3000/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
-      interval: 5s
-      timeout: 3s
-      retries: 12
-      # Dependencies are already healthy via depends_on, so a long grace
-      # period would only delay detection of a broken app.
-      start_period: 10s
+      migrate-s1-access-security:
+        condition: service_completed_successfully
+
+  s2-account-ledger:
+    image: paylink/s2-account-ledger:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s2-account-ledger/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      SERVICE_NAME: s2-account-ledger
+      DATABASE_URL: *database-url
+    expose: ["3000"]
+    networks:
+      - paylink-net
+    healthcheck: *healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate-s2-account-ledger:
+        condition: service_completed_successfully
+
+  s3-payment-orchestration:
+    image: paylink/s3-payment-orchestration:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s3-payment-orchestration/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      SERVICE_NAME: s3-payment-orchestration
+      DATABASE_URL: *database-url
+    expose: ["3000"]
+    networks:
+      - paylink-net
+    healthcheck: *healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate-s3-payment-orchestration:
+        condition: service_completed_successfully
+
+  s4-fraud-risk:
+    image: paylink/s4-fraud-risk:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s4-fraud-risk/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      SERVICE_NAME: s4-fraud-risk
+      DATABASE_URL: *database-url
+    expose: ["3000"]
+    networks:
+      - paylink-net
+    healthcheck: *healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate-s4-fraud-risk:
+        condition: service_completed_successfully
+
+  s5-biller-integration:
+    image: paylink/s5-biller-integration:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s5-biller-integration/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      SERVICE_NAME: s5-biller-integration
+      DATABASE_URL: *database-url
+    expose: ["3000"]
+    networks:
+      - paylink-net
+    healthcheck: *healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate-s5-biller-integration:
+        condition: service_completed_successfully
+
+  s6-notification:
+    image: paylink/s6-notification:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s6-notification/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      SERVICE_NAME: s6-notification
+      DATABASE_URL: *database-url
+    expose: ["3000"]
+    networks:
+      - paylink-net
+    healthcheck: *healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate-s6-notification:
+        condition: service_completed_successfully
+
+  s7-reconciliation:
+    image: paylink/s7-reconciliation:${PAYLINK_TAG:-local}
+    build:
+      context: ../backend
+      dockerfile: apps/s7-reconciliation/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      SERVICE_NAME: s7-reconciliation
+      DATABASE_URL: *database-url
+    expose: ["3000"]
+    networks:
+      - paylink-net
+    healthcheck: *healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate-s7-reconciliation:
+        condition: service_completed_successfully
+
+  # Container UI for the stack. Local HTTP on 9000; change the initial admin
+  # password on first login. Remove this service for a public deployment.
+  portainer:
+    image: portainer/portainer-ce:2.45.4-alpine
+    profiles: ["tools"]
+    restart: unless-stopped
+    command: -H unix:///var/run/docker.sock
+    ports:
+      - "127.0.0.1:${PORTAINER_HTTP_PORT:-9000}:9000"
+      - "127.0.0.1:${PORTAINER_HTTPS_PORT:-9443}:9443"
+    volumes:
+      - portainer-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - paylink-net
 
 networks:
   paylink-net:
-    name: paylink-net
     driver: bridge
 
 volumes:
   postgres-data:
   redis-data:
+  kafka-data:
+  portainer-data:

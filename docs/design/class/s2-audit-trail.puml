@@ -1,0 +1,175 @@
+@startuml S2_Audit_Trail_Class_Diagram
+title S2 - Audit Trail Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S2 :: Audit Trail" {
+  package "Boundary" {
+    class AuditController <<controller>> {
+      -audit: AuditTrailService
+      +search(filter: AuditSearchFilter): Promise<AuditRecordPage>
+      +get(auditId: UUID): Promise<AuditRecordView>
+    }
+  }
+
+  package "Application" {
+    class AuditTrailService <<service>> {
+      -records: AuditRecordRepository
+      -factory: AuditRecordFactory
+      -retention: AuditRetentionPolicy
+      -redactor: AuditRedactor
+      +record(actor: AuditActor, action: String, reason: String, entity: AuditEntity): Promise<AuditRecord>
+      +search(filter: AuditSearchFilter): Promise<AuditRecordPage>
+      +get(auditId: UUID): Promise<AuditRecordView>
+    }
+
+    class AuditRecordFactory <<service>> {
+      +create(actor: AuditActor, action: String, reason: String, entity: AuditEntity): AuditRecord
+    }
+
+    class AuditRetentionPolicy <<service>> {
+      -retentionYears: Int
+      +retentionUntil(occurredAt: Instant): Instant
+      +isExpired(record: AuditRecord, now: Instant): Boolean
+    }
+
+    class AuditRedactor <<service>> {
+      +redactPii(value: String): String
+      +redactEntity(entity: AuditEntity): AuditEntity
+    }
+  }
+
+  package "Domain" {
+    class AuditRecord <<entity>> {
+      +auditId: UUID
+      +actorType: ActorType
+      +actorId: UUID
+      +actorLabel: String
+      +action: String
+      +entityType: String
+      +entityId: String
+      +paymentRef: String
+      +reason: String
+      +occurredAt: Instant
+      +retentionUntil: Instant
+    }
+
+    class AuditActor <<value object>> {
+      +actorType: ActorType
+      +actorId: UUID
+      +actorLabel: String
+    }
+
+    class AuditEntity <<value object>> {
+      +entityType: String
+      +entityId: String
+      +paymentRef: String
+    }
+
+    class AuditSearchFilter <<dto>> {
+      +actorType: ActorType
+      +actorId: UUID
+      +action: String
+      +entityType: String
+      +entityId: String
+      +paymentRef: String
+      +from: Instant
+      +to: Instant
+      +cursor: String
+      +limit: Int
+    }
+
+    class AuditRecordPage <<value object>> {
+      +items: List<AuditRecordView>
+      +nextCursor: String
+    }
+
+    class AuditRecordView <<value object>> {
+      +auditId: UUID
+      +actorType: ActorType
+      +actorLabel: String
+      +action: String
+      +entityType: String
+      +entityId: String
+      +paymentRef: String
+      +reason: String
+      +occurredAt: Instant
+    }
+
+    enum ActorType {
+      CUSTOMER
+      AGENT
+      STAFF
+      SYSTEM
+    }
+  }
+
+  package "Ports" {
+    interface AuditRecordRepository <<port>> {
+      +append(record: AuditRecord): Promise<AuditRecord>
+      +findById(auditId: UUID): Promise<AuditRecord>
+      +search(filter: AuditSearchFilter): Promise<List<AuditRecord>>
+    }
+
+    interface AuditTrailPort <<port>> {
+      +record(actor: AuditActor, action: String, reason: String, entity: AuditEntity): Promise<void>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaAuditRecordRepository <<repository>> {
+      -prisma: PrismaService
+      +append(record: AuditRecord): Promise<AuditRecord>
+      +findById(auditId: UUID): Promise<AuditRecord>
+      +search(filter: AuditSearchFilter): Promise<List<AuditRecord>>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class "PostgreSQL (s2_account)" as CoreDatabase <<external>> {
+    +insertAuditRecord(record: AuditRecord): AuditRecord
+  }
+
+  class Regulator <<external>> {
+    +readReports(): void
+  }
+}
+
+AuditController --> AuditTrailService
+AuditTrailService --> AuditRecordRepository
+AuditTrailService --> AuditRecordFactory
+AuditTrailService --> AuditRetentionPolicy
+AuditTrailService --> AuditRedactor
+
+AuditRecordRepository <|.. PrismaAuditRecordRepository
+PrismaAuditRecordRepository --> CoreDatabase
+
+AuditRecord *-- AuditActor
+AuditRecord *-- AuditEntity
+AuditActor ..> ActorType
+AuditSearchFilter ..> ActorType
+AuditRecordPage *-- AuditRecordView
+AuditTrailService ..> AuditTrailPort
+
+note right of AuditTrailService
+  FR-25 / requirements 2.1, 2.2
+  Who, when, why and reason for every money
+  movement and admin action. Append-only,
+  immutable, retained for seven years.
+  Money movements write the audit row in the
+  same transaction as the ledger effect.
+  PII is redacted before persistence.
+  Search is read-only for support and auditors.
+  API tag: "S2 Audit Trail" — docs/api/api-endpoints.md
+end note
+
+@enduml

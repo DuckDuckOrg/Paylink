@@ -1,0 +1,178 @@
+@startuml seq_refund_completed_payment
+title Sequence Diagram - Refund of a Completed Bill Payment (FR-12, FR-25, FR-27, US-27, T15/T17/T18, FR-29, FR-31)
+
+actor Customer
+actor "Support Employee" as Support
+participant "S1 Access & Security\nGateway" as GW
+participant "S3 Payment Orchestration\n(payments feature)" as PP
+participant "S2 Account & Ledger" as Ledger
+database "PostgreSQL\n(s3_payment)" as S3DB
+database "PostgreSQL\n(s2_account)" as S2DB
+participant "S6 Notification" as Notify
+
+== Precondition: payment is Completed and inside the refund window ==
+
+note over Customer, S3DB
+  Only a Completed payment is refundable. A Failed payment
+  is already settled by its hold release; a late capture
+  after Failed is a reconciliation discrepancy (FR-26),
+  not a refund and not a second credit.
+  T15 requires now <= payment.refund_deadline and no
+  open refund request.
+end note
+
+== 1. Customer refund request, authorization and idempotency ==
+
+Customer -> GW : requestRefund(paymentRef, idempotencyKey)
+GW -> GW : validate 2FA session token + default-deny RBAC (own payment only)
+GW -> PP : requestRefund(paymentRef, customerActorId, endpoint, idempotencyKey, payloadHash)
+PP -> PP : recheck actor/owner scope before any money movement
+PP -> S3DB : atomic claim: INSERT IDEMPOTENCY_RECORD (actorType, actorId, endpoint, key, payloadHash, status=IN_FLIGHT, started_at, retention_until) ON CONFLICT DO NOTHING
+S3DB --> PP : claimed by this request, or existing row (status, hash, snapshot)
+
+alt existing key, same payloadHash and status = COMPLETED
+    PP --> GW : stored response snapshot - no duplicate state change, ledger line or biller call
+    GW --> Customer : original status (idempotent replay)
+else same key and stored hash differs
+    PP -> S3DB : audit rejection (who, when, why) - no money movement
+    PP --> GW : 409 Conflict - key reuse with different payload rejected
+    GW --> Customer : 409 Conflict
+else existing key and status = IN_FLIGHT
+    PP --> GW : 409 in progress - retry after the started_at lease expires
+    GW --> Customer : 409 Conflict; retry with the same key
+else claimed by this request
+    S3DB --> PP : IN_FLIGHT with retention_until
+
+    == 2. Payment and captured-amount verification ==
+
+    PP -> S3DB : read payment, state history and open refund request
+    S3DB --> PP : state = Completed, captured principal + fee + commission, refund_deadline
+    alt not Completed, window closed, or request already open
+        PP -> S3DB : complete idempotency record with stored 409 explanation; audit; no state change
+        PP --> GW : 409 Conflict with reason
+        GW --> Customer : refund not eligible
+    else eligible
+        == 3. Open refund request (T15) ==
+
+        PP -> S3DB : T15 local commit: CAS (paymentRef, Completed) -> RefundRequested; insert RefundRequest; state history; S3 audit row; outbox; IDEMPOTENCY_RECORD -> COMPLETED with response_status=202 + response_snapshot
+        S3DB --> PP : RefundRequested, refundRequestId
+        PP --> GW : 202 Accepted - awaiting support approval
+        GW --> Customer : refund request received
+
+        == 4. Support lookup by reference (FR-20 / US-20) ==
+
+        Support -> GW : searchPayment(paymentRef)
+        GW -> GW : validate support 2FA session + default-deny RBAC (support role)
+        GW -> PP : lookupPayment(paymentRef, supportActorId)
+        PP -> S3DB : read payment, state history and refund request
+        S3DB --> PP : payment + history
+        PP --> GW : payment + history
+        GW --> Support : full payment history for review
+
+        alt support approves with step-up 2FA (T17)
+            Support -> GW : approveRefund(paymentRef, approvalId, step-up OTP, reason)
+            GW -> GW : verify step-up 2FA and default-deny RBAC (support role only)
+            GW -> PP : approveRefund(paymentRef, approvalId, supportActorId, reason)
+            PP -> PP : recheck support role and unique approvalId before any money movement
+            PP -> S3DB : read state and durable approval dedup
+            S3DB --> PP : RefundRequested; approvalId unused
+
+            == 5. Refund saga: S3 commits the step, S2 moves money, S3 confirms ==
+
+            PP -> S3DB : local commit: SAGA_INSTANCE(refund) + SAGA_STEP(credit_wallet)=STARTED, refund status PENDING_CREDIT, S3 audit, outbox
+            PP -> Ledger : creditRefund(sagaId, step=credit_wallet, principal, fee, commission, holdBusinessDate)
+            note right of Ledger
+              S2 applies the credit and its allowance restore in
+              one local READ COMMITTED transaction with row locks, keyed by
+              (sagaId, step). A duplicate call returns the
+              stored result and moves no money twice.
+            end note
+
+            alt S2 committed
+                Ledger -> S2DB : local commit: credit ledger lines; restore daily allowance of the hold's business day; S2 audit; SAGA step ack record; idempotency by (sagaId, step)
+                Ledger --> PP : credited(ledgerTransactionId)
+                PP -> S3DB : T17 local commit: CAS (paymentRef, RefundRequested) -> Refunded; reversal record; state history; S3 audit; outbox; SAGA_INSTANCE=COMPLETED; IDEMPOTENCY_RECORD (approvalId) -> COMPLETED with stored response
+                PP --> GW : Refunded (approvalId consumed)
+                GW --> Support : approval applied - payment state = Refunded
+                S3DB --> Notify : outbox relay publishes Refunded event
+                Notify -> Notify : deduplicate per (event, channel); create SMS + push tasks
+                Notify --> Customer : SMS + push - refund completed
+            else S2 failed or timed out
+                PP -> S3DB : SAGA_STEP(credit_wallet)=FAILED; SAGA_INSTANCE=COMPENSATING; retry delay recorded
+                note right of PP
+                  The payment stays RefundRequested with funds
+                  untouched on the S2 side. Retry is idempotent by
+                  (sagaId, credit_wallet): an Unknown ack is
+                  re-read from S2 before any compensation.
+                end note
+                PP -> Ledger : readRefundStep(sagaId, credit_wallet)
+                alt credit actually committed
+                    Ledger --> PP : credited(ledgerTransactionId)
+                    PP -> S3DB : T17 commit as above - no second credit
+                else no credit committed
+                    PP -> S3DB : SAGA_INSTANCE=UNKNOWN, support escalation; funds stay in place; S3 audit
+                    PP --> GW : 202 in progress - retry with the same approvalId
+                    GW --> Support : refund not applied yet; retry is safe
+                end
+            end
+        else support rejects (T18)
+            Support -> GW : rejectRefund(paymentRef, decisionId, step-up OTP, reason)
+            GW -> GW : verify step-up 2FA and default-deny RBAC (support role only)
+            GW -> PP : rejectRefund(paymentRef, decisionId, supportActorId, reason)
+            PP -> PP : recheck support role and unique decisionId
+            PP -> S3DB : read state and durable decision dedup
+            S3DB --> PP : RefundRequested; decisionId unused
+            PP -> S3DB : T18 local commit: CAS (paymentRef, RefundRequested) -> Completed; no ledger lines; state history; S3 audit (who, when, why, reason); outbox; IDEMPOTENCY_RECORD (decisionId) -> COMPLETED with stored response; new request allowed while refund_deadline is open
+            PP --> GW : Completed restored - no financial movement
+            GW --> Support : rejection applied - payment state = Completed
+            S3DB --> Notify : outbox relay publishes rejection event
+            Notify --> Customer : notification - refund request rejected, no money moved
+        end
+    end
+end
+
+note over GW, PP
+  FR-29 / 2.1 / 2.3: default-deny RBAC at the Gateway,
+  rechecked in Payment Processing before any money movement.
+  Customer may request only for own payment; approval and
+  rejection require the support role and step-up 2FA. All
+  denials are audit logged in the acting service's own schema.
+end note
+
+note over PP, Ledger
+  FR-12 / FR-25 / FR-27: S3 owns payment state and refund
+  decisions; S2 owns ledger and allowance. There is no
+  distributed transaction. Crash between step 4 and step 5
+  leaves the payment RefundRequested and the saga resumable;
+  crash after S2 commits but before S3 confirms resolves by
+  reading the S2 step ack, never by crediting twice.
+end note
+
+note over PP, S3DB
+  FR-11 / FR-31: T15, T17 and T18 are compare-and-set on
+  (paymentRef, expectedState), each committed locally with
+  state, state history, the owning service's audit row,
+  outbox and idempotency completion. Illegal or concurrent
+  CAS is rejected and audited with no money movement.
+end note
+
+note over PP, S3DB
+  FR-10 / C8: refund requests, support decisions and 409
+  explanations are durable idempotent operations scoped by
+  (actor_type, actor, endpoint, key). The unique key is
+  claimed IN_FLIGHT before work and completed with the stored
+  response in the same local commit as T15/T17/T18, then
+  replayed from PostgreSQL. retention_until is compliance
+  retention, not a TTL; Redis is cache only.
+end note
+
+note over PP, S3DB
+  Refund window / closed (A11, A12): a rejected request
+  returns the payment to Completed but does not close it.
+  A new request is allowed while now <= refund_deadline
+  and no request is open. Completed becomes operationally
+  closed (derived, not stored) once the deadline passes
+  with no open request. T17 is final through Refunded.
+end note
+
+@enduml

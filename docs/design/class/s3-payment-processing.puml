@@ -1,0 +1,582 @@
+@startuml S3_Payment_Processing_Class_Diagram
+title S3 - Payment Processing Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S3 :: Payment Processing" {
+  package "Boundary" {
+    class PaymentsController <<controller>> {
+      -payments: PaymentProcessingService
+      +inquire(billerId: UUID, serviceId: UUID, fields: List<FieldValue>): Promise<QuoteView>
+      +pay(command: PayCommand, idempotencyKey: String): Promise<PaymentView>
+      +getPayment(paymentRef: String, actor: AuthPrincipal): Promise<PaymentDetail>
+      +searchPayments(filter: PaymentSearchFilter): Promise<PaymentPage>
+      +getHistory(paymentRef: String, actor: AuthPrincipal): Promise<PaymentHistoryView>
+      +applyResult(command: ApplyResultCommand): Promise<PaymentView>
+      +requestRefund(paymentRef: String, command: RefundRequestCommand, idempotencyKey: String): Promise<RefundRequestView>
+      +approveRefund(refundRequestId: UUID, command: RefundDecisionCommand, stepUpToken: String, idempotencyKey: String): Promise<RefundRequestView>
+      +rejectRefund(refundRequestId: UUID, command: RefundDecisionCommand, stepUpToken: String, idempotencyKey: String): Promise<RefundRequestView>
+    }
+  }
+
+  package "Application" {
+    class PaymentProcessingService <<service>> {
+      -stateMachine: PaymentStateMachine
+      -idempotency: IdempotencyStore
+      -references: PaymentReferenceGenerator
+      -transactions: PaymentTransactionManager
+      -search: PaymentSearchService
+      -closed: PaymentClosedPolicy
+      -payments: PaymentRepository
+      -quotes: QuoteRepository
+      -daily: DailyAllowanceRepository
+      -fraud: FraudCheckPort
+      -fees: FeesCommissionsPort
+      -ledger: LedgerPort
+      -catalog: BillerCatalogPort
+      -hub: BillerIntegrationPort
+      -outbox: OutboxPort
+      -audit: AuditPort
+      +inquire(billerId: UUID, serviceId: UUID, fields: List<FieldValue>): Promise<Quote>
+      +pay(command: PayCommand, idempotencyKey: String): Promise<Payment>
+      +getPayment(paymentRef: String): Promise<PaymentDetail>
+      +searchPayments(filter: PaymentSearchFilter): Promise<PaymentPage>
+      +applyResult(command: ApplyResultCommand): Promise<Payment>
+    }
+
+    class PaymentStateMachine <<service>> {
+      +transition(payment: Payment, event: PaymentEvent, expectedVersion: Int): Payment
+      +canTransition(from: PaymentState, event: PaymentEvent): Boolean
+      +guard(payment: Payment, event: PaymentEvent): Boolean
+    }
+
+    class IdempotencyStore <<service>> {
+      -records: IdempotencyRecordRepository
+      +claim(actor: ActorRef, endpoint: String, key: String, hash: String, retentionUntil: Instant): Promise<IdempotencyClaim>
+      +get(actor: ActorRef, endpoint: String, key: String): Promise<IdempotencyRecord>
+      +complete(record: IdempotencyRecord, status: IdempotencyStatus, response: Json): Promise<void>
+    }
+
+    class PaymentReferenceGenerator <<service>> {
+      +next(): String
+    }
+
+    class PaymentTransactionManager <<service>> {
+      -payments: PaymentRepository
+      -history: PaymentStateHistoryRepository
+      -daily: DailyAllowanceRepository
+      -outbox: OutboxPort
+      -audit: AuditPort
+      +commitTransition(payment: Payment, history: PaymentStateHistory, ledger: List<LedgerLine>): Promise<Payment>
+    }
+
+    class PaymentSearchService <<service>> {
+      -payments: PaymentRepository
+      +search(filter: PaymentSearchFilter): Promise<PaymentPage>
+      +getDetail(paymentRef: String): Promise<PaymentDetail>
+      +getHistory(paymentRef: String): Promise<PaymentHistoryView>
+    }
+
+    class PaymentClosedPolicy <<service>> {
+      +isClosed(payment: Payment, now: Instant): Boolean
+    }
+
+    class DailyAllowanceService <<service>> {
+      -daily: DailyAllowanceRepository
+      +reserve(customerId: UUID, businessDate: LocalDate, amount: Money, paymentRef: String): Promise<DailyAllowance>
+      +restore(customerId: UUID, businessDate: LocalDate, amount: Money, paymentRef: String): Promise<DailyAllowance>
+      +getConsumed(customerId: UUID, businessDate: LocalDate): Promise<Money>
+    }
+  }
+
+  package "Domain" {
+    class Payment <<entity>> {
+      +paymentRef: String
+      +customerId: UUID
+      +agentId: UUID
+      +walletId: UUID
+      +quoteId: UUID
+      +billerId: UUID
+      +serviceId: UUID
+      +amountEgp: Money
+      +feeEgp: Money
+      +totalEgp: Money
+      +currency: String
+      +state: PaymentState
+      +stateVersion: Int
+      +actorType: PaymentActorType
+      +actorId: UUID
+      +rejectionReason: String
+      +createdAt: Instant
+      +updatedAt: Instant
+      +completedAt: Instant
+      +refundDeadline: Instant
+    }
+
+    class PaymentStateHistory <<entity>> {
+      +historyId: UUID
+      +paymentRef: String
+      +fromState: PaymentState
+      +toState: PaymentState
+      +transitionEvent: PaymentEvent
+      +expectedStateVersion: Int
+      +actorType: PaymentActorType
+      +actorId: UUID
+      +reason: String
+      +occurredAt: Instant
+    }
+
+    class PaymentRetry <<entity>> {
+      +retryId: UUID
+      +paymentRef: String
+      +retryKind: RetryKind
+      +attemptNo: Int
+      +maxAttempts: Int
+      +nextDueAt: Instant
+      +status: RetryStatus
+      +lastResult: String
+      +createdAt: Instant
+    }
+
+    class IdempotencyRecord <<entity>> {
+      +idempotencyId: UUID
+      +actorType: ActorType
+      +actorId: UUID
+      +endpoint: String
+      +idempotencyKey: String
+      +payloadHash: String
+      +responseSnapshot: Json
+      +responseStatus: Int
+      +status: IdempotencyStatus
+      +paymentRef: String
+      +startedAt: Instant
+      +completedAt: Instant
+      +retentionUntil: Instant
+    }
+
+    class DailyAllowance <<entity>> {
+      +customerId: UUID
+      +businessDate: LocalDate
+      +limitRuleId: UUID
+      +consumedEgp: Money
+      +lastPaymentRef: String
+      +rowVersion: Int
+    }
+
+    class Quote <<entity>> {
+      +quoteId: UUID
+      +customerId: UUID
+      +billerServiceId: UUID
+      +feeRuleId: UUID
+      +feeRuleVersion: Int
+      +promotionId: UUID
+      +amountEgp: Money
+      +feeEgp: Money
+      +totalEgp: Money
+      +currency: String
+      +payloadHash: String
+      +createdAt: Instant
+      +expiresAt: Instant
+      +consumedAt: Instant
+    }
+
+    class PaymentEvent <<enumeration>> {
+      PAYMENT_ACCEPTED
+      CHECKS_PASSED
+      CHECKS_FAILED
+      ADAPTER_DISPATCHED
+      SUCCESS_CONFIRMED
+      EXPLICIT_REFUSAL
+      TIMEOUT
+      NETCO_ENQUEUED
+      REQUERY_DUE
+      RESULT_SUCCESS
+      RESULT_FAILURE
+      NO_RESULT_BY_T2
+      REFUND_REQUESTED
+      REFUND_APPROVED
+      REFUND_REJECTED
+      DISPATCH_ABORTED
+    }
+
+    class PayCommand <<dto>> {
+      +quoteId: UUID
+      +billerFields: List<FieldValue>
+      +actor: AuthPrincipal
+      +actorType: PaymentActorType
+    }
+
+    class ApplyResultCommand <<dto>> {
+      +paymentRef: String
+      +event: PaymentEvent
+      +billerEventId: String
+      +result: BillerResult
+      +occurredAt: Instant
+    }
+
+    class RefundRequestCommand <<dto>> {
+      +reason: String
+    }
+
+    class RefundDecisionCommand <<dto>> {
+      +reason: String
+    }
+
+    class FieldValue <<value object>> {
+      +fieldName: String
+      +value: String
+    }
+
+    class PaymentSearchFilter <<dto>> {
+      +paymentRef: String
+      +customerId: UUID
+      +agentId: UUID
+      +billerId: UUID
+      +state: PaymentState
+      +from: Instant
+      +to: Instant
+      +cursor: String
+      +limit: Int
+    }
+
+    class PaymentPage <<value object>> {
+      +items: List<PaymentView>
+      +nextCursor: String
+    }
+
+    class PaymentView <<value object>> {
+      +paymentRef: String
+      +state: PaymentState
+      +amountEgp: Money
+      +feeEgp: Money
+      +totalEgp: Money
+      +createdAt: Instant
+    }
+
+    class PaymentDetail <<value object>> {
+      +payment: Payment
+      +history: List<PaymentStateHistory>
+      +refundRequest: RefundRequestView
+      +closed: Boolean
+    }
+
+    class PaymentHistoryView <<value object>> {
+      +paymentRef: String
+      +items: List<PaymentStateHistory>
+    }
+
+    class QuoteView <<value object>> {
+      +quoteId: UUID
+      +amountEgp: Money
+      +feeEgp: Money
+      +totalEgp: Money
+      +feeRuleVersion: Int
+      +promotionId: UUID
+      +expiresAt: Instant
+    }
+
+    class RefundRequestView <<value object>> {
+      +refundRequestId: UUID
+      +status: String
+      +refundDeadline: Instant
+    }
+
+    class BillerResult <<value object>> {
+      +success: Boolean
+      +reference: String
+      +code: String
+      +message: String
+    }
+
+    class ActorRef <<value object>> {
+      +actorType: ActorType
+      +actorId: UUID
+    }
+
+    class IdempotencyClaim <<value object>> {
+      +record: IdempotencyRecord
+      +claimed: Boolean
+      +payloadHashMatches: Boolean
+    }
+
+    class LedgerLine <<value object>> {
+      +accountId: UUID
+      +direction: LedgerDirection
+      +effect: LedgerEffect
+      +amountEgp: Money
+      +paymentRef: String
+    }
+
+    class BillerDescriptor <<value object>> {
+      +billerId: UUID
+      +code: String
+      +serviceId: UUID
+      +fields: List<FieldValue>
+    }
+
+    enum PaymentState {
+      INITIATED
+      FUNDSHELD
+      SENTTOBILLER
+      UNKNOWN
+      PENDINGBATCH
+      COMPLETED
+      FAILED
+      REFUNDREQUESTED
+      REFUNDED
+      REJECTED
+    }
+
+    enum PaymentActorType {
+      CUSTOMER
+      AGENT
+      SYSTEM
+    }
+
+    enum ActorType {
+      CUSTOMER
+      AGENT
+      STAFF
+      SYSTEM
+    }
+
+    enum RetryKind {
+      TIMEOUT_REQUERY
+      BATCH_RESULT
+    }
+
+    enum RetryStatus {
+      PENDING
+      DONE
+      EXHAUSTED
+    }
+
+    enum IdempotencyStatus {
+      IN_FLIGHT
+      COMPLETED
+    }
+
+    enum LedgerDirection {
+      DEBIT
+      CREDIT
+    }
+
+    enum LedgerEffect {
+      PRINCIPAL
+      HOLD
+      FEE
+      COMMISSION
+    }
+  }
+
+  package "Ports" {
+    interface PaymentRepository <<port>> {
+      +save(payment: Payment): Promise<Payment>
+      +findByRef(paymentRef: String): Promise<Payment>
+      +findDueForRetry(now: Instant): Promise<List<Payment>>
+      +search(filter: PaymentSearchFilter): Promise<List<Payment>>
+    }
+
+    interface PaymentStateHistoryRepository <<port>> {
+      +append(history: PaymentStateHistory): Promise<PaymentStateHistory>
+      +findByPayment(paymentRef: String): Promise<List<PaymentStateHistory>>
+    }
+
+    interface PaymentRetryRepository <<port>> {
+      +save(retry: PaymentRetry): Promise<PaymentRetry>
+      +findDue(now: Instant): Promise<List<PaymentRetry>>
+    }
+
+    interface IdempotencyRecordRepository <<port>> {
+      +claim(record: IdempotencyRecord): Promise<IdempotencyClaim>
+      +find(actorType: ActorType, actorId: UUID, endpoint: String, key: String): Promise<IdempotencyRecord>
+      +complete(record: IdempotencyRecord): Promise<void>
+    }
+
+    interface QuoteRepository <<port>> {
+      +save(quote: Quote): Promise<Quote>
+      +findById(quoteId: UUID): Promise<Quote>
+    }
+
+    interface DailyAllowanceRepository <<port>> {
+      +reserve(customerId: UUID, businessDate: LocalDate, amount: Money, paymentRef: String): Promise<DailyAllowance>
+      +restore(customerId: UUID, businessDate: LocalDate, amount: Money, paymentRef: String): Promise<DailyAllowance>
+    }
+
+    interface FraudCheckPort <<port>> {
+      +check(context: PaymentContext): Promise<FraudDecision>
+    }
+
+    interface FeesCommissionsPort <<port>> {
+      +quote(billerId: UUID, amount: Money, date: Instant): Promise<Quote>
+      +calculateCommission(fee: Money, agentId: UUID): Promise<Money>
+    }
+
+    interface LedgerPort <<port>> {
+      +holdFunds(walletId: UUID, amount: Money, ref: String): Promise<List<LedgerLine>>
+      +settleHold(ref: String): Promise<List<LedgerLine>>
+      +releaseHold(ref: String): Promise<List<LedgerLine>>
+      +getBalances(walletId: UUID): Promise<WalletBalance>
+    }
+
+    interface BillerCatalogPort <<port>> {
+      +getService(billerId: UUID, serviceId: UUID): Promise<BillerDescriptor>
+      +getFields(serviceId: UUID): Promise<List<FieldDefinition>>
+    }
+
+    interface BillerIntegrationPort <<port>> {
+      +inquire(billerId: UUID, fields: List<FieldValue>): Promise<BillerResult>
+      +pay(billerId: UUID, paymentRef: String, amount: Money): Promise<BillerResult>
+      +queryStatus(paymentRef: String): Promise<BillerResult>
+    }
+
+    interface OutboxPort <<port>> {
+      +append(eventType: String, aggregateId: String, payload: Json): Promise<void>
+    }
+
+    interface AuditPort <<port>> {
+      +record(actor: ActorRef, action: String, reason: String, entity: String): Promise<void>
+    }
+
+    interface PaymentLookupPort <<port>> {
+      +getPayment(paymentRef: String): Promise<Payment>
+    }
+  }
+
+  package "Persistence" {
+    class PrismaPaymentRepository <<repository>> {
+      -prisma: PrismaService
+      +save(payment: Payment): Promise<Payment>
+      +findByRef(paymentRef: String): Promise<Payment>
+      +findDueForRetry(now: Instant): Promise<List<Payment>>
+      +search(filter: PaymentSearchFilter): Promise<List<Payment>>
+    }
+
+    class PrismaIdempotencyRecordRepository <<repository>> {
+      -prisma: PrismaService
+      +claim(record: IdempotencyRecord): Promise<IdempotencyClaim>
+      +find(actorType: ActorType, actorId: UUID, endpoint: String, key: String): Promise<IdempotencyRecord>
+      +complete(record: IdempotencyRecord): Promise<void>
+    }
+
+    class PrismaQuoteRepository <<repository>> {
+      -prisma: PrismaService
+      +save(quote: Quote): Promise<Quote>
+      +findById(quoteId: UUID): Promise<Quote>
+    }
+
+    class PrismaDailyAllowanceRepository <<repository>> {
+      -prisma: PrismaService
+      +reserve(customerId: UUID, businessDate: LocalDate, amount: Money, paymentRef: String): Promise<DailyAllowance>
+      +restore(customerId: UUID, businessDate: LocalDate, amount: Money, paymentRef: String): Promise<DailyAllowance>
+    }
+  }
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class FraudCheckPipeline <<external>> {
+    +check(context: PaymentContext): FraudDecision
+  }
+
+  class FeesCommissions <<external>> {
+    +quote(billerId: UUID, amount: Money, date: Instant): Quote
+    +calculateCommission(fee: Money, agentId: UUID): Money
+  }
+
+  class Ledger <<external>> {
+    +holdFunds(walletId: UUID, amount: Money, ref: String): List<LedgerLine>
+    +settleHold(ref: String): List<LedgerLine>
+    +releaseHold(ref: String): List<LedgerLine>
+  }
+
+  class BillerIntegrationHub <<external>> {
+    +inquire(billerId: UUID, fields: List<FieldValue>): BillerResult
+    +pay(billerId: UUID, paymentRef: String, amount: Money): BillerResult
+    +queryStatus(paymentRef: String): BillerResult
+  }
+
+  class "PostgreSQL (s3_payment)" as CoreDatabase <<external>> {
+    +atomicCommit(payment: Payment, history: PaymentStateHistory): Payment
+  }
+
+  class "Kafka" as MessageBroker <<external>> {
+    +publish(topic: String, event: Json): void
+  }
+}
+
+PaymentsController --> PaymentProcessingService
+PaymentProcessingService --> PaymentStateMachine
+PaymentProcessingService --> IdempotencyStore
+PaymentProcessingService --> PaymentReferenceGenerator
+PaymentProcessingService --> PaymentTransactionManager
+PaymentProcessingService --> PaymentSearchService
+PaymentProcessingService --> PaymentClosedPolicy
+PaymentProcessingService --> DailyAllowanceService
+PaymentProcessingService --> PaymentRepository
+PaymentProcessingService --> QuoteRepository
+PaymentProcessingService --> FraudCheckPort
+PaymentProcessingService --> FeesCommissionsPort
+PaymentProcessingService --> LedgerPort
+PaymentProcessingService --> BillerCatalogPort
+PaymentProcessingService --> BillerIntegrationPort
+PaymentProcessingService --> OutboxPort
+PaymentProcessingService --> AuditPort
+
+PaymentTransactionManager --> PaymentRepository
+PaymentTransactionManager --> PaymentStateHistoryRepository
+PaymentTransactionManager --> DailyAllowanceRepository
+PaymentTransactionManager --> OutboxPort
+PaymentTransactionManager --> AuditPort
+PaymentSearchService --> PaymentRepository
+IdempotencyStore --> IdempotencyRecordRepository
+DailyAllowanceService --> DailyAllowanceRepository
+
+PaymentRepository <|.. PrismaPaymentRepository
+IdempotencyRecordRepository <|.. PrismaIdempotencyRecordRepository
+QuoteRepository <|.. PrismaQuoteRepository
+DailyAllowanceRepository <|.. PrismaDailyAllowanceRepository
+
+FraudCheckPort ..> FraudCheckPipeline
+FeesCommissionsPort ..> FeesCommissions
+LedgerPort ..> Ledger
+BillerIntegrationPort ..> BillerIntegrationHub
+OutboxPort ..> MessageBroker
+PrismaPaymentRepository --> CoreDatabase
+
+Payment *-- PaymentState
+Payment *-- PaymentActorType
+PaymentStateHistory *-- PaymentEvent
+PaymentStateHistory *-- PaymentActorType
+PaymentRetry *-- RetryKind
+PaymentRetry *-- RetryStatus
+IdempotencyRecord *-- ActorType
+IdempotencyRecord *-- IdempotencyStatus
+LedgerLine *-- LedgerDirection
+LedgerLine *-- LedgerEffect
+PaymentStateMachine ..> PaymentEvent
+PaymentClosedPolicy ..> PaymentState
+
+note right of PaymentProcessingService
+  FR-8..FR-13, FR-16, FR-20, FR-24, FR-31
+  requirements 2.2, 2.5, 2.6
+  Every accepted transition is compare-and-set
+  on (payment_reference, expected_state).
+  Payment state, history, ledger lines, audit,
+  outbox, idempotency record and retry state
+  commit atomically. Unknown is resolved by
+  bounded re-queries; a stale success after a
+  released Failed payment becomes a discrepancy,
+  never a settlement. Closed is derived from
+  state, refund_deadline and open refunds.
+  API tag: "S3 Payment Processing" — docs/api/api-endpoints.md
+end note
+
+@enduml

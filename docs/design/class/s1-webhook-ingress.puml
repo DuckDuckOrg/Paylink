@@ -1,0 +1,172 @@
+@startuml S1_Webhook_Ingress_Class_Diagram
+title S1 - Webhook Ingress Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+skinparam fontSize 10
+skinparam wrapWidth 120
+skinparam noteBackgroundColor #FFF8DC
+skinparam noteBorderColor #B8860B
+
+package "S1 :: Webhook Ingress" {
+  package "Boundary" {
+    class WebhookIngressController <<controller>> {
+      -ingress: WebhookIngressService
+      +receiveCallback(rawBody: String, signature: String, nonce: String, timestamp: String): Promise<CallbackAcknowledgement>
+    }
+  }
+
+  package "Application" {
+    class WebhookIngressService <<service>> {
+      -signature: SignatureVerifier
+      -nonce: NonceGuard
+      -keys: BillerKeyProvider
+      -intake: BillerIntakePort
+      -factory: BillerEventFactory
+      -outbox: OutboxWriter
+      -audit: WebhookAuditPort
+      +receiveCallback(envelope: CallbackEnvelope): Promise<CallbackAcknowledgement>
+      +verifyAndIntake(envelope: CallbackEnvelope): Promise<VerifiedCallback>
+    }
+
+    class SignatureVerifier <<service>> {
+      +verify(rawBody: String, signature: String, secret: String): Boolean
+    }
+
+    class NonceGuard <<service>> {
+      -maxSkewSeconds: Int
+      +check(nonce: String, timestamp: Instant): Boolean
+      +isFresh(nonce: String): Boolean
+    }
+
+    class BillerEventFactory <<service>> {
+      +receive(envelope: CallbackEnvelope): BillerEvent
+      +markConsumed(event: BillerEvent): BillerEvent
+      +markIgnored(event: BillerEvent, reason: String): BillerEvent
+      +markDiscrepancy(event: BillerEvent, reason: String): BillerEvent
+    }
+  }
+
+  package "Domain" {
+    class BillerEvent <<entity>> {
+      +eventId: UUID
+      +billerId: UUID
+      +billerEventId: String
+      +paymentRef: String
+      +payload: Json
+      +payloadHash: String
+      +nonce: String
+      +eventAt: Instant
+      +receivedAt: Instant
+      +consumedAt: Instant
+      +status: BillerEventStatus
+    }
+
+    class CallbackEnvelope <<dto>> {
+      +rawBody: String
+      +signature: String
+      +nonce: String
+      +timestamp: Instant
+      +billerId: UUID
+      +billerEventId: String
+    }
+
+    class VerifiedCallback <<value object>> {
+      +event: BillerEvent
+      +receivedAt: Instant
+    }
+
+    class CallbackAcknowledgement <<value object>> {
+      +statusCode: Int
+      +accepted: Boolean
+      +eventId: UUID
+    }
+
+    enum BillerEventStatus {
+      RECEIVED
+      CONSUMED
+      IGNORED
+      DISCREPANCY
+    }
+
+    enum BillerCallDirection {
+      INQUIRY
+      PAYMENT
+      STATUS_QUERY
+    }
+  }
+
+  package "Ports" {
+    interface BillerIntakePort <<port>> {
+      +intake(billerCode: String, envelope: BillerIntakeEnvelope): Promise<BillerIntakeResult>
+    }
+
+    interface BillerKeyProvider <<port>> {
+      +getSecret(billerId: UUID): Promise<String>
+    }
+
+    interface OutboxWriter <<port>> {
+      +append(eventType: String, aggregateId: String, payload: Json): Promise<void>
+    }
+
+    interface WebhookAuditPort <<port>> {
+      +record(billerId: UUID, action: String, reason: String, eventId: UUID): Promise<void>
+    }
+  }
+
+}
+
+package "External Collaborators" {
+  class PrismaService <<external>>
+  class TopUpNet <<external>> {
+    +sendCallback(rawBody: String, signature: String, nonce: String, timestamp: String): void
+  }
+
+  class AuthRbac <<external>> {
+    +authorize(token: String, action: String): AuthPrincipal
+  }
+
+  class "PostgreSQL (s5_biller, via S5 intake port)" as CoreDatabase <<external>> {
+    +insertBillerEvent(event: BillerEvent): BillerEvent
+  }
+}
+
+WebhookIngressController --> WebhookIngressService
+WebhookIngressService --> SignatureVerifier
+WebhookIngressService --> NonceGuard
+WebhookIngressService --> BillerKeyProvider
+WebhookIngressService --> BillerIntakePort
+WebhookIngressService --> BillerEventFactory
+WebhookIngressService --> OutboxWriter
+WebhookIngressService --> WebhookAuditPort
+
+WebhookIngressController ..> CallbackEnvelope
+WebhookIngressController ..> CallbackAcknowledgement
+WebhookIngressService ..> VerifiedCallback
+BillerEventFactory ..> BillerEvent
+
+BillerIntakePort --> CoreDatabase
+
+CallbackEnvelope --> TopUpNet
+BillerKeyProvider --> AuthRbac
+
+BillerEvent *-- BillerEventStatus
+BillerEvent *-- BillerCallDirection
+
+note right of WebhookIngressService
+  FR-14, FR-30 / requirements 2.4, 2.5
+  Signature is checked over the exact raw body.
+  Nonce must be fresh and unused; timestamp skew
+  is bounded. S1 verifies the call, then hands the
+  envelope to the S5 intake port; S5 owns the unique
+  (biller_id, event_id) row. The outbox event commits
+  before 200.
+  200 means durable intake only, not financial
+  completion. Duplicate events return the
+  original acknowledgement without a second effect.
+  API tag: "S1 Webhook Ingress" — docs/api/api-endpoints.md
+end note
+
+@enduml

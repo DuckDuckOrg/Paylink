@@ -3,12 +3,12 @@
 LAYOUT_WITH_LEGEND()
 title S4 - Fraud & Risk Control Subsystem
 
-Container_Ext(pay, "Payment Processing", "Calls check()")
-Container_Ext(acct, "Accounts & Wallet", "Tier/block status")
+Container_Ext(pay, "S3 Payment Orchestration", "Calls check()")
+Container_Ext(acct, "S2 Account & Ledger", "Tier/block status")
 ContainerDb_Ext(redis, "Cache", "Velocity counters")
-ContainerDb_Ext(coredb, "Core Database", "Daily total, limit config")
+ContainerDb_Ext(coredb, "PostgreSQL (s4_fraud)", "Daily total, limit config")
 
-Container_Boundary(core, "PayLink Core Service") {
+Container_Boundary(core, "S4 Fraud & Risk") {
   Component(pipe, "Fraud Check Pipeline", "Module", "Configurable filter chain")
   Component(f1, "Blocked Account Check", "Filter", "Reject blocked")
   Component(f2, "Amount & Tier Limit Check", "Filter", "Min/max/single/daily")

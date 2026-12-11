@@ -1,0 +1,6 @@
+# Follow the host's nixpkgs registry, so packages already present in the
+# system store are reused instead of built again from a pinned nixpkgs.
+strict_ports: true
+inputs:
+  nixpkgs:
+    url: flake:nixpkgs

@@ -1,0 +1,63 @@
+name: Implementation slice
+description: One vertical slice from ISSUES.md, owned by one service
+title: "[Slice]: "
+labels: ["slice"]
+body:
+  - type: input
+    id: issue-id
+    attributes:
+      label: ISSUES.md id
+      description: For example S3-4 or F2.
+      placeholder: S3-4
+    validations:
+      required: true
+  - type: dropdown
+    id: service
+    attributes:
+      label: Owning service
+      options:
+        - s1-access-security
+        - s2-account-ledger
+        - s3-payment-orchestration
+        - s4-fraud-risk
+        - s5-biller-integration
+        - s6-notification
+        - s7-reconciliation
+        - platform
+        - repository
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: SPEC ids and route
+      description: The SPEC section ids this slice implements, and the HTTP route if any.
+      placeholder: S3-PAY-03 - POST /api/v1/payments
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Copy the "Done when" line from ISSUES.md and add anything measurable.
+    validations:
+      required: true
+  - type: textarea
+    id: tests
+    attributes:
+      label: Tests
+      description: The test file path(s) that will cite the SPEC id.
+      placeholder: backend/test/unit/<name>.spec.ts
+    validations:
+      required: false
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Repo rules
+      options:
+        - label: One local transaction per service; cross-service steps are saga steps with a named compensation.
+          required: true
+        - label: No cross-schema reads or writes.
+          required: true
+        - label: No secrets in tracked files.
+          required: true

@@ -1,49 +1,66 @@
+import { jest } from '@jest/globals';
 import { ServiceUnavailableException } from '@nestjs/common';
-import { Test, TestingModule } from '@nestjs/testing';
-import { HealthController } from '../../apps/core-service/src/health/health.controller';
-import { HealthService } from '../../apps/core-service/src/health/health.service';
-import { RedisService } from '../../apps/core-service/src/infrastructure/cache/redis.service';
-import { PrismaService } from '../../apps/core-service/src/infrastructure/database/prisma.service';
+import { HealthController, HealthService } from '@paylink/platform';
 
 describe('HealthController', () => {
   let controller: HealthController;
-  let prisma: { $queryRaw: jest.Mock };
-  let redis: { ping: jest.Mock };
+  let database: { ping: jest.Mock<() => Promise<void>> };
+  let redis: { ping: jest.Mock<() => Promise<string>> };
+  const config = {
+    get: jest.fn(
+      (key: string) => ({ serviceName: 's1-access-security', serviceVersion: '1.2.3' })[key],
+    ),
+  };
 
-  beforeEach(async () => {
-    prisma = { $queryRaw: jest.fn().mockResolvedValue([{ '?column?': 1 }]) };
-    redis = { ping: jest.fn().mockResolvedValue('PONG') };
-
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [HealthController],
-      providers: [
-        HealthService,
-        { provide: PrismaService, useValue: prisma },
-        { provide: RedisService, useValue: redis },
-      ],
-    }).compile();
-
-    controller = module.get(HealthController);
+  beforeEach(() => {
+    database = { ping: jest.fn<() => Promise<void>>().mockResolvedValue(undefined) };
+    redis = { ping: jest.fn<() => Promise<string>>().mockResolvedValue('PONG') };
+    controller = new HealthController(
+      new HealthService(database as never, redis as never, config as never),
+    );
   });
 
   it('reports liveness without touching dependencies', () => {
-    expect(controller.live()).toEqual({ status: 'ok' });
-    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    expect(controller.live()).toEqual({
+      status: 'ok',
+      service: 's1-access-security',
+      version: '1.2.3',
+    });
+    expect(database.ping).not.toHaveBeenCalled();
     expect(redis.ping).not.toHaveBeenCalled();
   });
 
   it('reports readiness when Postgres and Redis are reachable', async () => {
     await expect(controller.ready()).resolves.toEqual({
       status: 'ok',
+      service: 's1-access-security',
       database: 'ok',
       cache: 'ok',
     });
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(redis.ping).toHaveBeenCalledTimes(1);
   });
 
-  it('returns 503 when a dependency is unavailable', async () => {
-    prisma.$queryRaw.mockRejectedValueOnce(new Error('database unavailable'));
+  it('stays ready when the optional cache is disabled', async () => {
+    redis.ping.mockResolvedValueOnce('disabled');
+
+    await expect(controller.ready()).resolves.toMatchObject({
+      status: 'ok',
+      database: 'ok',
+      cache: 'disabled',
+    });
+  });
+
+  it('reports degraded 200 when Redis is unavailable', async () => {
+    redis.ping.mockRejectedValueOnce(new Error('redis unavailable'));
+
+    await expect(controller.ready()).resolves.toMatchObject({
+      status: 'degraded',
+      database: 'ok',
+      cache: 'error',
+    });
+  });
+
+  it('returns 503 when Postgres is unavailable', async () => {
+    database.ping.mockRejectedValueOnce(new Error('database unavailable'));
 
     await expect(controller.ready()).rejects.toBeInstanceOf(ServiceUnavailableException);
   });

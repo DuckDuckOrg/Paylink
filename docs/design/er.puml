@@ -11,7 +11,10 @@ title Entity-Relationship Diagram - PayLink Wallet & Bill Payment Database
 ' - Every payment-linked financial event table carries payment_ref
 '   and audit_id FKs; audit-only rows (auth events, blocks with no
 '   payment) carry actor/entity references instead.
-' - Core DB unique constraints are authoritative; Redis is cache only.
+' - PostgreSQL unique constraints are authoritative; Redis is cache only.
+' - One PostgreSQL server, one schema per service. Each entity block below
+'   lives in the schema of its owning app (s1_access ... s7_recon); no
+'   cross-schema foreign keys exist.
 ' -------------------------------------------------------------------
 skinparam shadowing false
 skinparam linetype ortho
@@ -19,8 +22,102 @@ skinparam fontSize 9
 skinparam noteBackgroundColor #FFF8DC
 skinparam noteBorderColor #B8860B
 
+' Schema ownership (one schema per service, same PostgreSQL server)
+note as SchemaOwnership
+  s1_access       s1-access-security     USER, SESSION, ACCOUNT,
+                                         VERIFICATION, TWO_FACTOR
+  s2_account      s2-account-ledger      CUSTOMER ... AUDIT_RECORD
+  s3_payment      s3-payment-orchestration QUOTE, PAYMENT, PAYMENT_STATE_HISTORY,
+                                         PAYMENT_RETRY, IDEMPOTENCY_RECORD,
+                                         FEE_RULE, PROMOTION, AGENT_COMMISSION,
+                                         REFUND_REQUEST, REFUND_RECORD
+  s4_fraud        s4-fraud-risk          LIMIT_RULE, DAILY_ALLOWANCE
+  s5_biller       s5-biller-integration  BILLER, BILLER_SERVICE,
+                                         SERVICE_INPUT_FIELD, BILLER_CALL,
+                                         BILLER_EVENT, BATCH_FILE, BATCH_ITEM
+  s6_notification s6-notification        OUTBOX_EVENT, NOTIFICATION_TASK,
+                                         NOTIFICATION_DELIVERY
+  s7_recon        s7-reconciliation      SETTLEMENT_RECORD, RECONCILIATION_RUN,
+                                         RECONCILIATION_DISCREPANCY
+  Each schema has one owning Prisma schema and migration history.
+  Each service also owns operational tables: OUTBOX_EVENT, IDEMPOTENCY_RECORD,
+  PROCESSED_EVENT, ARCHIVE_MANIFEST; s1_access additionally owns SERVICE_LEASE.
+  References across schemas are logical ids only (payment_ref, biller_id,
+  customer_id, staff_id), never database foreign keys.
+end note
+
 ' ===================================================================
-' Identity, access and account control
+' Identity and access - schema s1_access (owned by s1-access-security)
+' ===================================================================
+entity "User" as S1_USER {
+  * id : TEXT <<PK>>
+  --
+  name : TEXT
+  email : TEXT <<UQ>>
+  email_verified : BOOLEAN
+  image : TEXT
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+  role : TEXT
+  banned : BOOLEAN
+  ban_reason : TEXT
+  ban_expires : TIMESTAMP
+  two_factor_enabled : BOOLEAN
+}
+
+entity "Session" as S1_SESSION {
+  * id : TEXT <<PK>>
+  --
+  token : TEXT <<UQ>>
+  user_id : TEXT <<FK>>
+  expires_at : TIMESTAMP
+  ip_address : TEXT
+  user_agent : TEXT
+  impersonated_by : TEXT
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+}
+
+entity "Account" as S1_ACCOUNT {
+  * id : TEXT <<PK>>
+  --
+  account_id : TEXT
+  provider_id : TEXT
+  user_id : TEXT <<FK>>
+  access_token : TEXT
+  refresh_token : TEXT
+  id_token : TEXT
+  access_token_expires_at : TIMESTAMP
+  refresh_token_expires_at : TIMESTAMP
+  scope : TEXT
+  password : TEXT
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+}
+
+entity "Verification" as S1_VERIFICATION {
+  * id : TEXT <<PK>>
+  --
+  identifier : TEXT
+  value : TEXT
+  expires_at : TIMESTAMP
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+}
+
+entity "Two Factor" as S1_TWO_FACTOR {
+  * id : TEXT <<PK>>
+  --
+  secret : TEXT
+  backup_codes : TEXT
+  user_id : TEXT <<FK>>
+  verified : BOOLEAN
+  failed_verification_count : INTEGER
+  locked_until : TIMESTAMP
+}
+
+' ===================================================================
+' Identity, access and account control - schema s2_account
 ' ===================================================================
 entity "Customer" as CUSTOMER {
   * customer_id : UUID <<PK>>
@@ -363,7 +460,7 @@ entity "Idempotency Record" as IDEMPOTENCY_RECORD {
   payload_hash : CHAR(64)
   response_snapshot : JSON
   response_status : INTEGER
-  status : ENUM(IN_FLIGHT,COMPLETED,CONFLICT)
+  status : ENUM(IN_FLIGHT,COMPLETED)
   payment_ref : VARCHAR(40) <<FK>>
   started_at : TIMESTAMP
   completed_at : TIMESTAMP
@@ -431,7 +528,6 @@ entity "Refund Request" as REFUND_REQUEST {
   --
   payment_ref : VARCHAR(40) <<FK>>
   requested_by_customer_id : UUID <<FK>>
-  prior_state : VARCHAR(24)
   refund_deadline : TIMESTAMP
   reason : VARCHAR(255)
   status : ENUM(REQUESTED,APPROVED,REJECTED)
@@ -441,6 +537,9 @@ entity "Refund Request" as REFUND_REQUEST {
   audit_id : UUID <<FK>>
   requested_at : TIMESTAMP
   decided_at : TIMESTAMP
+  attempts : INTEGER
+  next_attempt_at : TIMESTAMP
+  last_error : VARCHAR(255)
 }
 
 entity "Refund Record" as REFUND_RECORD {
@@ -561,7 +660,12 @@ entity "Notification Delivery" as NOTIFICATION_DELIVERY {
 '  right marker = count of right entity per left entity)
 ' ===================================================================
 
-' Identity and account control
+' Identity and access (s1_access)
+S1_USER ||--o{ S1_SESSION : "authenticates"
+S1_USER ||--o{ S1_ACCOUNT : "provider credential"
+S1_USER ||--o{ S1_TWO_FACTOR : "second factor"
+
+' Identity and account control (s2_account)
 CUSTOMER |o--o{ WALLET : "owns"
 AGENT |o--o{ WALLET : "float account"
 CUSTOMER |o--o{ ACCOUNT_BLOCK : "subject of"
@@ -684,7 +788,7 @@ end note
 
 note right of OUTBOX_EVENT
   sequence_no is globally unique (UQ) and monotonic
-  from a Core DB sequence. The relay publishes in
+  from the s6_notification sequence. The relay publishes in
   sequence_no order and commits its checkpoint only
   after broker acknowledgement; delivery is
   at-least-once and consumers deduplicate by event_id.
@@ -744,9 +848,10 @@ note right of PAYMENT
   call, callback, ledger line, audit row and lookup.
   quote_id is the only pricing link; the fee-rule
   version is snapshotted on QUOTE.
-  refund_deadline bounds T15/T16; it is set at
-  completion/failure and refreshed on late capture.
-  Closed is derived (state in Completed/Failed,
+  refund_deadline bounds T15; it is set on completion
+  and copied to each refund request. Failed is settled
+  by its hold release; a late capture is a discrepancy.
+  Closed is derived (state = Completed,
   now > refund_deadline, no open REFUND_REQUEST)
   and is never stored as a state.
 end note
@@ -758,14 +863,14 @@ note right of QUOTE
 end note
 
 note right of IDEMPOTENCY_RECORD
-  Durable in Core DB. The unique insert claims the key
+  Durable in s3_payment. The unique insert claims the key
   (IN_FLIGHT) before work starts; completion stores the
   status/body snapshot and COMPLETED in the same commit
   as the domain effect. A different payload hash is a
-  CONFLICT and never overwrites the original. Refund no-op
-  explanations are stored here so replays return the same
-  answer. retention_until is a compliance date, not a TTL;
-  Redis may evict, the Core DB row may not.
+  409 and never overwrites the original. Refund replays
+  return the stored status/body. retention_until is a
+  compliance date, not a TTL; Redis may evict, the
+  PostgreSQL row may not.
 end note
 
 note right of BILLER_EVENT
@@ -777,8 +882,8 @@ note right of BILLER_EVENT
 end note
 
 note right of REFUND_REQUEST
-  T15/T16 open the request inside refund_deadline;
-  T17 approves it and T18 rejects it back to prior_state.
+  T15 opens the request inside refund_deadline;
+  T17 approves it and T18 rejects it back to Completed.
   The window gates opening a request, not the support
   decision. A REJECTED request does not block a new
   request while refund_deadline is open; only one request
@@ -803,18 +908,30 @@ note right of NOTIFICATION_DELIVERY
   (channel, attempt_no, provider_status, error_code).
 end note
 
+note right of S1_USER
+  Authentication identity only (id, credential provider,
+  session, 2FA). Authorization roles used by business
+  operations live on STAFF_USER in s2_account. There is no
+  cross-schema foreign key: USER.id and STAFF_USER.staff_id
+  are linked by application logic, and only a repository on
+  a scoped Postgres role may change a role.
+end note
+
 note right of AUDIT_RECORD
   Covers mutations, auth events (login, OTP, step-up,
   role change, token revocation) and system actions.
-  SYSTEM actors use actor_label = system:<worker> and
-  always carry a causing payment_ref.
+  Every service writes its audit rows here through the S2
+  port; this is the only documented cross-schema write
+  besides S6 outbox rows. SYSTEM actors use
+  actor_label = system:<worker> and always carry a
+  causing payment_ref.
 end note
 
 ' ===================================================================
 ' Key unique constraints and indexes
 ' ===================================================================
 note as IntegrityAndIndexes
-  UQ / indexes (Core DB is authoritative):
+  UQ / indexes (PostgreSQL is authoritative):
   PAYMENT: PK(payment_ref), IDX(customer_id,created_at DESC),
     IDX(biller_id,state,created_at), IDX(state,updated_at),
     IDX(state,refund_deadline), IDX(quote_id)
@@ -868,7 +985,7 @@ note as DesignAssumptions
   [ASSUMPTION] SETTLEMENT_RECORD is a biller statement file and
   RECONCILIATION_RUN is one reconciliation pass over that file.
   [ASSUMPTION] Redis caches idempotency, blocks and velocity flags;
-  Core DB constraints are the source of truth.
+  PostgreSQL constraints are the source of truth.
   [ASSUMPTION] AUDIT_RECORD.retention_until is set when the row is
   written, using the regulator-configured retention window.
   [ASSUMPTION] "Closed" is derived from Completed/Failed,
@@ -882,7 +999,7 @@ note as DesignAssumptions
   ledger lines inside the same locked transaction as the
   movement; it is never used as an eligibility source
   outside that lock.
-  [ASSUMPTION] OUTBOX_EVENT.sequence_no is a global Core DB
+  [ASSUMPTION] OUTBOX_EVENT.sequence_no is a global s6_notification
   sequence with a uniqueness constraint; the relay publishes
   in that order and checkpoints after publish acknowledgement.
   [ASSUMPTION] BILLER_EVENT is inserted by Webhook Ingress

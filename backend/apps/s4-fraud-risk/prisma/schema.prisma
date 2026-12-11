@@ -1,0 +1,158 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["public", "s4_fraud"]
+}
+
+enum VerificationTier {
+  BASIC
+  VERIFIED
+
+  @@schema("s4_fraud")
+}
+
+model LimitRule {
+  limitRuleId         String           @id @default(uuid()) @map("limit_rule_id") @db.Uuid
+  verificationTier    VerificationTier @map("verification_tier")
+  version             Int
+  minPaymentEgp       Decimal          @map("min_payment_egp") @db.Decimal(14, 2)
+  maxPaymentEgp       Decimal          @map("max_payment_egp") @db.Decimal(14, 2)
+  singlePaymentCapEgp Decimal          @map("single_payment_cap_egp") @db.Decimal(14, 2)
+  dailyAllowanceEgp   Decimal          @map("daily_allowance_egp") @db.Decimal(14, 2)
+  effectiveFrom       DateTime         @map("effective_from")
+  effectiveTo         DateTime?        @map("effective_to")
+  createdByStaffId    String           @map("created_by_staff_id") @db.Uuid
+
+  dailyAllowances DailyAllowance[]
+
+  @@unique([verificationTier, version])
+  @@map("limit_rule")
+  @@schema("s4_fraud")
+}
+
+model DailyAllowance {
+  customerId     String   @map("customer_id") @db.Uuid
+  businessDate   DateTime @map("business_date") @db.Date
+  limitRuleId    String   @map("limit_rule_id") @db.Uuid
+  consumedEgp    Decimal  @map("consumed_egp") @db.Decimal(14, 2)
+  lastPaymentRef String?  @map("last_payment_ref") @db.VarChar(40)
+  auditId        String?  @map("audit_id") @db.Uuid
+  rowVersion     Int      @default(0) @map("row_version")
+
+  limitRule   LimitRule    @relation(fields: [limitRuleId], references: [limitRuleId])
+
+  @@id([customerId, businessDate])
+  @@index([limitRuleId])
+  @@map("daily_allowance")
+  @@schema("s4_fraud")
+}
+
+enum ActorType {
+  CUSTOMER
+  AGENT
+  STAFF
+  SYSTEM
+
+  @@schema("s4_fraud")
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+  FAILED
+
+  @@schema("s4_fraud")
+}
+
+enum IdempotencyStatus {
+  IN_FLIGHT
+  COMPLETED
+
+  @@schema("s4_fraud")
+}
+
+/// Transactional outbox owned by S4; written in the same local transaction as the decision.
+model OutboxEvent {
+  eventId       String       @id @default(uuid()) @map("event_id") @db.Uuid
+  sequenceNo    BigInt       @unique @default(autoincrement()) @map("sequence_no")
+  eventType     String       @map("event_type") @db.VarChar(60)
+  aggregateType String       @map("aggregate_type") @db.VarChar(60)
+  aggregateId   String       @map("aggregate_id") @db.VarChar(60)
+  payload       Json
+  occurredAt    DateTime     @map("occurred_at")
+  publishedAt   DateTime?    @map("published_at")
+  status        OutboxStatus
+  attempts      Int          @default(0)
+
+  @@index([status, sequenceNo])
+  @@index([status, occurredAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_event")
+  @@schema("s4_fraud")
+}
+
+/// Claimed before work and completed in the same local transaction as the effect.
+model IdempotencyRecord {
+  idempotencyId    String            @id @default(uuid()) @map("idempotency_id") @db.Uuid
+  actorType        ActorType         @map("actor_type")
+  actorId          String            @map("actor_id") @db.Uuid
+  endpoint         String            @db.VarChar(80)
+  idempotencyKey   String            @map("idempotency_key") @db.VarChar(120)
+  payloadHash      String            @map("payload_hash") @db.Char(64)
+  responseSnapshot Json?             @map("response_snapshot")
+  responseStatus   Int?              @map("response_status")
+  status           IdempotencyStatus
+  startedAt        DateTime          @map("started_at")
+  completedAt      DateTime?         @map("completed_at")
+  retentionUntil   DateTime          @map("retention_until")
+
+  @@unique([actorType, actorId, endpoint, idempotencyKey])
+  @@index([status, startedAt])
+  @@index([retentionUntil])
+  @@map("idempotency_record")
+  @@schema("s4_fraud")
+}
+
+/// Automatic velocity block. Distinct from S2's manual account_block.
+model VelocityBlock {
+  blockId      String   @id @default(uuid()) @map("block_id") @db.Uuid
+  subjectType  String   @map("subject_type") @db.VarChar(20)
+  subjectId    String   @map("subject_id") @db.Uuid
+  reason       String   @db.VarChar(80)
+  attemptCount Int      @map("attempt_count")
+  windowStart  DateTime @map("window_start")
+  windowEnd    DateTime @map("window_end")
+  createdAt    DateTime @default(now()) @map("created_at")
+  auditId      String?  @map("audit_id") @db.Uuid
+
+  @@unique([subjectType, subjectId, windowStart])
+  @@index([subjectId, windowEnd])
+  @@map("velocity_block")
+  @@schema("s4_fraud")
+}
+
+/// Each service writes its own audit row in its own schema and local transaction.
+model AuditRecord {
+  auditId        String    @id @default(uuid()) @map("audit_id") @db.Uuid
+  actorType      ActorType @map("actor_type")
+  actorId        String    @map("actor_id") @db.Uuid
+  actorLabel     String    @map("actor_label") @db.VarChar(80)
+  action         String    @db.VarChar(80)
+  entityType     String    @map("entity_type") @db.VarChar(60)
+  entityId       String    @map("entity_id") @db.VarChar(60)
+  paymentRef     String?   @map("payment_ref") @db.VarChar(40)
+  reason         String?   @db.VarChar(255)
+  occurredAt     DateTime  @map("occurred_at")
+  retentionUntil DateTime  @map("retention_until")
+
+  @@index([paymentRef, occurredAt])
+  @@index([actorType, actorId, occurredAt])
+  @@index([retentionUntil])
+  @@map("audit_record")
+  @@schema("s4_fraud")
+}

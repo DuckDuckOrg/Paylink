@@ -150,7 +150,7 @@ end note
 
 note right of UC10
   FR-10 / C8: durable scoped idempotency
-  in Core DB returns the original response;
+  in s3_payment returns the original response;
   Redis is cache only. No duplicate ledger
   entry, biller call or charge.
 end note
