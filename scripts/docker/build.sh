@@ -66,7 +66,7 @@ fi
 if [ "${GHA_CACHE:-0}" = 1 ]; then
   args+=(
     --set "*.cache-from=type=gha"
-    --set "*.cache-to=type=gha,mode=max"
+    --set "*.cache-to=type=gha,mode=min"
   )
 fi
 # Optional persistent cache across machines/CI runs. Local BuildKit cache is
