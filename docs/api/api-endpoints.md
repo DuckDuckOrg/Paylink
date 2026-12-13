@@ -63,7 +63,7 @@ Required for: refund approval/rejection, block/unblock, fee-rule changes, promot
 | Customer      | Own wallet, own payments, own notifications, biller catalog | Register, top up own wallet (card), inquire, pay own bill, request refund of own payment |
 | Agent         | Assisted customer's payment, own float                      | Cash top-up for a named customer, pay on behalf of a customer                            |
 | Admin         | Billers, fees, promotions, limits, analytics                | Create/edit/disable billers, edit fee/promotion/limit config                             |
-| Support       | Any payment and history, audit records, reconciliation      | Block/unblock with reason, approve/reject refunds                                        |
+| Support       | Any payment and history, audit records, reconciliation      | Block/unblock with reason, approve/reject refunds, approve KYC tier upgrades, resolve unknown payments |
 | Auditor       | Audit records, reconciliation, analytics, fee/limit history | Nothing                                                                                  |
 | System worker | Internal only                                               | Internal only. Never exposed through the gateway.                                        |
 
@@ -189,7 +189,7 @@ Class diagram: [`docs/design/class/s1-auth-rbac.puml`](../design/class/s1-auth-r
 | --- | ------ | ------------------------- | ----------------- | ----------------- | ------------- |
 | 1   | POST   | `/auth/login`             | `login`           | public            | none          |
 | 2   | POST   | `/auth/otp/verify`        | `verifyOtp`       | public            | challenge ID  |
-| 3   | POST   | `/auth/token/refresh`     | `refreshToken`    | any session       | refresh token |
+| 3   | POST   | `/auth/token/refresh`     | `refreshToken`    | public (refresh token) | refresh token |
 | 4   | POST   | `/auth/logout`            | `logout`          | any session       | bearer        |
 | 5   | POST   | `/auth/step-up/challenge` | `stepUpChallenge` | any authenticated | bearer        |
 | 5a  | POST   | `/auth/step-up`           | `stepUp`          | any authenticated | bearer + OTP  |
@@ -899,8 +899,8 @@ Class diagram: [`docs/design/class/s5-biller-catalog.puml`](../design/class/s5-b
 
 | #   | Method | Path                                              | Operation ID       | Roles             |
 | --- | ------ | ------------------------------------------------- | ------------------ | ----------------- |
-| 32  | GET    | `/billers`                                        | `listBillers`      | any authenticated |
-| 33  | GET    | `/billers/{billerId}/services/{serviceId}/fields` | `getServiceFields` | any authenticated |
+| 32  | GET    | `/billers`                                        | `listBillers`      | CUSTOMER, AGENT, ADMIN |
+| 33  | GET    | `/billers/{billerId}/services/{serviceId}/fields` | `getServiceFields` | CUSTOMER, AGENT, ADMIN |
 | 34  | POST   | `/admin/billers`                                  | `createBiller`     | ADMIN             |
 | 35  | PATCH  | `/admin/billers/{billerId}`                       | `updateBiller`     | ADMIN             |
 | 36  | POST   | `/admin/billers/{billerId}/disable`               | `disableBiller`    | ADMIN             |

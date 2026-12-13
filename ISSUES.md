@@ -24,11 +24,12 @@ Rules:
     `as unknown as Record` casts.
     Done when each service builds and one repository test per service passes.
     Tests: repository integration per service on migrated Postgres.
-- [ ] **F2 `feat(auth): enforce authentication and role policy per route`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/8))
+- [x] **F2 `feat(auth): enforce authentication and role policy per route`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/8))
   - global guard in S1, `@Public()` for health and the TopUpNet webhook, roles
     from `docs/api/api-endpoints.md`.
     Done when business routes return 401 problem+json without a token.
     Tests: unauthenticated 401, public routes reachable, role matrix per route.
+    SPEC `S1-RBAC-01`.
 - [ ] **F3 `test: add per-service harness with mocked Prisma`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/9))
   - testing module plus one spec per controller.
     Done when all 44 routes have at least two tests.

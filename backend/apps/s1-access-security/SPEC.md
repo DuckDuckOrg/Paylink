@@ -131,6 +131,22 @@ Rules:
 - Idempotency: unique `(biller_id, event_id)` and unique nonce in S5's own schema.
 - Example: `POST /api/v1/webhooks/topupnet` with `X-TopUpNet-Signature`, `X-TopUpNet-Nonce` and `X-TopUpNet-Timestamp`; body `{"eventId":"evt-1","paymentRef":"PL-1","status":"SUCCESS","billerReference":"B-1","amountEgp":"100.00","occurredAt":"2026-12-11T08:00:00.000Z"}`.
 
+## S1-RBAC-01 - authenticated access to every business route
+
+- Route: every S1-owned route and every route proxied by the S1 gateway, except the public allow-list.
+- Module: Auth & RBAC (`AuthorizationGuard`, `RbacPolicy`, `SessionVerifier`)
+- FRs: FR-29
+- Auth: bearer Better Auth session token
+- Request: `Authorization: Bearer <opaque session token>`
+- Public: `GET /health`, `GET /health/ready`, `GET /health/services`, `POST /auth/login`, `POST /auth/otp/verify`, `POST /auth/token/refresh` (refresh token in the body is the credential), `POST /customers`, `POST /webhooks/topupnet` (HMAC signature, not a bearer token).
+- Success: the request reaches its controller or the gateway forwards it; `request.principal` carries `actorId`, `actorType`, `role` and `sessionId` from the verified session.
+- Errors: `401 UNAUTHENTICATED` when the header is missing, malformed, expired, revoked, banned or not a session; `403 FORBIDDEN` when the authenticated role has no matching policy rule or the route is undocumented.
+- Invariants: authentication is checked before authorization. Roles come only from `docs/api/api-endpoints.md`; `SYSTEM` is internal and never passes this guard. `X-Actor-Id`, `X-Actor-Type` and `X-Actor-Role` are ignored. Default-deny: an authenticated caller with no rule is refused. `owner` cells are widened to the owning human roles here and rechecked by the owning service before it acts.
+- Side effects / transaction: none. The guard performs no write and holds no transaction; it calls Better Auth's session lookup and attaches the principal to the request.
+- Idempotency: not applicable; safe to retry.
+- Example: `GET /api/v1/payments` without `Authorization` returns `401 application/problem+json` with code `UNAUTHENTICATED`; the same request with a CUSTOMER, AGENT or SUPPORT session reaches the payments controller, and with an AUDITOR session returns `403 FORBIDDEN`.
+- Status: implemented. Tests: `backend/test/unit/route-policy.spec.ts`, `backend/test/unit/authorization-guard.spec.ts`, `backend/test/unit/authorization-http.spec.ts`. Business handlers behind the guard still return `501` until their own SPEC sections are implemented.
+
 ## Traceability
 
 | SPEC id    | FR           | operationId             | Test file                                 | Status      |

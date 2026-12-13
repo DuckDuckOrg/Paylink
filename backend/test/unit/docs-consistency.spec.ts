@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '../..');
 const repositoryRoot = join(root, '..');
-const read = (path: string) => readFileSync(join(repositoryRoot, path), 'utf8');
+// Read text with LF so assertions behave the same on Windows checkouts (CRLF).
+const read = (path: string) =>
+  readFileSync(join(repositoryRoot, path), 'utf8').replace(/\r\n/g, '\n');
 
 const requirements = read('docs/requirements.md');
 const endpoints = read('docs/api/api-endpoints.md');

@@ -1,8 +1,11 @@
 import { Body, Controller, Headers, HttpCode, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
+import { Public } from '../auth-rbac/decorators/public.decorator';
 import { WebhookIngressService } from './webhook-ingress.service';
 import { TopUpNetCallbackDto } from './dto/webhook.dto';
 
+/** TopUpNet authenticates with HMAC over the raw body, never a bearer token. */
+@Public()
 @Controller('webhooks')
 export class WebhookIngressController {
   constructor(private readonly ingress: WebhookIngressService) {}

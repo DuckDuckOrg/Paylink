@@ -21,6 +21,13 @@ package "S1 :: Auth & RBAC" {
       +stepUp(principal: AuthPrincipal, otp: String): Promise<StepUpToken>
       +me(principal: AuthPrincipal): Promise<AuthPrincipal>
     }
+
+    class AuthorizationGuard <<guard>> {
+      -sessions: SessionVerifier
+      -policy: RbacPolicy
+      -reflector: Reflector
+      +canActivate(context: ExecutionContext): Promise<Boolean>
+    }
   }
 
   package "Application" {
@@ -57,8 +64,9 @@ package "S1 :: Auth & RBAC" {
     }
 
     class RbacPolicy <<service>> {
-      -permissions: Map<String, Set<String>>
-      +isAllowed(role: StaffRole, action: String): Boolean
+      -routes: RouteRule[]
+      +ruleFor(method: String, path: String): RouteRule
+      +isAllowed(principal: AuthPrincipal, access: RouteAccess): Boolean
       +isDefaultDeny(): Boolean
     }
 
@@ -76,6 +84,18 @@ package "S1 :: Auth & RBAC" {
       +role: StaffRole
       +accountStatus: AccountStatus
       +sessionId: UUID
+    }
+
+    class RouteRule <<value object>> {
+      +method: String
+      +path: String
+      +access: RouteAccess
+    }
+
+    enum RouteAccess {
+      PUBLIC
+      AUTHENTICATED
+      ROLES
     }
 
     class Credentials <<value object>> {
@@ -132,6 +152,15 @@ package "S1 :: Auth & RBAC" {
   }
 
   package "Ports" {
+    interface SessionVerifier <<port>> {
+      +verify(token: String): Promise<AuthPrincipal>
+    }
+
+    class BetterAuthSessionVerifier <<adapter>> {
+      -auth: AuthService
+      +verify(token: String): Promise<AuthPrincipal>
+    }
+
     interface SessionRepository <<port>> {
       +save(principal: AuthPrincipal, token: String): Promise<void>
       +findByToken(token: String): Promise<AuthPrincipal>
@@ -170,6 +199,11 @@ package "External Collaborators" {
 }
 
 AuthRbacController --> AuthRbacService
+AuthorizationGuard --> SessionVerifier
+AuthorizationGuard --> RbacPolicy
+AuthorizationGuard ..> AuthPrincipal
+BetterAuthSessionVerifier ..|> SessionVerifier
+RbacPolicy ..> RouteRule
 AuthRbacService --> TokenService
 AuthRbacService --> OtpChallengeService
 AuthRbacService --> RbacPolicy
@@ -205,6 +239,17 @@ note right of AuthRbacService
   Sessions are revoked on block, role change
   or logout. Sensitive actions require step-up.
   API tag: "S1 Auth & RBAC" — docs/api/api-endpoints.md
+end note
+
+note right of AuthorizationGuard
+  S1-RBAC-01
+  Public: health probes, login, OTP verify,
+  refresh (body credential), registration and
+  the TopUpNet webhook. Everything else needs
+  a verified Better Auth session; an unknown
+  route or role is denied. Identity comes from
+  the session, never from X-Actor-* headers.
+  Ownership is rechecked by the owning service.
 end note
 
 @enduml

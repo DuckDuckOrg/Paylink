@@ -7,13 +7,15 @@ import { admin, bearer, twoFactor } from 'better-auth/plugins';
 import { PrismaService } from '../database/prisma.service';
 
 /**
- * Better Auth owns identities and sessions in S1. Controllers stay disabled until
- * the 44-route contract is implemented on top of it, and the global guard is off
- * so stub routes remain reachable (they answer 501, not 401).
+ * Better Auth owns identities and sessions in S1. Its HTTP controllers stay
+ * disabled because the public `/auth/*` contract is ours, and its global guard
+ * stays off because `AuthorizationGuard` in AuthRbacModule is the single gate:
+ * it verifies the opaque Better Auth session token and applies the documented
+ * route policy.
  *
  * The wrapper replaces Nest's body parser; S1 is created with
  * `{ bodyParser: false }` in main.ts, and `rawBody` keeps the TopUpNet webhook
- * signature verifiable once that handler is real.
+ * signature verifiable.
  */
 @Module({
   imports: [
@@ -39,5 +41,6 @@ import { PrismaService } from '../database/prisma.service';
       }),
     }),
   ],
+  exports: [AuthModule],
 })
 export class S1AuthModule {}
