@@ -187,6 +187,40 @@ package "S3 :: Payment Processing" {
       +consumedAt: Instant
     }
 
+    class RefundRequest <<entity>> {
+      +refundRequestId: UUID
+      +paymentRef: String
+      +requestedByCustomerId: UUID
+      +priorState: String
+      +refundDeadline: Instant
+      +reason: String
+      +status: RefundRequestStatus
+      +approvalId: String
+      +decisionId: String
+      +approvedByStaffId: UUID
+      +auditId: UUID
+      +requestedAt: Instant
+      +decidedAt: Instant
+      +attempts: Int
+      +nextAttemptAt: Instant
+      +lastError: String
+    }
+
+    class RefundRecord <<entity>> {
+      +refundId: UUID
+      +paymentRef: String
+      +refundRequestId: UUID
+      +refundType: RefundType
+      +principalEgp: Money
+      +feeEgp: Money
+      +commissionEgp: Money
+      +status: RefundRecordStatus
+      +ledgerTransactionId: UUID
+      +auditId: UUID
+      +reason: String
+      +createdAt: Instant
+    }
+
     class PaymentEvent <<enumeration>> {
       PAYMENT_ACCEPTED
       CHECKS_PASSED
@@ -361,6 +395,22 @@ package "S3 :: Payment Processing" {
     enum IdempotencyStatus {
       IN_FLIGHT
       COMPLETED
+    }
+
+    enum RefundRequestStatus {
+      REQUESTED
+      APPROVED
+      REJECTED
+    }
+
+    enum RefundType {
+      HOLD_RELEASE
+      FULL_REVERSAL
+    }
+
+    enum RefundRecordStatus {
+      POSTED
+      REVERSAL_POSTED
     }
 
     enum LedgerDirection {
@@ -561,6 +611,9 @@ IdempotencyRecord *-- ActorType
 IdempotencyRecord *-- IdempotencyStatus
 LedgerLine *-- LedgerDirection
 LedgerLine *-- LedgerEffect
+RefundRequest *-- RefundRequestStatus
+RefundRecord *-- RefundType
+RefundRecord *-- RefundRecordStatus
 PaymentStateMachine ..> PaymentEvent
 PaymentClosedPolicy ..> PaymentState
 

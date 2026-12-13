@@ -162,42 +162,6 @@ package "S2 :: Accounts & Wallet" {
       +createdAt: Instant
     }
 
-    class RefundRequest <<entity>> {
-      +refundRequestId: UUID
-      +paymentRef: String
-      +requestedByCustomerId: UUID
-      +priorState: PaymentState
-      +refundDeadline: Instant
-      +reason: String
-      +status: RefundRequestStatus
-      +approvalId: String
-      +decisionId: String
-      +approvedByStaffId: UUID
-      +requestedAt: Instant
-      +decidedAt: Instant
-    }
-
-    class RefundRecord <<entity>> {
-      +refundId: UUID
-      +paymentRef: String
-      +refundRequestId: UUID
-      +refundType: RefundType
-      +principalEgp: Money
-      +feeEgp: Money
-      +commissionEgp: Money
-      +status: RefundRecordStatus
-      +ledgerTransactionId: UUID
-      +reason: String
-      +createdAt: Instant
-    }
-
-    note right of RefundRequest
-      Refund request/decision lifecycle is served by S3 since the P2 move
-      (S3-REF-01..03). These entities live in s3_payment; S2 only posts the
-      ledger credit keyed by refundRequestId. Ports below are pre-move shape
-      until S3-4 lands.
-    end note
-
     class Money <<value object>> {
       +amount: Decimal
       +currency: String
@@ -322,22 +286,6 @@ package "S2 :: Accounts & Wallet" {
       AGENT_CASH
     }
 
-    enum RefundRequestStatus {
-      REQUESTED
-      APPROVED
-      REJECTED
-    }
-
-    enum RefundType {
-      HOLD_RELEASE
-      FULL_REVERSAL
-    }
-
-    enum RefundRecordStatus {
-      POSTED
-      REVERSAL_POSTED
-    }
-
     enum LedgerTransactionType {
       TOPUP
       HOLD
@@ -398,12 +346,6 @@ package "S2 :: Accounts & Wallet" {
       +findActive(accountId: UUID): Promise<AccountBlock>
     }
 
-    interface RefundRequestRepository <<port>> {
-      +save(request: RefundRequest): Promise<RefundRequest>
-      +findById(refundRequestId: UUID): Promise<RefundRequest>
-      +findOpenByPayment(paymentRef: String): Promise<RefundRequest>
-    }
-
     interface LedgerPort <<port>> {
       +postEntry(entry: LedgerEntry): Promise<LedgerTransaction>
       +holdFunds(walletId: UUID, amount: Money, ref: String): Promise<LedgerTransaction>
@@ -440,12 +382,6 @@ package "S2 :: Accounts & Wallet" {
       +findByOwner(ownerId: UUID): Promise<List<Wallet>>
     }
 
-    class PrismaRefundRequestRepository <<repository>> {
-      -prisma: PrismaService
-      +save(request: RefundRequest): Promise<RefundRequest>
-      +findById(refundRequestId: UUID): Promise<RefundRequest>
-      +findOpenByPayment(paymentRef: String): Promise<RefundRequest>
-    }
   }
 }
 
@@ -498,7 +434,6 @@ CustomerService --> UpgradeTierPolicy
 
 CustomerRepository <|.. PrismaCustomerRepository
 WalletRepository <|.. PrismaWalletRepository
-RefundRequestRepository <|.. PrismaRefundRequestRepository
 
 LedgerPort ..> Ledger
 CardGatewayPort ..> CardGateway
@@ -510,9 +445,6 @@ Customer *-- AccountStatus
 Wallet *-- WalletType
 Wallet *-- WalletStatus
 AccountBlock *-- BlockSubjectType
-RefundRequest *-- RefundRequestStatus
-RefundRecord *-- RefundType
-RefundRecord *-- RefundRecordStatus
 TopUp *-- TopUpSource
 WalletTransaction *-- LedgerTransactionType
 WalletTransaction *-- LedgerDirection
@@ -531,6 +463,13 @@ note right of AccountsWalletService
   credit. Support approval is a separate,
   step-up protected action.
   API tag: "S2 Accounts & Wallet" — docs/api/api-endpoints.md
+end note
+
+note right of RefundService
+  Refund request/decision lifecycle is owned by S3
+  (S3-REF-01..03) in s3_payment. S2 exposes no refund
+  repository: it only posts the ledger credit keyed by
+  refundRequestId through LedgerPort.
 end note
 
 @enduml

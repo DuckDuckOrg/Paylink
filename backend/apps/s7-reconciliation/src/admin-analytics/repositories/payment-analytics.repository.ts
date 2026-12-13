@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, ReconProjection } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 
 export interface ReconProjectionEvent {
@@ -15,7 +15,7 @@ export interface ReconProjectionEvent {
 /** S7 reads only its own projection; it never reads S3 or S2 tables. */
 @Injectable()
 export abstract class PaymentAnalyticsRepository {
-  abstract findById(id: string): Promise<unknown>;
+  abstract findById(id: string): Promise<ReconProjection | null>;
   abstract append(event: ReconProjectionEvent): Promise<void>;
   /** Appends and claims `(eventId, consumer)` in one transaction; false if claimed before. */
   abstract appendOnce(event: ReconProjectionEvent, consumer: string): Promise<boolean>;
@@ -28,7 +28,7 @@ export class PrismaPaymentAnalyticsRepository extends PaymentAnalyticsRepository
     super();
   }
 
-  findById(id: string): Promise<unknown> {
+  findById(id: string): Promise<ReconProjection | null> {
     return this.prisma.reconProjection.findUnique({ where: { projectionId: id } });
   }
 

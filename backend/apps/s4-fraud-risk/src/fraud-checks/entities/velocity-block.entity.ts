@@ -1,4 +1,1 @@
-/** Domain entity from the approved S-subsystem class diagram. */
-export class VelocityBlock {
-  id!: string;
-}
+export type { VelocityBlock } from '@prisma/client';

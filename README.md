@@ -279,6 +279,18 @@ npm run build
 npm test
 ```
 
+`npm test` skips the integration specs unless `INTEGRATION_DATABASE_URL` is
+set. To run the repository round-trips, migrate all seven services first (they
+share `public._prisma_migrations`) and then pass the URL explicitly:
+
+```bash
+npm run prisma:migrate:deploy
+INTEGRATION_DATABASE_URL="$DATABASE_URL" npm run test:integration
+```
+
+The script exits non-zero when `INTEGRATION_DATABASE_URL` is missing, so a
+"pass" cannot mean "all skipped".
+
 From the repository root:
 
 ```bash

@@ -1,5 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, ReconProjection } from '@prisma/client';
 import { InMemoryMessageConsumer } from '../../apps/s7-reconciliation/src/messaging/in-memory-message-consumer.adapter';
 import {
   PaymentAnalyticsRepository,
@@ -11,7 +11,7 @@ class FakeAnalyticsRepository extends PaymentAnalyticsRepository {
   readonly rows: ReconProjectionEvent[] = [];
   readonly claims = new Set<string>();
 
-  async findById(): Promise<unknown> {
+  async findById(): Promise<ReconProjection | null> {
     return null;
   }
 
