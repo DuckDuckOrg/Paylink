@@ -153,6 +153,14 @@ describe('F2 - S1-RBAC-01 unauthenticated HTTP is 401 problem+json', () => {
     expect(sessions.seen).toEqual([]);
   });
 
+  it('keeps OTP verification public and validates its body instead of demanding a token', async () => {
+    const response = await request(app.getHttpServer()).post('/api/v1/auth/otp/verify').send({});
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('VALIDATION_FAILED');
+    expect(sessions.seen).toEqual([]);
+  });
+
   it('keeps refresh public; the body token is the credential', async () => {
     const response = await request(app.getHttpServer()).post('/api/v1/auth/token/refresh').send({});
 

@@ -1,0 +1,41 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const backendDir = fileURLToPath(new URL('../../', import.meta.url));
+const appDir = fileURLToPath(new URL('../../apps/s1-access-security/', import.meta.url));
+
+// CI boots compiled output. TestingModule does not run Nest's export scanner,
+// so this check compiles and boots the real production module graph.
+const bootCompiledApp = `
+(async () => {
+  try {
+    const { NestFactory } = require('@nestjs/core');
+    const { AppModule } = require('./dist/app.module.js');
+    const app = await NestFactory.create(AppModule, { bodyParser: false, logger: ['error'] });
+    await app.close();
+  } catch (error) {
+    require('node:fs').writeSync(2, error.name + ': ' + error.message + '\\n');
+    process.exitCode = 1;
+  }
+})();
+`;
+
+describe('S1-RBAC-01 - S1 application graph boots with one authorization gate', () => {
+  it('S1-RBAC-01 - S1 application graph boots with one authorization gate', () => {
+    execFileSync('npm', ['--prefix', appDir, 'run', 'build'], {
+      cwd: backendDir,
+      encoding: 'utf8',
+    });
+
+    const result = spawnSync(process.execPath, ['-e', bootCompiledApp], {
+      cwd: appDir,
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+
+    expect({ status: result.status, output: result.stdout + result.stderr }).toEqual({
+      status: 0,
+      output: '',
+    });
+  }, 30_000);
+});
