@@ -158,8 +158,8 @@ done
 printf '\n== kafka topics ==\n'
 compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
 
-status="$(node -e "fetch('$HEALTH_URL/api/v1/auth/me').then(async r=>{console.log(r.status, r.headers.get('content-type'));process.exit(r.status===501 && (r.headers.get('content-type')||'').includes('application/problem+json')?0:1)}).catch(()=>process.exit(1))")"
-printf 'GET /api/v1/auth/me stub -> %s\n' "$status"
+status="$(node -e "fetch('$HEALTH_URL/api/v1/auth/me').then(async r=>{console.log(r.status, r.headers.get('content-type'));process.exit(r.status===401 && (r.headers.get('content-type')||'').includes('application/problem+json')?0:1)}).catch(()=>process.exit(1))")"
+printf 'GET /api/v1/auth/me unauthenticated -> %s\n' "$status"
 
 printf '\n== standalone image smoke test ==\n'
 docker run --rm -d --name paylink-verify-standalone \

@@ -17,30 +17,30 @@ import { PrismaService } from '../database/prisma.service';
  * `{ bodyParser: false }` in main.ts, and `rawBody` keeps the TopUpNet webhook
  * signature verifiable.
  */
-@Module({
-  imports: [
-    AuthModule.forRootAsync({
-      inject: [ConfigService, PrismaService],
-      disableControllers: true,
-      disableGlobalAuthGuard: true,
-      useFactory: (config: ConfigService, prisma: PrismaService) => ({
-        auth: betterAuth({
-          secret: config.get<string>('betterAuthSecret'),
-          baseURL: config.get<string>('betterAuthUrl'),
-          // The public contract's /auth/* routes are our controllers. Better
-          // Auth's own handler lives beside them; once the stubs are real they
-          // call auth.api, and the wrapper's controllers stay disabled.
-          basePath: '/api/v1/identity',
-          database: prismaAdapter(prisma, { provider: 'postgresql' }),
-          emailAndPassword: { enabled: true },
-          // better-auth 1.7.29 types let a plugin hook see `email?: string`
-          // while BetterAuthPlugin requires it; the runtime plugins are fine.
-          plugins: [admin(), bearer(), twoFactor()] as never,
-        }),
-        bodyParser: { rawBody: true },
-      }),
+const authModule = AuthModule.forRootAsync({
+  inject: [ConfigService, PrismaService],
+  disableControllers: true,
+  disableGlobalAuthGuard: true,
+  useFactory: (config: ConfigService, prisma: PrismaService) => ({
+    auth: betterAuth({
+      secret: config.get<string>('betterAuthSecret'),
+      baseURL: config.get<string>('betterAuthUrl'),
+      // The public contract's /auth/* routes are our controllers. Better
+      // Auth's own handler lives beside them; once the stubs are real they
+      // call auth.api, and the wrapper's controllers stay disabled.
+      basePath: '/api/v1/identity',
+      database: prismaAdapter(prisma, { provider: 'postgresql' }),
+      emailAndPassword: { enabled: true },
+      // better-auth 1.7.29 types let a plugin hook see `email?: string`
+      // while BetterAuthPlugin requires it; the runtime plugins are fine.
+      plugins: [admin(), bearer(), twoFactor()] as never,
     }),
-  ],
-  exports: [AuthModule],
+    bodyParser: { rawBody: true },
+  }),
+});
+
+@Module({
+  imports: [authModule],
+  exports: [authModule],
 })
 export class S1AuthModule {}

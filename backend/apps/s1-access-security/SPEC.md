@@ -145,7 +145,7 @@ Rules:
 - Side effects / transaction: none. The guard performs no write and holds no transaction; it calls Better Auth's session lookup and attaches the principal to the request.
 - Idempotency: not applicable; safe to retry.
 - Example: `GET /api/v1/payments` without `Authorization` returns `401 application/problem+json` with code `UNAUTHENTICATED`; the same request with a CUSTOMER, AGENT or SUPPORT session reaches the payments controller, and with an AUDITOR session returns `403 FORBIDDEN`.
-- Status: implemented. Tests: `backend/test/unit/route-policy.spec.ts`, `backend/test/unit/authorization-guard.spec.ts`, `backend/test/unit/authorization-http.spec.ts`. Business handlers behind the guard still return `501` until their own SPEC sections are implemented.
+- Status: implemented. Tests: `backend/test/unit/route-policy.spec.ts`, `backend/test/unit/authorization-guard.spec.ts`, `backend/test/unit/authorization-http.spec.ts`, `backend/test/unit/s1-module-graph.spec.ts`. Business handlers behind the guard still return `501` until their own SPEC sections are implemented.
 
 ## Traceability
 
