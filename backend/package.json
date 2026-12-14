@@ -34,7 +34,7 @@
     "prisma:migrate:deploy": "for app in apps/*; do npm --prefix \"$app\" run prisma:migrate:deploy || exit 1; done"
   },
   "devDependencies": {
-    "@eslint/js": "^9.0.0",
+    "@eslint/js": "^10.0.1",
     "@nestjs/common": "^12.6.3",
     "@nestjs/config": "^12.1.1",
     "@nestjs/core": "^12.6.3",
