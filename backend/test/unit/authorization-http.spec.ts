@@ -3,7 +3,7 @@ import type { INestApplication } from '@nestjs/common';
 import { configureApp } from '@paylink/platform';
 import request from 'supertest';
 import { AppModule } from '../../apps/s1-access-security/src/app.module';
-import type { AuthPrincipal } from '../../apps/s1-access-security/src/auth-rbac/entities/auth-principal.entity';
+import type { AuthPrincipal } from '../../apps/s1-access-security/src/auth-rbac/domain/auth-principal';
 import { SessionVerifier } from '../../apps/s1-access-security/src/auth-rbac/ports/session-verifier.port';
 
 const PRINCIPALS: Record<string, AuthPrincipal> = {

@@ -8,7 +8,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { IS_PUBLIC_KEY } from './decorators/public.decorator';
-import type { AuthPrincipal } from './entities/auth-principal.entity';
+import type { AuthPrincipal } from './domain/auth-principal';
 import { SessionVerifier } from './ports/session-verifier.port';
 import { RbacPolicy } from './rbac-policy.service';
 import { isPublicHealthPath } from './route-policy';

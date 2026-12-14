@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { AuthPrincipal } from './entities/auth-principal.entity';
+import type { AuthPrincipal } from './domain/auth-principal';
 import {
   isAllowed as accessAllows,
   policyFor,

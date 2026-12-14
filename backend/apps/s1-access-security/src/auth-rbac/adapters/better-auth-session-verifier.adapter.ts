@@ -6,7 +6,7 @@ import {
   type AuthPrincipal,
   type HumanRole,
   type Role,
-} from '../entities/auth-principal.entity';
+} from '../domain/auth-principal';
 import { SessionVerifier } from '../ports/session-verifier.port';
 
 interface SessionResult {

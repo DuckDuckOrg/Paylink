@@ -14,7 +14,7 @@ import {
 import {
   HUMAN_ROLES as ENTITY_HUMAN_ROLES,
   STAFF_ROLES,
-} from '../../apps/s1-access-security/src/auth-rbac/entities/auth-principal.entity';
+} from '../../apps/s1-access-security/src/auth-rbac/domain/auth-principal';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '../..');
 const repositoryRoot = join(root, '..');

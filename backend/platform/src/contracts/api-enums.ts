@@ -1,6 +1,4 @@
 export const ACTOR_TYPES = ['CUSTOMER', 'AGENT', 'STAFF', 'SYSTEM'] as const;
-export const STAFF_ROLES = ['ADMIN', 'SUPPORT', 'AUDITOR', 'SYSTEM'] as const;
-export type StaffRole = (typeof STAFF_ROLES)[number];
 export const BILLER_EVENT_STATUSES = ['RECEIVED', 'CONSUMED', 'IGNORED', 'DISCREPANCY'] as const;
 export type BillerEventStatus = (typeof BILLER_EVENT_STATUSES)[number];
 export const VERIFICATION_TIERS = ['BASIC', 'VERIFIED'] as const;

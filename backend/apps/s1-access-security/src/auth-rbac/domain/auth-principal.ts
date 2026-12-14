@@ -1,16 +1,25 @@
-import { ACCOUNT_STATUSES, ACTOR_TYPES, type StaffRole } from '@paylink/platform';
+/** Human roles a request may act as at S1. SYSTEM is internal-only. */
+export const HUMAN_ROLES = ['CUSTOMER', 'AGENT', 'ADMIN', 'SUPPORT', 'AUDITOR'] as const;
 
-export type ActorType = (typeof ACTOR_TYPES)[number];
-export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
+export type HumanRole = (typeof HUMAN_ROLES)[number];
+
+/** Staff roles are carried on the user record; customers and agents are not. */
+export const STAFF_ROLES: readonly HumanRole[] = ['ADMIN', 'SUPPORT', 'AUDITOR'];
+
+/** Roles that can be granted to a session. Customers and agents are actor types. */
+export type Role = HumanRole | 'SYSTEM';
 
 /**
- * The authenticated caller. This is a type only: S1-1/S1-2 own building it from
- * the session and the user's stored role. Nothing here writes a role.
+ * Actor type from the API contract. It is not the same thing as a staff role:
+ * a customer and an agent carry no role at all, and SYSTEM never crosses the
+ * gateway.
  */
-export interface AuthPrincipal {
-  readonly actorId: string;
-  readonly actorType: ActorType;
-  readonly role: StaffRole | null;
-  readonly accountStatus: AccountStatus;
-  readonly sessionId: string;
+export type ActorType = 'CUSTOMER' | 'AGENT' | 'STAFF' | 'SYSTEM';
+
+/** Authenticated caller produced by the session verifier and attached to the request. */
+export class AuthPrincipal {
+  actorId!: string;
+  actorType!: ActorType;
+  role!: Role | null;
+  sessionId!: string;
 }
