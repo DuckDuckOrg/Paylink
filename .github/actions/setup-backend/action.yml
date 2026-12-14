@@ -14,8 +14,8 @@ runs:
           backend/platform/package-lock.json
           backend/apps/*/package-lock.json
 
-    # One cache entry for every install. Keyed by all lockfiles, so a hit means
-    # the exact dependency tree (including the generated Prisma clients).
+    # One cache entry for every install. Keyed by all lockfiles and every Prisma
+    # schema, because the entry holds the generated Prisma clients too.
     - name: Restore installed modules
       id: modules
       uses: actions/cache@v4
@@ -24,7 +24,7 @@ runs:
           backend/node_modules
           backend/platform/node_modules
           backend/apps/*/node_modules
-        key: node-modules-v2-${{ runner.os }}-${{ hashFiles('backend/package-lock.json', 'backend/platform/package-lock.json', 'backend/apps/*/package-lock.json') }}
+        key: node-modules-v3-${{ runner.os }}-${{ hashFiles('backend/package-lock.json', 'backend/platform/package-lock.json', 'backend/apps/*/package-lock.json', 'backend/apps/*/prisma/schema.prisma') }}
 
     - name: Install tooling
       if: steps.modules.outputs.cache-hit != 'true'
