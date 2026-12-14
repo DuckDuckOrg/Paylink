@@ -140,8 +140,11 @@ Rules:
 
 ## Hardening
 
-- [ ] **H1 `test: route contract for all 44 endpoints against OpenAPI`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/33))
+- [x] **H1 `test: route contract for all 44 endpoints against OpenAPI`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/33))
   - keep the existing contract test as the gate.
+  - Evidence: `backend/test/unit/route-contract.spec.ts` checks every documented
+    operation, its exact method/path pair and owning service;
+    `backend/test/unit/route-policy.spec.ts` pins the contract at 44 operations.
 - [ ] **H2 `ci: run full stack verification on main and nightly`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/34))
   - PRs check config; `main` and nightly boot the stack.
     Done when a broken image fails on `main`.
