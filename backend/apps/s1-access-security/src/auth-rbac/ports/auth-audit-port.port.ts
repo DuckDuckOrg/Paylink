@@ -1,5 +1,5 @@
 import type { AuthTransaction } from './unit-of-work.port';
-import type { ActorType } from '../entities/auth-principal.entity';
+import type { ActorType } from '../domain/auth-principal';
 
 export interface AuthAuditEntry {
   actorType: ActorType;

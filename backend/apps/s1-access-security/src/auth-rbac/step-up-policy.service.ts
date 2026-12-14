@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { STEP_UP_ACTIONS } from '@paylink/platform';
 import { STEP_UP_TOKEN_TTL_SECONDS } from './auth.constants';
-import type { AuthPrincipal } from './entities/auth-principal.entity';
-import { StepUpToken } from './entities/step-up-token.entity';
+import type { AuthPrincipal } from './domain/auth-principal';
+import { StepUpToken } from './domain/step-up-token';
 import type { AuthTransaction } from './ports/unit-of-work.port';
 import { AuthStepUpTokenRepository } from './repositories/auth-step-up-token.repository';
 import { TokenService } from './token-service.service';

@@ -1,4 +1,4 @@
-import type { OtpChannel, OtpPurpose } from '../entities/otp-challenge.entity';
+import type { OtpChannel, OtpPurpose } from '../domain/otp-challenge';
 import type { AuthTransaction } from './unit-of-work.port';
 
 export interface OtpRequestedEvent {

@@ -1,4 +1,4 @@
-import type { AuthPrincipal } from './auth-principal.entity';
+import type { AuthPrincipal } from './auth-principal';
 
 /** A Better Auth session as S1 sees it: the access token is the session token. */
 export class IssuedSession {

@@ -21,7 +21,7 @@ interface Adoption {
 const ADOPTIONS: Adoption[] = [
   // S1
   {
-    file: 'apps/s1-access-security/src/auth-rbac/repositories/session.repository.ts',
+    file: 'apps/s1-access-security/src/auth-rbac/ports/session-repository.port.ts',
     port: 'SessionRepository',
     methods: ['revoke'],
   },

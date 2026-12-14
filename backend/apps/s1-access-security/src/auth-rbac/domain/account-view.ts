@@ -1,4 +1,4 @@
-import type { ActorType, Role } from './auth-principal.entity';
+import type { ActorType, Role } from './auth-principal';
 
 export type AccountStatus = 'ACTIVE' | 'BLOCKED';
 

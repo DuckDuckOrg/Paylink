@@ -2,7 +2,7 @@ import { jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import type { ConfigService } from '@paylink/platform';
 import { PrismaService as S1Prisma } from '../../apps/s1-access-security/src/database/prisma.service';
-import { PrismaSessionRepository } from '../../apps/s1-access-security/src/auth-rbac/repositories/session.repository';
+import { PrismaAuthOtpChallengeRepository } from '../../apps/s1-access-security/src/auth-rbac/repositories/auth-otp-challenge.repository';
 import { PrismaService as S2Prisma } from '../../apps/s2-account-ledger/src/database/prisma.service';
 import { PrismaCustomerRepository } from '../../apps/s2-account-ledger/src/account-ledger/repositories/customer.repository';
 import { PrismaService as S3Prisma } from '../../apps/s3-payment-orchestration/src/database/prisma.service';
@@ -47,41 +47,41 @@ const now = () => new Date();
 const unique = () => `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
 
 describeDb('F1 - typed repositories on Postgres', () => {
-  it('S1 persists and reads a session through PrismaSessionRepository', async () => {
+  it('S1 persists, consumes and reads an OTP challenge through PrismaAuthOtpChallengeRepository', async () => {
     const prisma = new S1Prisma(config);
-    const repository = new PrismaSessionRepository(prisma);
-    const userId = randomUUID();
-    const sessionId = randomUUID();
-    const stamp = now();
+    const repository = new PrismaAuthOtpChallengeRepository(prisma);
+    const challengeId = randomUUID();
+    const actorId = randomUUID();
+    const createdAt = now();
 
     try {
-      await prisma.user.create({
-        data: {
-          id: userId,
-          name: 'F1 Session Owner',
-          email: `f1-${unique()}@example.test`,
-          emailVerified: false,
-          createdAt: stamp,
-          updatedAt: stamp,
-        },
-      });
       await repository.create({
-        id: sessionId,
-        token: `f1-${unique()}`,
-        expiresAt: new Date(stamp.getTime() + 60_000),
-        createdAt: stamp,
-        updatedAt: stamp,
-        user: { connect: { id: userId } },
+        challengeId,
+        actorId,
+        purpose: 'LOGIN',
+        action: null,
+        sessionId: null,
+        channel: 'SMS',
+        otpHash: 'a'.repeat(64),
+        expiresAt: new Date(createdAt.getTime() + 60_000),
+        consumedAt: null,
+        failedAttempts: 0,
+        createdAt,
       });
 
-      await expect(repository.findById(sessionId)).resolves.toMatchObject({
-        id: sessionId,
-        userId,
+      await expect(repository.findById(challengeId)).resolves.toMatchObject({
+        challengeId,
+        actorId,
+        purpose: 'LOGIN',
       });
-      await expect(repository.findMany({ where: { userId } })).resolves.toHaveLength(1);
+
+      await expect(repository.consume(challengeId, now())).resolves.toBe(true);
+      await expect(repository.consume(challengeId, now())).resolves.toBe(false);
+      await expect(repository.findById(challengeId)).resolves.toMatchObject({
+        consumedAt: expect.any(Date),
+      });
     } finally {
-      await prisma.session.deleteMany({ where: { userId } });
-      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.authOtpChallenge.deleteMany({ where: { challengeId } });
       await prisma.$disconnect();
     }
   });
@@ -254,43 +254,6 @@ describeDb('F1 - typed repositories on Postgres', () => {
  * the keys and the behavior.
  */
 describeDb('repository diagram ports on Postgres', () => {
-  it('S1-AUTH-04 - revoke makes the token unresolvable', async () => {
-    const prisma = new S1Prisma(config);
-    const repository = new PrismaSessionRepository(prisma);
-    const userId = randomUUID();
-    const token = `revoke-${unique()}`;
-
-    try {
-      await prisma.user.create({
-        data: {
-          id: userId,
-          name: 'Revoke Owner',
-          email: `revoke-${unique()}@example.test`,
-          emailVerified: false,
-          createdAt: now(),
-          updatedAt: now(),
-        },
-      });
-      await repository.create({
-        id: randomUUID(),
-        token,
-        expiresAt: new Date(Date.now() + 60_000),
-        createdAt: now(),
-        updatedAt: now(),
-        user: { connect: { id: userId } },
-      });
-
-      await repository.revoke(token);
-
-      const row = await prisma.session.findUnique({ where: { token } });
-      expect(row?.expiresAt.getTime()).toBe(0);
-    } finally {
-      await prisma.session.deleteMany({ where: { userId } });
-      await prisma.user.deleteMany({ where: { id: userId } });
-      await prisma.$disconnect();
-    }
-  });
-
   it('S2-WALLET-01 - findByPhone resolves the unique customer and save upserts it', async () => {
     const prisma = new S2Prisma(config);
     const repository = new PrismaCustomerRepository(prisma);
