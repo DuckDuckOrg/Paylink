@@ -6,10 +6,15 @@ import {
   ReconProjectionEvent,
 } from '../../apps/s7-reconciliation/src/admin-analytics/repositories/payment-analytics.repository';
 import { ReconProjectionConsumer } from '../../apps/s7-reconciliation/src/admin-analytics/workers/recon-projection.consumer';
+import { PaymentAnalyticsRow } from '../../apps/s7-reconciliation/src/admin-analytics/domain/payment-analytics-row';
 
 class FakeAnalyticsRepository extends PaymentAnalyticsRepository {
   readonly rows: ReconProjectionEvent[] = [];
   readonly claims = new Set<string>();
+
+  async aggregateDaily(): Promise<PaymentAnalyticsRow[]> {
+    return [];
+  }
 
   async findById(): Promise<ReconProjection | null> {
     return null;

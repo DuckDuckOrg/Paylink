@@ -4,6 +4,8 @@ import { PrismaService } from '../../database/prisma.service';
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class WalletBalanceProjectionRepository {
+  abstract save(projection: WalletBalanceProjection): Promise<void>;
+  abstract findByWallet(walletId: string): Promise<WalletBalanceProjection | null>;
   abstract findById(id: string): Promise<WalletBalanceProjection | null>;
   abstract findMany(
     args?: Prisma.WalletBalanceProjectionFindManyArgs,
@@ -17,6 +19,19 @@ export abstract class WalletBalanceProjectionRepository {
 export class PrismaWalletBalanceProjectionRepository extends WalletBalanceProjectionRepository {
   constructor(private readonly prisma: PrismaService) {
     super();
+  }
+
+  async save(projection: WalletBalanceProjection): Promise<void> {
+    const { walletId, ...data } = projection;
+    await this.prisma.walletBalanceProjection.upsert({
+      where: { walletId },
+      update: data,
+      create: projection,
+    });
+  }
+
+  findByWallet(walletId: string): Promise<WalletBalanceProjection | null> {
+    return this.prisma.walletBalanceProjection.findUnique({ where: { walletId } });
   }
 
   findById(id: string): Promise<WalletBalanceProjection | null> {

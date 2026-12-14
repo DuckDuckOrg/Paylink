@@ -1,5 +1,5 @@
 import { NotFoundException, UnauthorizedException } from '@nestjs/common';
-import type { Biller } from '@prisma/client';
+import type { Biller, BillerEvent } from '@prisma/client';
 import { BillerRepository } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller.repository';
 import { CallbackDeduplicator } from '../../apps/s5-biller-integration/src/biller-integration/callback-deduplicator.service';
 import type { BillerCallbackDto } from '../../apps/s5-biller-integration/src/biller-integration/dto/biller-callback.dto';
@@ -10,6 +10,14 @@ import {
 
 class FakeBillers extends BillerRepository {
   readonly rows = [{ billerId: 'b-1', code: 'topupnet' }];
+
+  async save(biller: Biller): Promise<Biller> {
+    return biller;
+  }
+
+  async findAll(): Promise<Biller[]> {
+    return [];
+  }
 
   async findById(): Promise<Biller | null> {
     return null;
@@ -22,6 +30,16 @@ class FakeBillers extends BillerRepository {
 
 class FakeBillerEvents extends BillerEventRepository {
   readonly intakes: BillerEventIntake[] = [];
+
+  async insertIfAbsent(event: BillerEvent): Promise<BillerEvent> {
+    return event;
+  }
+
+  async findByBillerAndEvent(): Promise<BillerEvent | null> {
+    return null;
+  }
+
+  async markStatus(): Promise<void> {}
 
   async findMany(): Promise<never[]> {
     return [];

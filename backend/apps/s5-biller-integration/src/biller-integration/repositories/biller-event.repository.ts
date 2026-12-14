@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import type { BillerEvent, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import type { BillerEvent, BillerEventStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 
 export interface BillerEventIntake {
@@ -21,6 +22,13 @@ export type BillerEventIntakeResult = 'stored' | 'duplicate' | 'replay';
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class BillerEventRepository {
+  /** Row primitive only: dedupes by the composite PK and writes no outbox row. */
+  abstract insertIfAbsent(event: BillerEvent): Promise<BillerEvent>;
+  abstract findByBillerAndEvent(
+    billerId: string,
+    billerEventId: string,
+  ): Promise<BillerEvent | null>;
+  abstract markStatus(billerId: string, eventId: string, status: BillerEventStatus): Promise<void>;
   abstract findMany(args?: Prisma.BillerEventFindManyArgs): Promise<BillerEvent[]>;
   abstract create(data: Prisma.BillerEventCreateInput): Promise<BillerEvent>;
   /**
@@ -34,6 +42,36 @@ export abstract class BillerEventRepository {
 export class PrismaBillerEventRepository extends BillerEventRepository {
   constructor(private readonly prisma: PrismaService) {
     super();
+  }
+
+  async insertIfAbsent(event: BillerEvent): Promise<BillerEvent> {
+    try {
+      return await this.prisma.billerEvent.create({ data: event });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const existing = await this.findByBillerAndEvent(event.billerId, event.eventId);
+        if (existing) {
+          return existing;
+        }
+      }
+      throw error;
+    }
+  }
+
+  findByBillerAndEvent(billerId: string, billerEventId: string): Promise<BillerEvent | null> {
+    return this.prisma.billerEvent.findUnique({
+      where: { billerId_eventId: { billerId, eventId: billerEventId } },
+    });
+  }
+
+  async markStatus(billerId: string, eventId: string, status: BillerEventStatus): Promise<void> {
+    await this.prisma.billerEvent.update({
+      where: { billerId_eventId: { billerId, eventId } },
+      data: {
+        status,
+        ...(status === 'CONSUMED' ? { consumedAt: new Date() } : {}),
+      },
+    });
   }
 
   findMany(args?: Prisma.BillerEventFindManyArgs): Promise<BillerEvent[]> {

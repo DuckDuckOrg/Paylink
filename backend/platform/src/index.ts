@@ -10,6 +10,7 @@ export * from './config/configuration';
 export * from './config/environment';
 export * from './config/validation.schema';
 export * from './contracts/api-enums';
+export * from './contracts/money';
 export * from './contracts/pagination.dto';
 export * from './database/database-probe';
 export * from './database/with-transaction-retry';

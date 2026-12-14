@@ -7,3 +7,13 @@ export class NotificationsQueryDto extends PaginationQueryDto {
   @IsIn(NOTIFICATION_TASK_STATUSES)
   status?: (typeof NOTIFICATION_TASK_STATUSES)[number];
 }
+
+/**
+ * Repository-level query (diagram: NotificationQuery). Owner filtering is
+ * S6-1's; this type only carries the fields the repository maps.
+ */
+export interface NotificationQuery {
+  status?: (typeof NOTIFICATION_TASK_STATUSES)[number];
+  cursor?: string;
+  limit?: number;
+}

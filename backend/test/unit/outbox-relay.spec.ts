@@ -30,6 +30,15 @@ class FakeOutboxRepository extends OutboxEventRepository {
     return row;
   }
 
+  async append(data: Parameters<OutboxEventRepository['append']>[0]): Promise<OutboxEvent> {
+    return this.create(data);
+  }
+
+  async markFailed(eventId: string, attempts: number): Promise<void> {
+    const row = this.rows.find((item) => item.eventId === eventId);
+    if (row) Object.assign(row, { attempts, status: 'FAILED' });
+  }
+
   async findPending(limit: number): Promise<OutboxEvent[]> {
     return this.rows.filter((row) => row.status === 'PENDING').slice(0, limit);
   }

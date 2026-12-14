@@ -12,7 +12,7 @@ export class OutboxService {
   ) {}
 
   append(input: OutboxEventInput, transaction?: Prisma.TransactionClient): Promise<OutboxEvent> {
-    return this.events.create(this.factory.create(input), transaction);
+    return this.events.append(this.factory.create(input), transaction);
   }
 
   markPublished(eventId: string): Promise<void> {
