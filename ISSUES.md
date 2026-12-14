@@ -19,7 +19,7 @@ Rules:
       source, architecture, loop, tests, role integrity, guardrails.
       Done when the guide matches the current repo.
       Tests: reviewed against `README.md` and `docs/engineering-handbook.md`.
-- [ ] **F1 `chore(backend): generate typed repositories and entities from Prisma schema`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/7))
+- [x] **F1 `chore(backend): generate typed repositories and entities from Prisma schema`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/7))
   - replace the one-method repository template and placeholder entities; remove
     `as unknown as Record` casts.
     Done when each service builds and one repository test per service passes.
