@@ -17,9 +17,10 @@ package "S1 :: Auth & RBAC" {
       +login(command: LoginCommand): Promise<OtpChallenge>
       +verifyOtp(command: OtpVerificationCommand): Promise<TokenPair>
       +refreshToken(refreshToken: String): Promise<TokenPair>
-      +logout(principal: AuthPrincipal): Promise<void>
-      +stepUp(principal: AuthPrincipal, otp: String): Promise<StepUpToken>
-      +me(principal: AuthPrincipal): Promise<AuthPrincipal>
+      +logout(authorization: String): Promise<void>
+      +stepUpChallenge(action: String): Promise<OtpChallenge>
+      +stepUp(action: String, otp: String): Promise<StepUpToken>
+      +me(): Promise<AuthPrincipal>
     }
 
     class AuthorizationGuard <<guard>> {
@@ -34,33 +35,43 @@ package "S1 :: Auth & RBAC" {
     class AuthRbacService <<service>> {
       -tokens: TokenService
       -otp: OtpChallengeService
-      -rbac: RbacPolicy
       -stepUp: StepUpPolicy
       -sessions: SessionRepository
       -accounts: AccountLookupPort
-      -otpEvents: OtpEventPublisher
+      -refreshTokens: AuthRefreshTokenRepository
       -audit: AuthAuditPort
-      +authenticate(credentials: Credentials, otp: String): Promise<TokenPair>
-      +authorize(token: String, action: String): Promise<AuthPrincipal>
-      +issueToken(principal: AuthPrincipal): Promise<TokenPair>
-      +validateToken(token: String): Promise<AuthPrincipal>
-      +revokeToken(token: String): Promise<void>
-      +requireStepUp(principal: AuthPrincipal, action: String): Promise<StepUpToken>
+      -rateLimiter: RateLimiterPort
+      -unitOfWork: UnitOfWork
+      +login(command: LoginCommand): Promise<OtpChallenge>
+      +verifyOtp(command: OtpVerificationCommand): Promise<TokenPair>
+      +refreshToken(refreshToken: String): Promise<TokenPair>
+      +logout(accessToken: String, principal: AuthPrincipal): Promise<void>
+      +stepUpChallenge(action: String, principal: AuthPrincipal): Promise<OtpChallenge>
+      +stepUp(action: String, otp: String, principal: AuthPrincipal): Promise<StepUpToken>
+      +me(principal: AuthPrincipal): Promise<AuthPrincipal>
     }
 
     class TokenService <<service>> {
-      -ttlSeconds: Int
-      -refreshTtlSeconds: Int
-      +sign(principal: AuthPrincipal): TokenPair
-      +verify(token: String): AuthPrincipal
-      +revoke(token: String): void
+      -secret: String
+      +generateOtp(): String
+      +hashOtp(challengeId: UUID, otp: String): String
+      +matchesOtp(challengeId: UUID, otp: String, expectedHash: String): Boolean
+      +generateRefreshToken(): String
+      +generateStepUpToken(): String
+      +hashToken(token: String): String
     }
 
     class OtpChallengeService <<service>> {
       -ttlSeconds: Int
       -otpEvents: OtpEventPublisher
-      +start(principal: AuthPrincipal, purpose: String): Promise<OtpChallenge>
-      +verify(challengeId: UUID, otp: String): Promise<Boolean>
+      -audit: AuthAuditPort
+      -challenges: AuthOtpChallengeRepository
+      +start(input: StartOtpInput): Promise<OtpChallenge>
+      +find(challengeId: UUID): Promise<OtpChallenge>
+      +findActiveStepUp(sessionId: UUID, action: String): Promise<OtpChallenge>
+      +check(challenge: OtpChallenge, otp: String): OtpCheck
+      +recordFailure(challengeId: UUID): Promise<void>
+      +consume(challengeId: UUID): Promise<Boolean>
     }
 
     class RbacPolicy <<service>> {
@@ -71,8 +82,10 @@ package "S1 :: Auth & RBAC" {
     }
 
     class StepUpPolicy <<service>> {
-      -sensitiveActions: Set<String>
+      -ttlSeconds: Int
+      -stepUpTokens: AuthStepUpTokenRepository
       +requiresStepUp(action: String): Boolean
+      +issue(principal: AuthPrincipal, action: String): Promise<StepUpToken>
       +verify(token: String, action: String): Boolean
     }
   }
@@ -162,21 +175,53 @@ package "S1 :: Auth & RBAC" {
     }
 
     interface SessionRepository <<port>> {
-      +save(principal: AuthPrincipal, token: String): Promise<void>
-      +findByToken(token: String): Promise<AuthPrincipal>
-      +revoke(token: String): Promise<void>
+      +issue(actorId: UUID): Promise<IssuedSession>
+      +rotate(actorId: UUID, currentAccessToken: String): Promise<IssuedSession>
+      +revoke(accessToken: String): Promise<void>
     }
 
     interface AccountLookupPort <<port>> {
       +getAccount(actorId: UUID): Promise<AccountView>
+      +authenticate(username: String, password: String): Promise<AccountView>
     }
 
     interface OtpEventPublisher <<port>> {
-      +publishOtpRequested(actorId: UUID, phone: String, challengeId: UUID): Promise<void>
+      +publishOtpRequested(event: OtpRequestedEvent): Promise<void>
     }
 
     interface AuthAuditPort <<port>> {
-      +record(actor: AuthPrincipal, action: String, reason: String): Promise<void>
+      +record(entry: AuthAuditEntry): Promise<void>
+    }
+
+    interface AuthOtpChallengeRepository <<port>> {
+      +create(challenge: OtpChallenge): Promise<void>
+      +findById(challengeId: UUID): Promise<OtpChallenge>
+      +findActive(sessionId: UUID, action: String, now: Instant): Promise<OtpChallenge>
+      +supersede(scope: ChallengeScope, now: Instant): Promise<void>
+      +recordFailure(challengeId: UUID): Promise<void>
+      +consume(challengeId: UUID, now: Instant): Promise<Boolean>
+    }
+
+    interface AuthRefreshTokenRepository <<port>> {
+      +create(record: RefreshTokenRecord): Promise<void>
+      +findByHash(tokenHash: String): Promise<RefreshTokenRecord>
+      +consume(tokenHash: String, replacedBy: String, now: Instant): Promise<Boolean>
+      +revokeFamily(familyId: UUID, now: Instant): Promise<String[]>
+      +revokeForSession(sessionId: UUID, now: Instant): Promise<String[]>
+    }
+
+    interface AuthStepUpTokenRepository <<port>> {
+      +create(record: StepUpTokenRecord): Promise<void>
+      +findByHash(tokenHash: String): Promise<StepUpTokenRecord>
+      +consume(tokenHash: String, now: Instant): Promise<Boolean>
+    }
+
+    interface RateLimiterPort <<port>> {
+      +allow(key: String, limit: Int, windowSeconds: Int): Promise<Boolean>
+    }
+
+    interface UnitOfWork <<port>> {
+      +run(work: Function): Promise<T>
     }
   }
 }
@@ -206,12 +251,16 @@ BetterAuthSessionVerifier ..|> SessionVerifier
 RbacPolicy ..> RouteRule
 AuthRbacService --> TokenService
 AuthRbacService --> OtpChallengeService
-AuthRbacService --> RbacPolicy
 AuthRbacService --> StepUpPolicy
 AuthRbacService --> SessionRepository
 AuthRbacService --> AccountLookupPort
-AuthRbacService --> OtpEventPublisher
+AuthRbacService --> AuthRefreshTokenRepository
 AuthRbacService --> AuthAuditPort
+AuthRbacService --> RateLimiterPort
+AuthRbacService --> UnitOfWork
+OtpChallengeService --> AuthOtpChallengeRepository
+OtpChallengeService --> AuthAuditPort
+StepUpPolicy --> AuthStepUpTokenRepository
 
 AuthRbacController ..> LoginCommand
 AuthRbacController ..> OtpVerificationCommand

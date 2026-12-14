@@ -66,11 +66,11 @@ Rules:
 
 ## S1 access & security
 
-- [ ] **S1-1 `feat(s1): implement login, OTP verify, refresh and logout`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/15))
+- [x] **S1-1 `feat(s1): implement login, OTP verify, refresh and logout`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/15))
   - SPEC `S1-AUTH-01`, `S1-AUTH-02`, `S1-AUTH-03`, `S1-AUTH-04`.
     Done when refresh is single-use and logout revokes.
     Tests: every success and error in those SPEC sections.
-- [ ] **S1-2 `feat(s1): implement step-up and me`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/16))
+- [x] **S1-2 `feat(s1): implement step-up and me`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/16))
   - SPEC `S1-AUTH-05`, `S1-AUTH-06`, `S1-AUTH-07`.
     Done when a missing or reused step-up token is rejected and the step-up OTP has an issuing endpoint.
 - [x] **S1-3 `feat(s1): implement TopUpNet webhook intake`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/17))

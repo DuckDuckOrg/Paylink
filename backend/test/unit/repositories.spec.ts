@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { PrismaSessionRepository } from '../../apps/s1-access-security/src/auth-rbac/repositories/session.repository';
+import { PrismaAuthOtpChallengeRepository } from '../../apps/s1-access-security/src/auth-rbac/repositories/auth-otp-challenge.repository';
 import { PrismaWalletRepository } from '../../apps/s2-account-ledger/src/account-ledger/repositories/wallet.repository';
 import { PrismaPaymentRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment.repository';
 import { PrismaLimitRuleRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/limit-rule.repository';
@@ -13,7 +13,6 @@ interface Repository {
 type RepositoryClass = new (prisma: never) => Repository;
 
 const cases: Array<[string, RepositoryClass]> = [
-  ['s1-access-security', PrismaSessionRepository as unknown as RepositoryClass],
   ['s2-account-ledger', PrismaWalletRepository as unknown as RepositoryClass],
   ['s3-payment-orchestration', PrismaPaymentRepository as unknown as RepositoryClass],
   ['s4-fraud-risk', PrismaLimitRuleRepository as unknown as RepositoryClass],
@@ -33,5 +32,32 @@ describe('generated repositories', () => {
     });
     expect(findUnique).toHaveBeenCalledTimes(1);
     expect(Object.values(findUnique.mock.calls[0][0].where)).toContain('row-1');
+  });
+
+  it('s1-access-security maps an OTP challenge row to its entity', async () => {
+    const row = {
+      challengeId: 'c-1',
+      actorId: 'a-1',
+      purpose: 'LOGIN',
+      action: null,
+      sessionId: null,
+      otpHash: 'hash',
+      channel: 'PUSH',
+      expiresAt: new Date('2026-12-14T00:00:00Z'),
+      consumedAt: null,
+      failedAttempts: 0,
+      createdAt: new Date('2026-12-14T00:00:00Z'),
+    };
+    const findUnique = jest.fn(async () => row);
+    const repository = new PrismaAuthOtpChallengeRepository({
+      authOtpChallenge: { findUnique },
+    } as never);
+
+    await expect(repository.findById('c-1')).resolves.toMatchObject({
+      challengeId: 'c-1',
+      purpose: 'LOGIN',
+      otpHash: 'hash',
+    });
+    expect(findUnique).toHaveBeenCalledWith({ where: { challengeId: 'c-1' } });
   });
 });

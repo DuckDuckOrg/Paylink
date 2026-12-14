@@ -58,14 +58,14 @@ Required for: refund approval/rejection, block/unblock, fee-rule changes, promot
 
 ### Role matrix
 
-| Role          | Read                                                        | Write                                                                                    |
-| ------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Customer      | Own wallet, own payments, own notifications, biller catalog | Register, top up own wallet (card), inquire, pay own bill, request refund of own payment |
-| Agent         | Assisted customer's payment, own float                      | Cash top-up for a named customer, pay on behalf of a customer                            |
-| Admin         | Billers, fees, promotions, limits, analytics                | Create/edit/disable billers, edit fee/promotion/limit config                             |
+| Role          | Read                                                        | Write                                                                                                  |
+| ------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Customer      | Own wallet, own payments, own notifications, biller catalog | Register, top up own wallet (card), inquire, pay own bill, request refund of own payment               |
+| Agent         | Assisted customer's payment, own float                      | Cash top-up for a named customer, pay on behalf of a customer                                          |
+| Admin         | Billers, fees, promotions, limits, analytics                | Create/edit/disable billers, edit fee/promotion/limit config                                           |
 | Support       | Any payment and history, audit records, reconciliation      | Block/unblock with reason, approve/reject refunds, approve KYC tier upgrades, resolve unknown payments |
-| Auditor       | Audit records, reconciliation, analytics, fee/limit history | Nothing                                                                                  |
-| System worker | Internal only                                               | Internal only. Never exposed through the gateway.                                        |
+| Auditor       | Audit records, reconciliation, analytics, fee/limit history | Nothing                                                                                                |
+| System worker | Internal only                                               | Internal only. Never exposed through the gateway.                                                      |
 
 Explicit denials from requirements 2.1 are enforced: Admin cannot initiate payments or approve refunds; Support cannot edit config; Customer cannot act for another customer.
 
@@ -185,15 +185,15 @@ A payment that times out after dispatch is **not** an HTTP error. It returns `20
 
 Class diagram: [`docs/design/class/s1-auth-rbac.puml`](../design/class/s1-auth-rbac.puml)
 
-| #   | Method | Path                      | Operation ID      | Roles             | Auth          |
-| --- | ------ | ------------------------- | ----------------- | ----------------- | ------------- |
-| 1   | POST   | `/auth/login`             | `login`           | public            | none          |
-| 2   | POST   | `/auth/otp/verify`        | `verifyOtp`       | public            | challenge ID  |
+| #   | Method | Path                      | Operation ID      | Roles                  | Auth          |
+| --- | ------ | ------------------------- | ----------------- | ---------------------- | ------------- |
+| 1   | POST   | `/auth/login`             | `login`           | public                 | none          |
+| 2   | POST   | `/auth/otp/verify`        | `verifyOtp`       | public                 | challenge ID  |
 | 3   | POST   | `/auth/token/refresh`     | `refreshToken`    | public (refresh token) | refresh token |
-| 4   | POST   | `/auth/logout`            | `logout`          | any session       | bearer        |
-| 5   | POST   | `/auth/step-up/challenge` | `stepUpChallenge` | any authenticated | bearer        |
-| 5a  | POST   | `/auth/step-up`           | `stepUp`          | any authenticated | bearer + OTP  |
-| 6   | GET    | `/auth/me`                | `me`              | any authenticated | bearer        |
+| 4   | POST   | `/auth/logout`            | `logout`          | any session            | bearer        |
+| 5   | POST   | `/auth/step-up/challenge` | `stepUpChallenge` | any authenticated      | bearer        |
+| 5a  | POST   | `/auth/step-up`           | `stepUp`          | any authenticated      | bearer + OTP  |
+| 6   | GET    | `/auth/me`                | `me`              | any authenticated      | bearer        |
 
 #### 1. `POST /auth/login`
 
@@ -202,8 +202,10 @@ Starts credential + OTP login. FR-29.
 Request:
 
 ```json
-{ "username": "01012345678", "password": "correct horse battery staple" }
+{ "username": "ada@example.com", "password": "correct horse battery staple" }
 ```
+
+`username` is the unique email Better Auth stores for the identity.
 
 Response `202 Accepted`:
 
@@ -212,7 +214,7 @@ Response `202 Accepted`:
   "challengeId": "3f0d…",
   "expiresAt": "2026-12-04T18:12:55Z",
   "purpose": "LOGIN",
-  "channel": "SMS"
+  "channel": "PUSH"
 }
 ```
 
@@ -897,13 +899,13 @@ Daily counters are consumed at hold, including `FUNDSHELD`, `UNKNOWN` and `PENDI
 
 Class diagram: [`docs/design/class/s5-biller-catalog.puml`](../design/class/s5-biller-catalog.puml)
 
-| #   | Method | Path                                              | Operation ID       | Roles             |
-| --- | ------ | ------------------------------------------------- | ------------------ | ----------------- |
+| #   | Method | Path                                              | Operation ID       | Roles                  |
+| --- | ------ | ------------------------------------------------- | ------------------ | ---------------------- |
 | 32  | GET    | `/billers`                                        | `listBillers`      | CUSTOMER, AGENT, ADMIN |
 | 33  | GET    | `/billers/{billerId}/services/{serviceId}/fields` | `getServiceFields` | CUSTOMER, AGENT, ADMIN |
-| 34  | POST   | `/admin/billers`                                  | `createBiller`     | ADMIN             |
-| 35  | PATCH  | `/admin/billers/{billerId}`                       | `updateBiller`     | ADMIN             |
-| 36  | POST   | `/admin/billers/{billerId}/disable`               | `disableBiller`    | ADMIN             |
+| 34  | POST   | `/admin/billers`                                  | `createBiller`     | ADMIN                  |
+| 35  | PATCH  | `/admin/billers/{billerId}`                       | `updateBiller`     | ADMIN                  |
+| 36  | POST   | `/admin/billers/{billerId}/disable`               | `disableBiller`    | ADMIN                  |
 
 #### 32. `GET /billers`
 

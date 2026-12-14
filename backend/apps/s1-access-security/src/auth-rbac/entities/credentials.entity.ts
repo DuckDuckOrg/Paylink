@@ -1,4 +1,5 @@
-/** Domain entity from the approved S-subsystem class diagram. */
+/** First-factor credentials exactly as the login contract carries them. */
 export class Credentials {
-  id!: string;
+  username!: string;
+  password!: string;
 }

@@ -125,6 +125,77 @@ model ServiceLease {
   @@schema("s1_access")
 }
 
+enum OtpPurpose {
+  LOGIN
+  STEP_UP
+
+  @@schema("s1_access")
+}
+
+enum OtpChannel {
+  SMS
+  PUSH
+
+  @@schema("s1_access")
+}
+
+/// A single-use 2FA challenge. Only the HMAC of the OTP is stored.
+model AuthOtpChallenge {
+  challengeId    String     @id @default(uuid()) @map("challenge_id") @db.Uuid
+  actorId        String     @map("actor_id") @db.Uuid
+  purpose        OtpPurpose
+  action         String?    @db.VarChar(40)
+  sessionId      String?    @map("session_id") @db.Uuid
+  otpHash        String     @map("otp_hash") @db.VarChar(64)
+  channel        OtpChannel
+  expiresAt      DateTime   @map("expires_at")
+  consumedAt     DateTime?  @map("consumed_at")
+  failedAttempts Int        @default(0) @map("failed_attempts")
+  createdAt      DateTime   @map("created_at")
+
+  @@index([actorId, purpose, action])
+  @@index([sessionId, action])
+  @@index([expiresAt])
+  @@map("auth_otp_challenge")
+  @@schema("s1_access")
+}
+
+/// Single-use refresh grant. Only the SHA-256 hash of the token is stored.
+model AuthRefreshToken {
+  tokenHash   String    @id @map("token_hash") @db.VarChar(64)
+  familyId    String    @map("family_id") @db.Uuid
+  actorId     String    @map("actor_id") @db.Uuid
+  sessionId   String    @map("session_id") @db.Uuid
+  accessToken String    @map("access_token") @db.VarChar(255)
+  expiresAt   DateTime  @map("expires_at")
+  consumedAt  DateTime? @map("consumed_at")
+  revokedAt   DateTime? @map("revoked_at")
+  replacedBy  String?   @map("replaced_by") @db.VarChar(64)
+  createdAt   DateTime  @map("created_at")
+
+  @@index([familyId])
+  @@index([actorId, sessionId])
+  @@index([expiresAt])
+  @@map("auth_refresh_token")
+  @@schema("s1_access")
+}
+
+/// Single-use step-up grant bound to one actor, session and action.
+model AuthStepUpToken {
+  tokenHash  String    @id @map("token_hash") @db.VarChar(64)
+  actorId    String    @map("actor_id") @db.Uuid
+  sessionId  String    @map("session_id") @db.Uuid
+  action     String    @db.VarChar(40)
+  expiresAt  DateTime  @map("expires_at")
+  consumedAt DateTime? @map("consumed_at")
+  createdAt  DateTime  @map("created_at")
+
+  @@index([actorId, sessionId, action])
+  @@index([expiresAt])
+  @@map("auth_step_up_token")
+  @@schema("s1_access")
+}
+
 /// Each service writes its own audit row in its own schema and local transaction.
 model AuditRecord {
   auditId        String    @id @default(uuid()) @map("audit_id") @db.Uuid

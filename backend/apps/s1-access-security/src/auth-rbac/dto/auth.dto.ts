@@ -50,7 +50,7 @@ export class PrincipalDto {
   accountStatus!: string;
 
   @IsIn(['ADMIN', 'SUPPORT', 'AUDITOR', 'SYSTEM'])
-  role?: string;
+  role?: string | null;
 
   @IsUUID()
   sessionId?: string;
