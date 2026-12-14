@@ -276,21 +276,39 @@ describe('F2 - Better Auth session mapping', () => {
         session: { id: 's-1' },
         user: { id: 'u-1', role: 'ADMIN' },
       }),
-    ).toEqual({ actorId: 'u-1', actorType: 'STAFF', role: 'ADMIN', sessionId: 's-1' });
+    ).toEqual({
+      actorId: 'u-1',
+      actorType: 'STAFF',
+      role: 'ADMIN',
+      sessionId: 's-1',
+      accountStatus: 'ACTIVE',
+    });
 
     expect(
       principalFromSession({
         session: { id: 's-1' },
         user: { id: 'u-1', role: 'agent' },
       }),
-    ).toEqual({ actorId: 'u-1', actorType: 'AGENT', role: null, sessionId: 's-1' });
+    ).toEqual({
+      actorId: 'u-1',
+      actorType: 'AGENT',
+      role: null,
+      sessionId: 's-1',
+      accountStatus: 'ACTIVE',
+    });
 
     expect(
       principalFromSession({
         session: { id: 's-1' },
         user: { id: 'u-1', role: null },
       }),
-    ).toEqual({ actorId: 'u-1', actorType: 'CUSTOMER', role: null, sessionId: 's-1' });
+    ).toEqual({
+      actorId: 'u-1',
+      actorType: 'CUSTOMER',
+      role: null,
+      sessionId: 's-1',
+      accountStatus: 'ACTIVE',
+    });
   });
 
   it('rejects banned users, unknown roles, SYSTEM and incomplete sessions', () => {

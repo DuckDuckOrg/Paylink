@@ -21,10 +21,10 @@ Rules:
 - Parameters: none
 - Success: `202` - OTP challenge created.
 - Errors: `400` BadRequest; `401` Unauthorized; `422` UnprocessableEntity; `429` TooManyRequests
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: `username` is the unique email Better Auth stores for the identity. The password is checked against Better Auth's credential hash; a failure returns one generic `401` whether or not the identity exists. A blocked account is `422`, decided only after valid credentials. The six-digit OTP is stored as an HMAC-SHA256 bound to the challenge id, expires after 300 s, dies after five wrong attempts and is single-use. A new challenge supersedes the previous open one for the actor. `channel` is `SMS` when the identity has a phone, otherwise `PUSH`.
+- Side effects / transaction: one local S1 transaction writes `auth_otp_challenge`, the `auth.otp.requested` outbox message for `paylink.notifications`, and the auth audit row. Better Auth only reads the credential; no session exists before the OTP check. OTP delivery is asynchronous.
+- Idempotency: not deduplicated; each request supersedes the previous challenge, so only the latest challenge verifies.
+- Example: `POST /api/v1/auth/login` with `{"username":"ada@example.com","password":"correct horse"}` returns `202 {"challengeId":"…","expiresAt":"…","purpose":"LOGIN","channel":"PUSH"}`. Bad credentials return `401` with `detail: "Invalid credentials."`.
 
 ## S1-AUTH-02 - verifyOtp
 
@@ -36,10 +36,10 @@ Rules:
 - Parameters: none
 - Success: `200` - Token pair issued.
 - Errors: `400` BadRequest; `401` Unauthorized; `429` TooManyRequests
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: the challenge must exist, be `LOGIN`, unconsumed, unexpired and under five failures; the OTP compare is constant time. Success issues one Better Auth session (the access token) and one refresh token stored only as a SHA-256 hash. The account must still be `ACTIVE`. Wrong, expired, consumed or exhausted challenges all return the same `401`; five failures invalidate the challenge. A consumed challenge is never verified twice and creates no second session.
+- Side effects / transaction: Better Auth writes the session; one local S1 transaction consumes the challenge by compare-and-set, writes `auth_refresh_token` and the audit row. Compensation: if the local transaction fails, the new session is revoked.
+- Idempotency: challenge consumption is compare-and-set; exactly one verification wins.
+- Example: `POST /api/v1/auth/otp/verify` with `{"challengeId":"…","otp":"123456"}` returns `200 {"accessToken":"…","refreshToken":"rt_…","tokenType":"Bearer","expiresAt":"…","principal":{"actorId":"…","actorType":"CUSTOMER","role":null,"accountStatus":"ACTIVE","sessionId":"…"}}`.
 
 ## S1-AUTH-03 - refreshToken
 
@@ -51,10 +51,10 @@ Rules:
 - Parameters: none
 - Success: `200` - New token pair. The old refresh token is consumed.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: the refresh token is opaque (`rt_…`), stored only as a SHA-256 hash and single-use. Rotation consumes the old row and inserts a new one; the old access token is revoked after the new session exists. Reusing a consumed token revokes its session and the whole token family and returns `401`. A revoked session or blocked account returns `403`; an unknown or expired token returns `401`.
+- Side effects / transaction: Better Auth creates and revokes the session; one local S1 transaction consumes the old grant, inserts the new grant and writes the audit row. Compensation: the new session is revoked if the local transaction fails.
+- Idempotency: a consumed token never returns a pair; replay is rejected.
+- Example: `POST /api/v1/auth/token/refresh` with `{"refreshToken":"rt_…"}` returns `200` with a new `TokenPair`; the same request again returns `401`.
 
 ## S1-AUTH-04 - logout
 
@@ -66,10 +66,10 @@ Rules:
 - Parameters: none
 - Success: `204` - Session revoked. Idempotent.
 - Errors: `401` Unauthorized
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: requires a bearer session. Revokes the Better Auth session and every refresh grant of that session. The revoke itself is idempotent: a second call for the same session is a no-op. A request carrying an already-revoked token is still rejected with `401` by the guard before the controller.
+- Side effects / transaction: Better Auth deletes the session; one local S1 transaction revokes the refresh family and writes the audit row.
+- Idempotency: yes; delete and family revoke are no-ops when already done.
+- Example: `POST /api/v1/auth/logout` with `Authorization: Bearer <session token>` returns `204`; repeating it with the revoked token returns `401`.
 
 ## S1-AUTH-05 - stepUp
 
@@ -111,10 +111,10 @@ Rules:
 - Parameters: none
 - Success: `200` - Current principal.
 - Errors: `401` Unauthorized; `403` Forbidden
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: returns only the principal the guard verified from the session; `accountStatus` is `ACTIVE` because a banned actor never holds a session. `X-Actor-*` headers are never read. A malformed, expired or revoked token is `401`; a principal with no policy rule is `403`, both as RFC 7807 problem+json.
+- Side effects / transaction: none.
+- Idempotency: safe GET.
+- Example: `GET /api/v1/auth/me` with a customer session returns `200 {"actorId":"…","actorType":"CUSTOMER","role":null,"accountStatus":"ACTIVE","sessionId":"…"}`; without a token it returns `401` with code `UNAUTHENTICATED`.
 
 ## S1-HOOK-01 - receiveTopUpNetCallback
 
@@ -151,11 +151,11 @@ Rules:
 
 | SPEC id    | FR           | operationId             | Test file                                 | Status      |
 | ---------- | ------------ | ----------------------- | ----------------------------------------- | ----------- |
-| S1-AUTH-01 | FR-29        | login                   | -                                         | stub        |
-| S1-AUTH-02 | FR-29        | verifyOtp               | -                                         | stub        |
-| S1-AUTH-03 | FR-29        | refreshToken            | -                                         | stub        |
-| S1-AUTH-04 | FR-29        | logout                  | -                                         | stub        |
-| S1-AUTH-05 | FR-29        | stepUp                  | -                                         | stub        |
-| S1-AUTH-07 | FR-29        | stepUpChallenge         | -                                         | stub        |
-| S1-AUTH-06 | FR-29        | me                      | -                                         | stub        |
+| S1-AUTH-01 | FR-29        | login                   | backend/test/unit/auth-flows.spec.ts      | implemented |
+| S1-AUTH-02 | FR-29        | verifyOtp               | backend/test/unit/auth-flows.spec.ts      | implemented |
+| S1-AUTH-03 | FR-29        | refreshToken            | backend/test/unit/auth-flows.spec.ts      | implemented |
+| S1-AUTH-04 | FR-29        | logout                  | backend/test/unit/auth-flows.spec.ts      | implemented |
+| S1-AUTH-05 | FR-29        | stepUp                  | backend/test/unit/auth-flows.spec.ts      | implemented |
+| S1-AUTH-07 | FR-29        | stepUpChallenge         | backend/test/unit/auth-flows.spec.ts      | implemented |
+| S1-AUTH-06 | FR-29        | me                      | backend/test/unit/auth-flows.spec.ts      | implemented |
 | S1-HOOK-01 | FR-14, FR-30 | receiveTopUpNetCallback | backend/test/unit/webhook-ingress.spec.ts | implemented |

@@ -12,6 +12,7 @@ const PRINCIPALS: Record<string, AuthPrincipal> = {
   support: { actorId: 'u-1', actorType: 'STAFF', role: 'SUPPORT', sessionId: 's-s' },
   auditor: { actorId: 'u-2', actorType: 'STAFF', role: 'AUDITOR', sessionId: 's-au' },
   admin: { actorId: 'u-3', actorType: 'STAFF', role: 'ADMIN', sessionId: 's-ad' },
+  system: { actorId: 'sys-1', actorType: 'SYSTEM', role: 'SYSTEM', sessionId: 's-sys' },
 };
 
 class FakeSessions extends SessionVerifier {
@@ -118,14 +119,37 @@ describe('F2 - S1-RBAC-01 unauthenticated HTTP is 401 problem+json', () => {
     expect(response.body.code).toBe('FORBIDDEN');
   });
 
-  it('lets an allowed role reach the S1 controller behind the guard', async () => {
+  it('serves /auth/me to an allowed role behind the guard', async () => {
     const response = await request(app.getHttpServer())
       .get('/api/v1/auth/me')
       .set('authorization', bearer('customer'));
 
-    // The route is still a stub; 501 proves the guard admitted the caller.
-    expect(response.status).toBe(501);
-    expect(response.body.code).toBe('NOT_IMPLEMENTED');
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      actorId: 'c-1',
+      actorType: 'CUSTOMER',
+      role: null,
+      accountStatus: 'ACTIVE',
+      sessionId: 's-c',
+    });
+  });
+
+  it('rejects /auth/me without a token as 401 problem+json', async () => {
+    const response = await request(app.getHttpServer()).get('/api/v1/auth/me');
+
+    expect(response.status).toBe(401);
+    expect(response.headers['content-type']).toContain('application/problem+json');
+    expect(response.body.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('rejects /auth/me for a principal the policy never grants as 403 problem+json', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/auth/me')
+      .set('authorization', bearer('system'));
+
+    expect(response.status).toBe(403);
+    expect(response.headers['content-type']).toContain('application/problem+json');
+    expect(response.body.code).toBe('FORBIDDEN');
   });
 
   it('lets an allowed staff role through to the gateway', async () => {
