@@ -14,10 +14,10 @@ runs:
           backend/platform/package-lock.json
           backend/apps/*/package-lock.json
 
-    # One cache entry for every install. Keyed by all lockfiles and the platform
-    # sources, because each service's node_modules holds a packed copy of
-    # @paylink/platform: a platform source change must invalidate the cache even
-    # when no lockfile changes.
+    # One cache entry for every install. Keyed by all lockfiles, every Prisma
+    # schema (the entry holds the generated Prisma clients) and the platform
+    # sources (each service's node_modules holds a packed copy of
+    # @paylink/platform).
     - name: Restore installed modules
       id: modules
       uses: actions/cache@v4
@@ -26,7 +26,7 @@ runs:
           backend/node_modules
           backend/platform/node_modules
           backend/apps/*/node_modules
-        key: node-modules-v3-${{ runner.os }}-${{ hashFiles('backend/package-lock.json', 'backend/platform/package-lock.json', 'backend/apps/*/package-lock.json', 'backend/platform/src/**') }}
+        key: node-modules-v3-${{ runner.os }}-${{ hashFiles('backend/package-lock.json', 'backend/platform/package-lock.json', 'backend/apps/*/package-lock.json', 'backend/apps/*/prisma/schema.prisma', 'backend/platform/src/**') }}
 
     - name: Install tooling
       if: steps.modules.outputs.cache-hit != 'true'

@@ -1,12 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AuthService } from '@thallesp/nestjs-better-auth';
-import {
-  STAFF_ROLES,
-  type ActorType,
-  type AuthPrincipal,
-  type HumanRole,
-  type Role,
-} from '../domain/auth-principal';
+import { classifyRole, type AuthPrincipal } from '../domain/auth-principal';
 import { SessionVerifier } from '../ports/session-verifier.port';
 
 interface SessionResult {
@@ -38,26 +32,18 @@ export function principalFromSession(result: SessionResult | null): AuthPrincipa
     return null;
   }
 
-  const normalized = (result.user.role ?? '').trim().toUpperCase();
-  let actorType: ActorType;
-  let role: Role | null = null;
-
-  if (STAFF_ROLES.includes(normalized as HumanRole)) {
-    actorType = 'STAFF';
-    role = normalized as Role;
-  } else if (normalized === 'AGENT') {
-    actorType = 'AGENT';
-  } else if (normalized === '' || normalized === 'CUSTOMER' || normalized === 'USER') {
-    // Better Auth's default admin-plugin role is `user`; every self-registered
-    // actor is a customer until a staff or agent role is assigned.
-    actorType = 'CUSTOMER';
-  } else {
-    // SYSTEM and unknown role names are internal-only and never cross the
-    // gateway. Fail closed instead of guessing.
+  const classified = classifyRole(result.user.role);
+  if (!classified) {
     return null;
   }
 
-  return { actorId: userId, actorType, role, sessionId };
+  return {
+    actorId: userId,
+    actorType: classified.actorType,
+    role: classified.role,
+    sessionId,
+    accountStatus: 'ACTIVE',
+  };
 }
 
 @Injectable()

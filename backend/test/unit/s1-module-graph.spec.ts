@@ -31,6 +31,15 @@ describe('S1-RBAC-01 - S1 application graph boots with one authorization gate', 
       cwd: appDir,
       encoding: 'utf8',
       timeout: 20_000,
+      env: {
+        ...process.env,
+        // CI can define these as empty strings; `??=` in test/setup.ts would
+        // keep the empty value and config validation would abort the boot.
+        BETTER_AUTH_SECRET:
+          process.env.BETTER_AUTH_SECRET || 'test-secret-that-is-at-least-32-chars',
+        DATABASE_URL:
+          process.env.DATABASE_URL || 'postgresql://test:test@127.0.0.1:5432/test?schema=public',
+      },
     });
 
     expect({ status: result.status, output: result.stdout + result.stderr }).toEqual({

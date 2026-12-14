@@ -15,7 +15,7 @@ import { isPublicHealthPath } from './route-policy';
 
 type RequestWithPrincipal = Request & { principal?: AuthPrincipal };
 
-function bearerToken(header: string | string[] | undefined): string | null {
+export function bearerToken(header: string | string[] | undefined): string | null {
   const value = Array.isArray(header) ? header[0] : header;
   if (!value) {
     return null;
