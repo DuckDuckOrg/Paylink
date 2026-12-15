@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { OTP_MAX_ATTEMPTS, OTP_TTL_SECONDS, authAuditRetention } from './auth.constants';
-import type { ActorType } from './entities/auth-principal.entity';
-import type { OtpChallenge, OtpChannel, OtpPurpose } from './entities/otp-challenge.entity';
+import type { ActorType } from './domain/auth-principal';
+import type { OtpChallenge, OtpChannel, OtpPurpose } from './domain/otp-challenge';
 import { AuthAuditPort } from './ports/auth-audit-port.port';
 import { OtpEventPublisher } from './ports/otp-event-publisher.port';
 import { UnitOfWork } from './ports/unit-of-work.port';

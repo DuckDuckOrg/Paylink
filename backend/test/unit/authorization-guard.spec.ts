@@ -6,7 +6,7 @@ import { IS_PUBLIC_KEY } from '../../apps/s1-access-security/src/auth-rbac/decor
 import type {
   AuthPrincipal,
   Role,
-} from '../../apps/s1-access-security/src/auth-rbac/entities/auth-principal.entity';
+} from '../../apps/s1-access-security/src/auth-rbac/domain/auth-principal';
 import { principalFromSession } from '../../apps/s1-access-security/src/auth-rbac/adapters/better-auth-session-verifier.adapter';
 import { SessionVerifier } from '../../apps/s1-access-security/src/auth-rbac/ports/session-verifier.port';
 import { RbacPolicy } from '../../apps/s1-access-security/src/auth-rbac/rbac-policy.service';

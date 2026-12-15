@@ -12,7 +12,7 @@ export class OutboxService {
   ) {}
 
   append(input: OutboxEventInput): Promise<OutboxEvent> {
-    return this.events.create(this.factory.create(input));
+    return this.events.append(this.factory.create(input));
   }
 
   markPublished(eventId: string): Promise<void> {

@@ -12,10 +12,6 @@ import {
 } from './repositories/account-block.repository';
 import { CustomerRepository, PrismaCustomerRepository } from './repositories/customer.repository';
 import {
-  PrismaRefundRequestRepository,
-  RefundRequestRepository,
-} from './repositories/refund-request.repository';
-import {
   PrismaWalletBalanceProjectionRepository,
   WalletBalanceProjectionRepository,
 } from './repositories/wallet-balance-projection.repository';
@@ -44,8 +40,6 @@ import { WalletService } from './wallet-service.service';
     PrismaWalletBalanceProjectionRepository,
     { provide: AccountBlockRepository, useClass: PrismaAccountBlockRepository },
     PrismaAccountBlockRepository,
-    { provide: RefundRequestRepository, useClass: PrismaRefundRequestRepository },
-    PrismaRefundRequestRepository,
     AccountsWalletService,
     CustomerService,
     WalletService,
@@ -61,7 +55,6 @@ import { WalletService } from './wallet-service.service';
     WalletRepository,
     WalletBalanceProjectionRepository,
     AccountBlockRepository,
-    RefundRequestRepository,
   ],
 })
 export class AccountLedgerModule {}

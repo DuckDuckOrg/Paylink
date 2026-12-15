@@ -19,7 +19,7 @@ import {
   StepUpChallengeRequestDto,
   StepUpRequestDto,
 } from './dto/auth.dto';
-import type { AuthPrincipal } from './entities/auth-principal.entity';
+import type { AuthPrincipal } from './domain/auth-principal';
 import { bearerToken } from './authorization.guard';
 
 type AuthenticatedRequest = Request & { principal?: AuthPrincipal };

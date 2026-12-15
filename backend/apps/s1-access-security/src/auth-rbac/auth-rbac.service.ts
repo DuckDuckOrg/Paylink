@@ -24,10 +24,10 @@ import {
   StepUpTokenDto,
   TokenPairDto,
 } from './dto/auth.dto';
-import type { AccountView } from './entities/account-view.entity';
-import type { AuthPrincipal } from './entities/auth-principal.entity';
-import type { OtpChallenge } from './entities/otp-challenge.entity';
-import type { TokenPair } from './entities/token-pair.entity';
+import type { AccountView } from './domain/account-view';
+import type { AuthPrincipal } from './domain/auth-principal';
+import type { OtpChallenge } from './domain/otp-challenge';
+import type { TokenPair } from './domain/token-pair';
 import { AccountLookupPort } from './ports/account-lookup-port.port';
 import { AuthAuditPort } from './ports/auth-audit-port.port';
 import { RateLimiterPort } from './ports/rate-limiter.port';

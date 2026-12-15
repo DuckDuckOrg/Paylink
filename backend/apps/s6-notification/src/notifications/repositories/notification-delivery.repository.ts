@@ -4,6 +4,8 @@ import { PrismaService } from '../../database/prisma.service';
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class NotificationDeliveryRepository {
+  abstract append(delivery: NotificationDelivery): Promise<NotificationDelivery>;
+  abstract findByTask(notificationId: string): Promise<NotificationDelivery[]>;
   abstract findById(id: string): Promise<NotificationDelivery | null>;
   abstract findMany(
     args?: Prisma.NotificationDeliveryFindManyArgs,
@@ -15,6 +17,17 @@ export abstract class NotificationDeliveryRepository {
 export class PrismaNotificationDeliveryRepository extends NotificationDeliveryRepository {
   constructor(private readonly prisma: PrismaService) {
     super();
+  }
+
+  append(delivery: NotificationDelivery): Promise<NotificationDelivery> {
+    return this.prisma.notificationDelivery.create({ data: delivery });
+  }
+
+  findByTask(notificationId: string): Promise<NotificationDelivery[]> {
+    return this.prisma.notificationDelivery.findMany({
+      where: { notificationId },
+      orderBy: { attemptNo: 'asc' },
+    });
   }
 
   findById(id: string): Promise<NotificationDelivery | null> {

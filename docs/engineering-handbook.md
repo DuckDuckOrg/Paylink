@@ -57,6 +57,12 @@ guarantee; Redis only moves the work.
   (`src/<feature>/repositories`). Only those repositories import the generated
   Prisma client; controllers and application services depend on the repository
   port.
+- An entity in `src/<feature>/entities` is a Prisma type re-export
+  (`export type { Model } from '@prisma/client'`), never a one-line placeholder.
+  A repository port returns a domain or Prisma model type — never `unknown` —
+  and does not cast through `Record`. `backend/test/unit/repository-hygiene.spec.ts`
+  enforces both rules, and `npm run test:integration` proves one real round-trip
+  per service against a migrated schema.
 - Money is stored as `numeric`/decimal and carried through JSON as strings.
   Never a float, never a JSON number.
 - A financial write is one local transaction in the owning schema: state change,

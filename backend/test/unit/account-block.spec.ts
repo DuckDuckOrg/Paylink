@@ -21,6 +21,10 @@ class FakeBlockRepository extends AccountBlockRepository {
   active: AccountBlock | null = null;
   readonly calls: Array<BlockAccountInput | UnblockAccountInput> = [];
 
+  async save(block: AccountBlock): Promise<AccountBlock> {
+    return block;
+  }
+
   async findById(): Promise<AccountBlock | null> {
     return null;
   }

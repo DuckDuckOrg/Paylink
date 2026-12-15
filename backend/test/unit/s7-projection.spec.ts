@@ -1,17 +1,22 @@
 import type { ConfigService } from '@nestjs/config';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, ReconProjection } from '@prisma/client';
 import { InMemoryMessageConsumer } from '../../apps/s7-reconciliation/src/messaging/in-memory-message-consumer.adapter';
 import {
   PaymentAnalyticsRepository,
   ReconProjectionEvent,
 } from '../../apps/s7-reconciliation/src/admin-analytics/repositories/payment-analytics.repository';
 import { ReconProjectionConsumer } from '../../apps/s7-reconciliation/src/admin-analytics/workers/recon-projection.consumer';
+import { PaymentAnalyticsRow } from '../../apps/s7-reconciliation/src/admin-analytics/domain/payment-analytics-row';
 
 class FakeAnalyticsRepository extends PaymentAnalyticsRepository {
   readonly rows: ReconProjectionEvent[] = [];
   readonly claims = new Set<string>();
 
-  async findById(): Promise<unknown> {
+  async aggregateDaily(): Promise<PaymentAnalyticsRow[]> {
+    return [];
+  }
+
+  async findById(): Promise<ReconProjection | null> {
     return null;
   }
 

@@ -7,12 +7,17 @@ import { PrismaService } from '../../database/prisma.service';
  * relayed by this service.
  */
 export abstract class OutboxEventRepository {
+  abstract append(
+    data: Prisma.OutboxEventCreateInput,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<OutboxEvent>;
   abstract create(
     data: Prisma.OutboxEventCreateInput,
     transaction?: Prisma.TransactionClient,
   ): Promise<OutboxEvent>;
   abstract findPending(limit: number): Promise<OutboxEvent[]>;
   abstract markPublished(eventId: string, publishedAt: Date): Promise<void>;
+  abstract markFailed(eventId: string, attempts: number): Promise<void>;
   abstract markAttempt(
     eventId: string,
     attempts: number,
@@ -24,6 +29,13 @@ export abstract class OutboxEventRepository {
 export class PrismaOutboxEventRepository extends OutboxEventRepository {
   constructor(private readonly prisma: PrismaService) {
     super();
+  }
+
+  append(
+    data: Prisma.OutboxEventCreateInput,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<OutboxEvent> {
+    return this.create(data, transaction);
   }
 
   create(
@@ -48,14 +60,18 @@ export class PrismaOutboxEventRepository extends OutboxEventRepository {
     });
   }
 
-  async markAttempt(
-    eventId: string,
-    attempts: number,
-    status: 'PENDING' | 'FAILED',
-  ): Promise<void> {
+  async markFailed(eventId: string, attempts: number): Promise<void> {
     await this.prisma.outboxEvent.update({
       where: { eventId },
-      data: { attempts, status },
+      data: { attempts, status: 'FAILED' },
     });
+  }
+
+  markAttempt(eventId: string, attempts: number, status: 'PENDING' | 'FAILED'): Promise<void> {
+    return status === 'FAILED'
+      ? this.markFailed(eventId, attempts)
+      : this.prisma.outboxEvent
+          .update({ where: { eventId }, data: { attempts, status } })
+          .then(() => undefined);
   }
 }

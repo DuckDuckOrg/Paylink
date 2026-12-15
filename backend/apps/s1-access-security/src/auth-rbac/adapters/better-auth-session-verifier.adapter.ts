@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AuthService } from '@thallesp/nestjs-better-auth';
-import { classifyRole, type AuthPrincipal } from '../entities/auth-principal.entity';
+import { classifyRole, type AuthPrincipal } from '../domain/auth-principal';
 import { SessionVerifier } from '../ports/session-verifier.port';
 
 interface SessionResult {

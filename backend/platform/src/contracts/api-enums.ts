@@ -1,4 +1,6 @@
 export const ACTOR_TYPES = ['CUSTOMER', 'AGENT', 'STAFF', 'SYSTEM'] as const;
+export const BILLER_EVENT_STATUSES = ['RECEIVED', 'CONSUMED', 'IGNORED', 'DISCREPANCY'] as const;
+export type BillerEventStatus = (typeof BILLER_EVENT_STATUSES)[number];
 export const VERIFICATION_TIERS = ['BASIC', 'VERIFIED'] as const;
 export const ACCOUNT_STATUSES = ['ACTIVE', 'BLOCKED'] as const;
 export const BLOCK_SUBJECT_TYPES = ['CUSTOMER', 'AGENT'] as const;

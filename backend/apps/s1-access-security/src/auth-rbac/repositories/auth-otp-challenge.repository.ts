@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { AuthOtpChallenge as OtpChallengeRow } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
-import type { OtpChallenge } from '../entities/otp-challenge.entity';
+import type { OtpChallenge } from '../domain/otp-challenge';
 import type { AuthTransaction } from '../ports/unit-of-work.port';
 import { clientFor } from './prisma-unit-of-work';
 

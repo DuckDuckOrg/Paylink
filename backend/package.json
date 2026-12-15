@@ -29,6 +29,7 @@
     "format:check": "prettier --check \"{platform,apps,test}/**/*.ts\"",
     "lint": "eslint \"{platform,apps,test}/**/*.ts\" --max-warnings 0",
     "test": "NODE_OPTIONS=--experimental-vm-modules jest",
+    "test:integration": "test -n \"$INTEGRATION_DATABASE_URL\" || { echo 'INTEGRATION_DATABASE_URL is required' >&2; exit 1; }; NODE_OPTIONS=--experimental-vm-modules jest --runInBand --testPathPattern test/integration",
     "test:cov": "NODE_OPTIONS=--experimental-vm-modules jest --coverage",
     "prisma:generate": "for app in apps/*; do npm --prefix \"$app\" run prisma:generate || exit 1; done",
     "prisma:migrate:deploy": "for app in apps/*; do npm --prefix \"$app\" run prisma:migrate:deploy || exit 1; done"

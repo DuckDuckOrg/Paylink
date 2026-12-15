@@ -48,6 +48,7 @@ const activeBlock = (
  * and the audit row commit together, or nothing changes.
  */
 export abstract class AccountBlockRepository {
+  abstract save(block: AccountBlock): Promise<AccountBlock>;
   abstract findById(id: string): Promise<AccountBlock | null>;
   abstract findMany(args?: Prisma.AccountBlockFindManyArgs): Promise<AccountBlock[]>;
   abstract create(data: Prisma.AccountBlockCreateInput): Promise<AccountBlock>;
@@ -64,6 +65,15 @@ export abstract class AccountBlockRepository {
 export class PrismaAccountBlockRepository extends AccountBlockRepository {
   constructor(private readonly prisma: PrismaService) {
     super();
+  }
+
+  save(block: AccountBlock): Promise<AccountBlock> {
+    const { blockId, ...data } = block;
+    return this.prisma.accountBlock.upsert({
+      where: { blockId },
+      update: data,
+      create: block,
+    });
   }
 
   findById(id: string): Promise<AccountBlock | null> {

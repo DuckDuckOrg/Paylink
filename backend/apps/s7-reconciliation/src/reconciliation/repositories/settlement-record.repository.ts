@@ -4,7 +4,12 @@ import { PrismaService } from '../../database/prisma.service';
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class SettlementRecordRepository {
+  abstract save(record: SettlementRecord): Promise<SettlementRecord>;
   abstract findById(id: string): Promise<SettlementRecord | null>;
+  abstract findByBillerAndDate(
+    billerId: string,
+    businessDate: Date,
+  ): Promise<SettlementRecord | null>;
   abstract findMany(args?: Prisma.SettlementRecordFindManyArgs): Promise<SettlementRecord[]>;
   abstract create(data: Prisma.SettlementRecordCreateInput): Promise<SettlementRecord>;
 }
@@ -15,8 +20,24 @@ export class PrismaSettlementRecordRepository extends SettlementRecordRepository
     super();
   }
 
+  save(record: SettlementRecord): Promise<SettlementRecord> {
+    const { settlementRecordId, ...data } = record;
+    return this.prisma.settlementRecord.upsert({
+      where: { settlementRecordId },
+      update: data,
+      create: record,
+    });
+  }
+
   findById(id: string): Promise<SettlementRecord | null> {
     return this.prisma.settlementRecord.findUnique({ where: { settlementRecordId: id } });
+  }
+
+  findByBillerAndDate(billerId: string, businessDate: Date): Promise<SettlementRecord | null> {
+    return this.prisma.settlementRecord.findFirst({
+      where: { billerId, businessDate },
+      orderBy: { importedAt: 'desc' },
+    });
   }
   findMany(args?: Prisma.SettlementRecordFindManyArgs): Promise<SettlementRecord[]> {
     return this.prisma.settlementRecord.findMany(args);

@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { AuthService } from '@thallesp/nestjs-better-auth';
 import { verifyPassword } from 'better-auth/crypto';
-import { AccountView } from '../entities/account-view.entity';
-import { classifyRole } from '../entities/auth-principal.entity';
+import { AccountView } from '../domain/account-view';
+import { classifyRole } from '../domain/auth-principal';
 import { AccountLookupPort } from '../ports/account-lookup-port.port';
 
 interface BetterAuthUser {

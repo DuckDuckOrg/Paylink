@@ -4,6 +4,8 @@ import { PrismaService } from '../../database/prisma.service';
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class BatchFileRepository {
+  abstract save(file: BatchFile): Promise<BatchFile>;
+  abstract findOpen(billerId: string, businessDate: Date): Promise<BatchFile | null>;
   abstract findById(id: string): Promise<BatchFile | null>;
   abstract findMany(args?: Prisma.BatchFileFindManyArgs): Promise<BatchFile[]>;
   abstract create(data: Prisma.BatchFileCreateInput): Promise<BatchFile>;
@@ -13,6 +15,22 @@ export abstract class BatchFileRepository {
 export class PrismaBatchFileRepository extends BatchFileRepository {
   constructor(private readonly prisma: PrismaService) {
     super();
+  }
+
+  save(file: BatchFile): Promise<BatchFile> {
+    const { batchId, ...data } = file;
+    return this.prisma.batchFile.upsert({
+      where: { batchId },
+      update: data,
+      create: file,
+    });
+  }
+
+  findOpen(billerId: string, businessDate: Date): Promise<BatchFile | null> {
+    return this.prisma.batchFile.findFirst({
+      where: { billerId, businessDate, status: 'OPEN' },
+      orderBy: { batchId: 'asc' },
+    });
   }
 
   findById(id: string): Promise<BatchFile | null> {

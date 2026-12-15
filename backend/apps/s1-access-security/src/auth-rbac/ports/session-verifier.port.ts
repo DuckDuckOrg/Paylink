@@ -1,4 +1,4 @@
-import type { AuthPrincipal } from '../entities/auth-principal.entity';
+import type { AuthPrincipal } from '../domain/auth-principal';
 
 /**
  * Verifies a bearer access token and returns the acting principal.

@@ -1,4 +1,4 @@
-import type { AccountView } from '../entities/account-view.entity';
+import type { AccountView } from '../domain/account-view';
 
 /**
  * Identity reads from Better Auth. `authenticate` verifies the first factor

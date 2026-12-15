@@ -9,6 +9,15 @@ import { PercentWithFloorStrategy } from './percent-with-floor-strategy.service'
 import { FeesCommissionsPort } from './ports/fees-commissions-port.port';
 import { PromotionPolicy } from './promotion-policy.service';
 import { QuoteFactory } from './quote-factory.service';
+import {
+  AgentCommissionRepository,
+  PrismaAgentCommissionRepository,
+} from './repositories/agent-commission.repository';
+import { FeeRuleRepository, PrismaFeeRuleRepository } from './repositories/fee-rule.repository';
+import {
+  PrismaPromotionRepository,
+  PromotionRepository,
+} from './repositories/promotion.repository';
 import { PrismaQuoteRepository, QuoteRepository } from './repositories/quote.repository';
 import { RoundingPolicy } from './rounding-policy.service';
 import { TieredFeeStrategy } from './tiered-fee-strategy.service';
@@ -19,6 +28,12 @@ import { ZeroFeeStrategy } from './zero-fee-strategy.service';
   providers: [
     { provide: QuoteRepository, useClass: PrismaQuoteRepository },
     PrismaQuoteRepository,
+    { provide: FeeRuleRepository, useClass: PrismaFeeRuleRepository },
+    PrismaFeeRuleRepository,
+    { provide: PromotionRepository, useClass: PrismaPromotionRepository },
+    PrismaPromotionRepository,
+    { provide: AgentCommissionRepository, useClass: PrismaAgentCommissionRepository },
+    PrismaAgentCommissionRepository,
     FeesCommissionsService,
     FeeCalculator,
     FeeRuleVersioningService,
@@ -32,6 +47,6 @@ import { ZeroFeeStrategy } from './zero-fee-strategy.service';
     PromotionPolicy,
     FeesCommissionsPort,
   ],
-  exports: [QuoteRepository],
+  exports: [QuoteRepository, FeeRuleRepository, PromotionRepository, AgentCommissionRepository],
 })
 export class FeesCommissionsModule {}

@@ -1,4 +1,4 @@
-import type { IssuedSession } from '../entities/token-pair.entity';
+import type { IssuedSession } from '../domain/token-pair';
 
 /**
  * Session operations against Better Auth's own session store.

@@ -8,9 +8,9 @@ import {
 import type { ConfigService } from '@paylink/platform';
 import { AuthRbacService } from '../../apps/s1-access-security/src/auth-rbac/auth-rbac.service';
 import { authAuditRetention } from '../../apps/s1-access-security/src/auth-rbac/auth.constants';
-import type { AccountView } from '../../apps/s1-access-security/src/auth-rbac/entities/account-view.entity';
-import type { AuthPrincipal } from '../../apps/s1-access-security/src/auth-rbac/entities/auth-principal.entity';
-import type { OtpChallenge } from '../../apps/s1-access-security/src/auth-rbac/entities/otp-challenge.entity';
+import type { AccountView } from '../../apps/s1-access-security/src/auth-rbac/domain/account-view';
+import type { AuthPrincipal } from '../../apps/s1-access-security/src/auth-rbac/domain/auth-principal';
+import type { OtpChallenge } from '../../apps/s1-access-security/src/auth-rbac/domain/otp-challenge';
 import { OtpChallengeService } from '../../apps/s1-access-security/src/auth-rbac/otp-challenge-service.service';
 import { AccountLookupPort } from '../../apps/s1-access-security/src/auth-rbac/ports/account-lookup-port.port';
 import {
@@ -38,7 +38,7 @@ import {
 } from '../../apps/s1-access-security/src/auth-rbac/repositories/auth-step-up-token.repository';
 import { StepUpPolicy } from '../../apps/s1-access-security/src/auth-rbac/step-up-policy.service';
 import { TokenService } from '../../apps/s1-access-security/src/auth-rbac/token-service.service';
-import type { IssuedSession } from '../../apps/s1-access-security/src/auth-rbac/entities/token-pair.entity';
+import type { IssuedSession } from '../../apps/s1-access-security/src/auth-rbac/domain/token-pair';
 
 const SECRET = 'test-secret-that-is-at-least-32-chars';
 const NOW = new Date('2026-12-14T12:00:00.000Z');

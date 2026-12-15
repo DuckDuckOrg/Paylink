@@ -1,8 +1,8 @@
-import { HUMAN_ROLES, type AuthPrincipal, type HumanRole } from './entities/auth-principal.entity';
+import { HUMAN_ROLES, type AuthPrincipal, type HumanRole } from './domain/auth-principal';
 
 /** Re-exported so the guard, its tests and the matrix read one role list. */
-export { HUMAN_ROLES } from './entities/auth-principal.entity';
-export type { HumanRole } from './entities/auth-principal.entity';
+export { HUMAN_ROLES } from './domain/auth-principal';
+export type { HumanRole } from './domain/auth-principal';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 

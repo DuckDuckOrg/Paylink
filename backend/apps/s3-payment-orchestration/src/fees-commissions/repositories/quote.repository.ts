@@ -4,6 +4,7 @@ import { PrismaService } from '../../database/prisma.service';
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class QuoteRepository {
+  abstract save(quote: Quote): Promise<Quote>;
   abstract findById(id: string): Promise<Quote | null>;
   abstract findMany(args?: Prisma.QuoteFindManyArgs): Promise<Quote[]>;
   abstract create(data: Prisma.QuoteCreateInput): Promise<Quote>;
@@ -13,6 +14,15 @@ export abstract class QuoteRepository {
 export class PrismaQuoteRepository extends QuoteRepository {
   constructor(private readonly prisma: PrismaService) {
     super();
+  }
+
+  save(quote: Quote): Promise<Quote> {
+    const { quoteId, ...data } = quote;
+    return this.prisma.quote.upsert({
+      where: { quoteId },
+      update: data,
+      create: quote,
+    });
   }
 
   findById(id: string): Promise<Quote | null> {

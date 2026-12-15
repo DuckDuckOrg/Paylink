@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AuthService } from '@thallesp/nestjs-better-auth';
-import type { IssuedSession } from '../entities/token-pair.entity';
+import type { IssuedSession } from '../domain/token-pair';
 import { SessionRepository } from '../ports/session-repository.port';
 
 interface InternalSessionAdapter {
