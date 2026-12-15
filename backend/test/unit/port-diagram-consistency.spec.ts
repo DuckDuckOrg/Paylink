@@ -12,7 +12,7 @@ interface Adoption {
 }
 
 /**
- * this is deliberately not derived from the diagrams: 
+ * this is deliberately not derived from the diagrams:
  * where a diagram method cannot be implemented
  * without breaking AGENTS.md, the schema or an accepted issue, the adopted
  * resolution is recorded here instead. This guard only asserts that the
