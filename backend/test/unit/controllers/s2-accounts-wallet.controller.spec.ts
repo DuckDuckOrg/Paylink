@@ -52,14 +52,12 @@ describe('F3 - AccountsWalletController', () => {
   });
 
   it('POST /customers returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer())
-      .post('/api/v1/customers')
-      .send({
-        fullName: 'A B',
-        nationalId: '12345678901234',
-        phone: '01000000000',
-        password: 'password1',
-      });
+    const res = await request(app.getHttpServer()).post('/api/v1/customers').send({
+      fullName: 'A B',
+      nationalId: '12345678901234',
+      phone: '01000000000',
+      password: 'password1',
+    });
     expect(res.status).toBe(501);
     expect(res.body).toMatchObject({
       status: 501,
