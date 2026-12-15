@@ -12,8 +12,8 @@ interface Adoption {
 }
 
 /**
- * The explicit adoption map from plan/repoimpplan.md §3.1. It is deliberately
- * not derived from the diagrams: where a diagram method cannot be implemented
+ * this is deliberately not derived from the diagrams: 
+ * where a diagram method cannot be implemented
  * without breaking AGENTS.md, the schema or an accepted issue, the adopted
  * resolution is recorded here instead. This guard only asserts that the
  * adopted names exist; it never asserts the absence of compatibility methods.
