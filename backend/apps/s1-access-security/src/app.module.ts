@@ -1,7 +1,6 @@
-import { Module, type Provider } from '@nestjs/common';
+import { Module, type DynamicModule, type Provider, type Type } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ArcjetGuard, ArcjetModule, shield } from '@arcjet/nest';
-import { WebhooksModule } from '@nestjs/webhooks';
 import { PlatformModule } from '@paylink/platform';
 import { ServiceBoardController } from '@paylink/platform';
 import { AuthRbacModule } from './auth-rbac/auth-rbac.module';
@@ -15,11 +14,10 @@ import { WebhookIngressModule } from './webhook-ingress/webhook-ingress.module';
 const arcjetKey = process.env.ARCJET_KEY;
 const arcjetMode = process.env.ARCJET_MODE === 'LIVE' ? 'LIVE' : 'DRY_RUN';
 
-const edgeImports = [
+const edgeImports: Array<Type<unknown> | DynamicModule> = [
   S1AuthModule,
   OutboxModule,
   // S1 forwards verified TopUpNet callbacks to S5; no outgoing webhook store.
-  WebhooksModule.forRoot({ outgoing: false, allowInMemoryStorage: true }),
 ];
 
 const edgeProviders: Provider[] = [];

@@ -60,7 +60,7 @@ export class BetterAuthSessionVerifier extends SessionVerifier {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Session verification unavailable: ${message}`);
+      throw new Error(`Session verification unavailable: ${message}`, { cause: error });
     }
 
     return principalFromSession(result);
