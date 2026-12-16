@@ -1,26 +1,23 @@
-import { Module, type Provider } from '@nestjs/common';
+import { Module, type DynamicModule, type Provider, type Type } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ArcjetGuard, ArcjetModule, shield } from '@arcjet/nest';
-import { OutboxModule } from '@nestjs/outbox';
-import { WebhooksModule } from '@nestjs/webhooks';
 import { PlatformModule } from '@paylink/platform';
 import { ServiceBoardController } from '@paylink/platform';
 import { AuthRbacModule } from './auth-rbac/auth-rbac.module';
 import { S1AuthModule } from './auth/s1-auth.module';
 import { DatabaseModule } from './database/database.module';
 import { GatewayModule } from './gateway/gateway.module';
+import { OutboxModule } from './outbox/outbox.module';
 import { LeaseModule } from './ownership/lease.module';
 import { WebhookIngressModule } from './webhook-ingress/webhook-ingress.module';
 
 const arcjetKey = process.env.ARCJET_KEY;
 const arcjetMode = process.env.ARCJET_MODE === 'LIVE' ? 'LIVE' : 'DRY_RUN';
 
-const edgeImports = [
+const edgeImports: Array<Type<unknown> | DynamicModule> = [
   S1AuthModule,
-  // In-memory stores keep the stub stack bootable. Real intake swaps in
-  // PostgresOutboxStore in s1_outbox before these routes stop returning 501.
-  OutboxModule.forRoot({ relay: { enabled: false }, allowInMemoryStorage: true }),
-  WebhooksModule.forRoot({ outgoing: false, allowInMemoryStorage: true }),
+  OutboxModule,
+  // S1 forwards verified TopUpNet callbacks to S5; no outgoing webhook store.
 ];
 
 const edgeProviders: Provider[] = [];

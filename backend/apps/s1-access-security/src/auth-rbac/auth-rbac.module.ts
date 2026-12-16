@@ -8,6 +8,7 @@ import { OutboxOtpEventPublisher } from './adapters/outbox-otp-event-publisher.a
 import { RedisRateLimiterAdapter } from './adapters/redis-rate-limiter.adapter';
 import { AuthorizationGuard } from './authorization.guard';
 import { AuthRbacController } from './auth-rbac.controller';
+import { InternalStepUpController } from './internal-step-up.controller';
 import { AuthRbacService } from './auth-rbac.service';
 import { OtpChallengeService } from './otp-challenge-service.service';
 import { AccountLookupPort } from './ports/account-lookup-port.port';
@@ -33,11 +34,12 @@ import {
 } from './repositories/auth-step-up-token.repository';
 import { PrismaUnitOfWork } from './repositories/prisma-unit-of-work';
 import { StepUpPolicy } from './step-up-policy.service';
+import { OutboxModule } from '../outbox/outbox.module';
 import { TokenService } from './token-service.service';
 
 @Module({
-  imports: [S1AuthModule],
-  controllers: [AuthRbacController],
+  imports: [S1AuthModule, OutboxModule],
+  controllers: [AuthRbacController, InternalStepUpController],
   providers: [
     AuthRbacService,
     TokenService,

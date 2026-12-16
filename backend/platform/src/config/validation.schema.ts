@@ -32,4 +32,9 @@ export const validationSchema = Joi.object({
   S7_URL: Joi.string().uri().default('http://localhost:3006'),
   EVENTS_CONSUMER_ENABLED: Joi.boolean().default(true),
   OUTBOX_RELAY_ENABLED: Joi.boolean().default(true),
+  OUTBOX_POLL_INTERVAL_MS: Joi.number().integer().min(100).default(1000),
+  OUTBOX_BATCH_SIZE: Joi.number().integer().min(1).max(500).default(50),
+  OUTBOX_MAX_ATTEMPTS: Joi.number().integer().min(1).max(100).default(5),
+  OUTBOX_LEASE_MS: Joi.number().integer().min(1000).default(30000),
+  INTERNAL_SERVICE_TOKEN: Joi.string().min(16).allow('').optional(),
 });

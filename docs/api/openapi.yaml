@@ -538,6 +538,7 @@ paths:
             schema:
               $ref: "#/components/schemas/RefundDecisionCommand"
       responses:
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
         "200":
           description: Refund approved and posted.
           content:
@@ -570,6 +571,7 @@ paths:
             schema:
               $ref: "#/components/schemas/RefundDecisionCommand"
       responses:
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
         "200":
           description: Refund rejected.
           content:
@@ -821,12 +823,12 @@ paths:
       operationId: resolveUnknownPayment
       summary: Resolve an Unknown payment with evidence
       description: |
-        Support only, with step-up 2FA. The ledger is checked before the decision:
+        Support only. Step-up is declared by the requirements but not enforced yet:
+        StepUpAction has no action for payment resolution. The ledger is checked before the decision:
         captured funds resolve to COMPLETED, a released hold to FAILED. The hold
         is never released on silence.
       parameters:
         - $ref: "#/components/parameters/PaymentRefPath"
-        - $ref: "#/components/parameters/StepUpToken"
       requestBody:
         required: true
         content:
@@ -899,6 +901,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateFeeRuleRequest"
       responses:
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
         "201":
           description: Fee rule version created.
           content:
@@ -963,6 +966,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreatePromotionRequest"
       responses:
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
         "201":
           description: Promotion created.
           content:
@@ -993,6 +997,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdatePromotionRequest"
       responses:
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
         "200":
           description: Promotion updated.
           content:
@@ -1521,6 +1526,11 @@ components:
           schema: { $ref: "#/components/schemas/Problem" }
     GatewayTimeout:
       description: Inquiry timed out. Payments return 201 with state UNKNOWN instead.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    ServiceUnavailable:
+      description: A required dependency, such as step-up verification in S1, is unavailable. The operation was not executed.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

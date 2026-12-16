@@ -6,7 +6,10 @@ import { NotificationController } from './notification.controller';
 import { NotificationQueryService } from './notification-query-service.service';
 import { NotificationService } from './notification.service';
 import { EventDedupeCache, RedisEventDedupeCache } from './ports/event-dedupe-cache.port';
-import { NotificationGatewayPort } from './ports/notification-gateway-port.port';
+import {
+  NotificationGatewayPort,
+  UnconfiguredNotificationGateway,
+} from './ports/notification-gateway-port.port';
 import { TemplateRegistry } from './ports/template-registry.port';
 import {
   NotificationEventRepository,
@@ -24,6 +27,11 @@ import { RetryHandler } from './retry-handler.service';
 import { SmsPushSender } from './sms-push-sender.service';
 import { TemplateRenderer } from './template-renderer.service';
 import { NotificationEventConsumer } from './workers/notification-event-consumer.worker';
+import { OtpNotificationConsumer } from './otp/otp-notification.consumer';
+import {
+  OtpNotificationRepository,
+  PrismaOtpNotificationRepository,
+} from './otp/otp-notification.repository';
 
 @Module({
   imports: [MessagingModule],
@@ -52,9 +60,12 @@ import { NotificationEventConsumer } from './workers/notification-event-consumer
     RetryHandler,
     BackoffPolicy,
     DeduplicationService,
-    NotificationGatewayPort,
+    { provide: NotificationGatewayPort, useClass: UnconfiguredNotificationGateway },
     TemplateRegistry,
     NotificationEventConsumer,
+    { provide: OtpNotificationRepository, useClass: PrismaOtpNotificationRepository },
+    PrismaOtpNotificationRepository,
+    OtpNotificationConsumer,
   ],
   exports: [NotificationTaskRepository, NotificationDeliveryRepository],
 })

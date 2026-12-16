@@ -109,6 +109,7 @@ Rules:
 - Auth: bearer (global security)
 - Request: RefundDecisionCommand (application/json)
 - Parameters: path:refundRequestId, header:X-Step-Up-Token, header:Idempotency-Key
+- Step-up action: REFUND_APPROVE (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `200` - Refund approved and posted.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
 - Invariants: TBD
@@ -124,6 +125,7 @@ Rules:
 - Auth: bearer (global security)
 - Request: RefundDecisionCommand (application/json)
 - Parameters: path:refundRequestId, header:X-Step-Up-Token, header:Idempotency-Key
+- Step-up action: REFUND_REJECT (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `200` - Refund rejected.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
 - Invariants: TBD
@@ -154,6 +156,7 @@ Rules:
 - Auth: bearer (global security)
 - Request: CreateFeeRuleRequest (application/json)
 - Parameters: header:X-Step-Up-Token, header:Idempotency-Key
+- Step-up action: FEE_RULE_CREATE (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `201` - Fee rule version created.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
 - Invariants: TBD
@@ -184,6 +187,7 @@ Rules:
 - Auth: bearer (global security)
 - Request: CreatePromotionRequest (application/json)
 - Parameters: header:X-Step-Up-Token, header:Idempotency-Key
+- Step-up action: PROMOTION_CREATE (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `201` - Promotion created.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
 - Invariants: TBD
@@ -199,6 +203,7 @@ Rules:
 - Auth: bearer (global security)
 - Request: UpdatePromotionRequest (application/json)
 - Parameters: path:promotionId, header:X-Step-Up-Token
+- Step-up action: PROMOTION_UPDATE (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `200` - Promotion updated.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
 - Invariants: TBD
@@ -213,8 +218,9 @@ Rules:
 - FRs: FR-13, FR-26
 - Auth: bearer, SUPPORT + step-up 2FA
 - Request: ResolveUnknownRequest (application/json)
-- Parameters: path:paymentRef, header:X-Step-Up-Token
+- Parameters: path:paymentRef
 - Success: `200` - Payment resolved.
+- Step-up: not enforced yet. `StepUpAction` has no action for payment resolution; add `PAYMENT_RESOLVE` (or an agreed equivalent) before guarding this route.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
 - Invariants: only an `Unknown` payment can be resolved; the ledger decides the outcome - captured funds resolve to `Completed`, a released hold to `Failed`; silence never releases a hold.
 - Side effects / transaction: one S3 local transaction with the state transition, history, audit and outbox; any ledger correction is a separate S2 saga step with a named compensation.

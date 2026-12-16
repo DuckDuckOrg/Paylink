@@ -80,9 +80,10 @@ export class ResilientHttpClient {
     let lastError: unknown;
     for (let attempt = 0; attempt <= this.retries; attempt += 1) {
       try {
+        const timeout = AbortSignal.timeout(this.timeoutMs);
         const response = await this.fetchImpl(url, {
           ...init,
-          signal: AbortSignal.timeout(this.timeoutMs),
+          signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
         });
         if (response.status >= 500) {
           lastError = new Error(`HTTP ${response.status} from ${url}`);

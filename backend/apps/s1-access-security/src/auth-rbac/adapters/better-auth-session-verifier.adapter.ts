@@ -53,9 +53,15 @@ export class BetterAuthSessionVerifier extends SessionVerifier {
   }
 
   async verify(token: string): Promise<AuthPrincipal | null> {
-    const result = await this.auth.api.getSession({
-      headers: new Headers({ authorization: `Bearer ${token}` }),
-    });
+    let result: SessionResult | null;
+    try {
+      result = await this.auth.api.getSession({
+        headers: new Headers({ authorization: `Bearer ${token}` }),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Session verification unavailable: ${message}`, { cause: error });
+    }
 
     return principalFromSession(result);
   }

@@ -131,3 +131,19 @@ model ArchiveManifest {
   @@map("archive_manifest")
   @@schema("s6_notification")
 }
+
+/// Rejected inbound events. Deliberately stores no payload: OTP values must not
+/// outlive the in-memory handling of the event.
+model DeadLetterEvent {
+  deadLetterId String   @id @default(uuid()) @map("dead_letter_id") @db.Uuid
+  consumer     String   @db.VarChar(80)
+  topic        String   @db.VarChar(120)
+  messageKey   String?  @map("message_key") @db.VarChar(120)
+  eventId      String?  @map("event_id") @db.Uuid
+  reason       String   @db.VarChar(120)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([consumer, createdAt])
+  @@map("dead_letter_event")
+  @@schema("s6_notification")
+}

@@ -19,11 +19,11 @@ platform. Docker Compose is the only orchestration in this repository.
 
 All services expose the same health contract under `/api/v1`:
 
-| Route                         | Purpose                                                                                                   |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/health`          | Liveness. No dependencies touched.                                                                        |
-| `GET /api/v1/health/ready`    | Readiness. `503` when Postgres is down; a Redis outage returns `200` with the cache reported as degraded. |
-| `GET /api/v1/health/services` | S1 only. Aggregated view of all seven services.                                                           |
+| Route                         | Purpose                                                                                                                                                                                                                                                                                        |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/health`          | Liveness. No dependencies touched.                                                                                                                                                                                                                                                             |
+| `GET /api/v1/health/ready`    | Readiness. `503` when Postgres is down; a Redis outage returns `200` with the cache reported as degraded. S1 auth endpoints then fail closed with `503` because the rate limiter is unavailable. Kafka is not a readiness dependency: the durable outbox keeps events while the relay retries. |
+| `GET /api/v1/health/services` | S1 only. Aggregated view of all seven services.                                                                                                                                                                                                                                                |
 
 S1 is the only public entry point. S2–S7 have no published host port; callers
 inside the network use `http://s2-account-ledger:3000` …
@@ -45,8 +45,13 @@ inside the network use `http://s2-account-ledger:3000` …
 | `BETTER_AUTH_URL`                                 | yes for S1        | Public base URL of S1.                                                                                                    |
 | `ARCJET_KEY`                                      | no                | When empty, Arcjet is not loaded.                                                                                         |
 | `ARCJET_MODE`                                     | no                | `DRY_RUN` (default) or `LIVE`.                                                                                            |
-| `S1_URL` … `S7_URL`                               | S1 only           | Service addresses used by the health board.                                                                               |
+| `S1_URL` … `S7_URL`                               | S1 only           | Service addresses used by the health board and gateway. S1 refuses localhost defaults when `NODE_ENV=production`.         |
 | `EVENTS_CONSUMER_ENABLED`, `OUTBOX_RELAY_ENABLED` | no                | `true` by default. Set `false` for module-wiring tests or one-off jobs so no background loop hits the broker or database. |
+| `OUTBOX_POLL_INTERVAL_MS`                         | no                | Relay tick, default `1000`, minimum `100`.                                                                                |
+| `OUTBOX_BATCH_SIZE`                               | no                | Events claimed per tick, default `50`, range `1..500`.                                                                    |
+| `OUTBOX_MAX_ATTEMPTS`                             | no                | Publish attempts before terminal `FAILED`, default `5`, range `1..100`.                                                   |
+| `OUTBOX_LEASE_MS`                                 | no                | Claim lease before stale recovery, default `30000`, minimum `1000`.                                                       |
+| `INTERNAL_SERVICE_TOKEN`                          | S1 and S3         | Shared secret for `POST /api/v1/internal/auth/step-up/verify`; S1 rejects requests when absent or wrong.                  |
 
 Copy `docker/.env.example` to `docker/.env` and change every secret. Never bake
 secrets into an image. When a service runs outside Compose, load `.env` files in

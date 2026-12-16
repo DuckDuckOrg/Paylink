@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { AuthAuditPort, type AuthAuditEntry } from '../ports/auth-audit-port.port';
@@ -14,7 +15,7 @@ export class PrismaAuthAuditRepository extends AuthAuditPort {
   async record(entry: AuthAuditEntry, transaction?: AuthTransaction): Promise<void> {
     await clientFor(this.prisma, transaction).auditRecord.create({
       data: {
-        auditId: crypto.randomUUID(),
+        auditId: randomUUID(),
         actorType: entry.actorType,
         actorId: entry.actorId,
         actorLabel: entry.actorLabel,
