@@ -216,3 +216,35 @@ model AuditRecord {
   @@map("audit_record")
   @@schema("s1_access")
 }
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  PUBLISHED
+  FAILED
+
+  @@schema("s1_access")
+}
+
+/// Transactional outbox owned by S1; written in the same local transaction as the auth change.
+model OutboxEvent {
+  eventId       String       @id @default(uuid()) @map("event_id") @db.Uuid
+  sequenceNo    BigInt       @unique @default(autoincrement()) @map("sequence_no")
+  eventType     String       @map("event_type") @db.VarChar(60)
+  aggregateType String       @map("aggregate_type") @db.VarChar(60)
+  aggregateId   String       @map("aggregate_id") @db.VarChar(60)
+  payload       Json
+  occurredAt    DateTime     @map("occurred_at")
+  publishedAt   DateTime?    @map("published_at")
+  lockedAt      DateTime?    @map("locked_at")
+  claimToken    String?      @map("claim_token") @db.VarChar(120)
+  lastError     String?      @map("last_error") @db.VarChar(500)
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+
+  @@index([status, sequenceNo])
+  @@index([status, occurredAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_event")
+  @@schema("s1_access")
+}

@@ -66,9 +66,10 @@ export class AuthRbacService {
   ) {}
 
   async login(request: LoginRequestDto, now: Date = new Date()): Promise<OtpChallengeDto> {
-    await this.limit(`auth:login:${this.tokens.hashToken(request.username)}`, LOGIN_RATE_LIMIT);
+    const username = request.username.trim().toLowerCase();
+    await this.limit(`auth:login:${this.tokens.hashToken(username)}`, LOGIN_RATE_LIMIT);
 
-    const account = await this.accounts.authenticate(request.username, request.password);
+    const account = await this.accounts.authenticate(username, request.password);
     if (!account) {
       await this.recordAudit({
         actorType: 'SYSTEM',
@@ -76,7 +77,7 @@ export class AuthRbacService {
         actorLabel: 'anonymous',
         action: 'LOGIN_FAILED',
         entityType: 'AUTH_CHALLENGE',
-        entityId: request.username.slice(0, 60),
+        entityId: username.slice(0, 60),
         reason: 'credentials rejected',
         now,
       });
@@ -288,7 +289,17 @@ export class AuthRbacService {
     principal: AuthPrincipal,
     now: Date = new Date(),
   ): Promise<void> {
-    await this.sessions.revoke(accessToken);
+    await this.sessions.revoke(accessToken).catch((error: unknown) => {
+      const message =
+        error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      if (
+        message.includes('not found') ||
+        message.includes('no session') ||
+        message.includes('invalid')
+      )
+        return;
+      throw error;
+    });
 
     await this.unitOfWork.run(async (transaction) => {
       await this.refreshTokens.revokeForSession(principal.sessionId, now, transaction);
@@ -357,6 +368,13 @@ export class AuthRbacService {
       if (!consumed) {
         throw new UnauthorizedException(INVALID_OTP);
       }
+      await this.stepUpPolicy.revokeOpen(
+        principal.actorId,
+        principal.sessionId,
+        request.action,
+        now,
+        transaction,
+      );
 
       const token = await this.stepUpPolicy.issue(principal, request.action, now, transaction);
       await this.audit.record(
@@ -392,6 +410,27 @@ export class AuthRbacService {
     };
   }
 
+  async verifyStepUpToken(
+    input: { token: string; action: string; actorId: string; sessionId: string },
+    now: Date = new Date(),
+  ): Promise<{ valid: true; actorId: string; sessionId: string; action: string }> {
+    const record = await this.stepUpPolicy.verify(
+      input.token,
+      input.action,
+      {
+        actorId: input.actorId,
+        sessionId: input.sessionId,
+      },
+      now,
+    );
+    return {
+      valid: true,
+      actorId: record.actorId,
+      sessionId: record.sessionId,
+      action: record.action,
+    };
+  }
+
   private async failOtp(challenge: OtpChallenge, now: Date): Promise<void> {
     const account = await this.accounts.getAccount(challenge.actorId);
 
@@ -414,8 +453,33 @@ export class AuthRbacService {
   }
 
   private async limit(key: string, rule: { limit: number; windowSeconds: number }): Promise<void> {
-    if (!(await this.rateLimiter.allow(key, rule.limit, rule.windowSeconds))) {
-      throw new HttpException('Too many requests.', HttpStatus.TOO_MANY_REQUESTS);
+    let allowed: boolean;
+    try {
+      allowed = await this.rateLimiter.allow(key, rule.limit, rule.windowSeconds);
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new HttpException(
+        {
+          type: 'urn:paylink:problem:dependency-unavailable',
+          title: 'Rate limiter unavailable',
+          status: HttpStatus.SERVICE_UNAVAILABLE,
+          code: 'DEPENDENCY_UNAVAILABLE',
+          detail: 'Authentication rate limiter is temporarily unavailable.',
+        },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+    if (!allowed) {
+      throw new HttpException(
+        {
+          type: 'urn:paylink:problem:rate-limited',
+          title: 'Too many requests',
+          status: HttpStatus.TOO_MANY_REQUESTS,
+          code: 'RATE_LIMITED',
+          detail: 'Too many requests.',
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
   }
 

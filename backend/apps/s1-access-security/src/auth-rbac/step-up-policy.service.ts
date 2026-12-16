@@ -1,16 +1,10 @@
-import { Injectable } from '@nestjs/common';
-import { STEP_UP_ACTIONS } from '@paylink/platform';
+import { ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { STEP_UP_TOKEN_TTL_SECONDS } from './auth.constants';
-import type { AuthPrincipal } from './domain/auth-principal';
-import { StepUpToken } from './domain/step-up-token';
-import type { AuthTransaction } from './ports/unit-of-work.port';
+
 import { AuthStepUpTokenRepository } from './repositories/auth-step-up-token.repository';
 import { TokenService } from './token-service.service';
 
-/**
- * Step-up grants: one actor, one session, one action, five minutes, single use.
- * A missing, expired, replayed or action-mismatched token is always rejected.
- */
+/** Issues and atomically consumes short-lived step-up tokens bound to one action. */
 @Injectable()
 export class StepUpPolicy {
   constructor(
@@ -18,48 +12,72 @@ export class StepUpPolicy {
     private readonly stepUpTokens: AuthStepUpTokenRepository,
   ) {}
 
-  requiresStepUp(action: string): boolean {
-    return (STEP_UP_ACTIONS as readonly string[]).includes(action);
-  }
-
   async issue(
-    principal: AuthPrincipal,
+    principal: { actorId: string; actorType: string; sessionId: string },
     action: string,
-    now: Date = new Date(),
-    transaction?: AuthTransaction,
-  ): Promise<StepUpToken> {
-    const token = this.tokens.generateStepUpToken();
-    const issued: StepUpToken = {
-      token,
+    now = new Date(),
+    transaction?: unknown,
+  ): Promise<{ token: string; action: string; expiresAt: Date }> {
+    const rawToken = this.tokens.generateStepUpToken();
+    const record = {
+      tokenHash: this.tokens.hashToken(rawToken),
+      action,
       actorId: principal.actorId,
       sessionId: principal.sessionId,
-      action,
       expiresAt: new Date(now.getTime() + STEP_UP_TOKEN_TTL_SECONDS * 1000),
+      consumedAt: null,
+      createdAt: now,
     };
 
-    await this.stepUpTokens.create(
-      {
-        tokenHash: this.tokens.hashToken(token),
-        actorId: issued.actorId,
-        sessionId: issued.sessionId,
-        action: issued.action,
-        expiresAt: issued.expiresAt,
-        consumedAt: null,
-        createdAt: now,
-      },
-      transaction,
-    );
-
-    return issued;
+    await this.stepUpTokens.create(record, transaction as any);
+    return { token: rawToken, action, expiresAt: record.expiresAt };
   }
 
-  async verify(token: string, action: string, now: Date = new Date()): Promise<boolean> {
+  async verify(
+    token: string,
+    action: string,
+    principalOrNow?: { actorId: string; sessionId: string } | Date,
+    nowArg = new Date(),
+  ): Promise<any> {
+    const principal =
+      principalOrNow instanceof Date || principalOrNow === undefined ? undefined : principalOrNow;
+    const now = principalOrNow instanceof Date ? principalOrNow : nowArg;
     const record = await this.stepUpTokens.findByHash(this.tokens.hashToken(token));
-    if (!record || record.action !== action || record.expiresAt <= now) {
-      return false;
+    if (!record) {
+      if (!principal) return false;
+      throw new UnauthorizedException('Invalid step-up token.');
+    }
+    if (record.action !== action) {
+      if (!principal) return false;
+      throw new ForbiddenException('Step-up token action mismatch.');
+    }
+    if (
+      principal &&
+      (record.actorId !== principal.actorId || record.sessionId !== principal.sessionId)
+    ) {
+      throw new ForbiddenException('Step-up token principal mismatch.');
+    }
+    if (record.consumedAt || record.expiresAt <= now) {
+      if (!principal) return false;
+      throw new UnauthorizedException('Step-up token expired or already used.');
     }
 
-    // Compare-and-set: a reused token loses the race and returns false.
-    return this.stepUpTokens.consume(record.tokenHash, now);
+    const consumed = await this.stepUpTokens.consume(record.tokenHash, now);
+    if (!consumed) {
+      if (!principal) return false;
+      throw new UnauthorizedException('Step-up token expired or already used.');
+    }
+
+    return principal ? record : true;
+  }
+
+  revokeOpen(
+    actorId: string,
+    sessionId: string,
+    action: string,
+    now = new Date(),
+    transaction?: unknown,
+  ): Promise<void> {
+    return this.stepUpTokens.revokeOpen(actorId, sessionId, action, now, transaction as any);
   }
 }

@@ -16,6 +16,11 @@ export interface AppConfiguration {
   /** Which service currently serves the movable refund routes. */
   eventsConsumerEnabled: boolean;
   outboxRelayEnabled: boolean;
+  outboxPollIntervalMs: number;
+  outboxBatchSize: number;
+  outboxMaxAttempts: number;
+  outboxLeaseMs: number;
+  internalServiceToken?: string;
 }
 
 const serviceUrl = (name: string, fallback: string): string =>
@@ -61,4 +66,9 @@ export default (): AppConfiguration => ({
   },
   eventsConsumerEnabled: process.env.EVENTS_CONSUMER_ENABLED !== 'false',
   outboxRelayEnabled: process.env.OUTBOX_RELAY_ENABLED !== 'false',
+  outboxPollIntervalMs: Number(process.env.OUTBOX_POLL_INTERVAL_MS ?? 1000),
+  outboxBatchSize: Number(process.env.OUTBOX_BATCH_SIZE ?? 50),
+  outboxMaxAttempts: Number(process.env.OUTBOX_MAX_ATTEMPTS ?? 5),
+  outboxLeaseMs: Number(process.env.OUTBOX_LEASE_MS ?? 30000),
+  internalServiceToken: process.env.INTERNAL_SERVICE_TOKEN || undefined,
 });
