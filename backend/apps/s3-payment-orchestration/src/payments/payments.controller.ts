@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import { RequireStepUp } from '../step-up/require-step-up.decorator';
 import {
   InquiryRequestDto,
   PaymentSearchQueryDto,
@@ -60,6 +61,7 @@ export class PaymentsController {
   }
 
   @Post('refunds/:refundRequestId/approve')
+  @RequireStepUp('REFUND_APPROVE')
   @HttpCode(200)
   approveRefund(
     @Param('refundRequestId') refundRequestId: string,
@@ -69,6 +71,7 @@ export class PaymentsController {
   }
 
   @Post('refunds/:refundRequestId/reject')
+  @RequireStepUp('REFUND_REJECT')
   @HttpCode(200)
   rejectRefund(
     @Param('refundRequestId') refundRequestId: string,

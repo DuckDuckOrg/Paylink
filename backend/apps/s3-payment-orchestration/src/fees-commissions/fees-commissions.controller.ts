@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { FeesCommissionsService } from './fees-commissions.service';
+import { RequireStepUp } from '../step-up/require-step-up.decorator';
 import {
   CreateFeeRuleRequestDto,
   CreatePromotionRequestDto,
@@ -18,6 +19,7 @@ export class FeesCommissionsController {
   }
 
   @Post('fee-rules')
+  @RequireStepUp('FEE_RULE_CREATE')
   createFeeRule(@Body() body: CreateFeeRuleRequestDto): Promise<unknown> {
     return this.fees.createFeeRule(body);
   }
@@ -28,11 +30,13 @@ export class FeesCommissionsController {
   }
 
   @Post('promotions')
+  @RequireStepUp('PROMOTION_CREATE')
   createPromotion(@Body() body: CreatePromotionRequestDto): Promise<unknown> {
     return this.fees.createPromotion(body);
   }
 
   @Patch('promotions/:promotionId')
+  @RequireStepUp('PROMOTION_UPDATE')
   updatePromotion(
     @Param('promotionId') promotionId: string,
     @Body() body: UpdatePromotionRequestDto,
