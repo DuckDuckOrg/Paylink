@@ -213,6 +213,9 @@ export class LimitConfigService {
             code: 'STATE_CONFLICT',
           });
         }
+        // The idempotency claim, if any, intentionally stays IN_FLIGHT: a
+        // timeout can hide a committed effect, so the key is burned rather
+        // than released (SPEC S4-FRAUD-02).
         throw error;
       }
     }

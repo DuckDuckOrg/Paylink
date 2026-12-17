@@ -306,7 +306,6 @@ package "External Collaborators" {
   }
 }
 
-FraudCheckController --> FraudCheckPipeline
 FraudCheckController --> FraudCheckService
 FraudCheckService --> LimitConfigService
 FraudCheckService --> ActorContextPort

@@ -68,7 +68,7 @@ Rules:
 - Request: CreateLimitRuleRequest (application/json)
 - Parameters: header:X-Step-Up-Token, header:Idempotency-Key
 - Success: `201` - Limit rule version created.
-- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `409` Conflict; `422` UnprocessableEntity
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `409` Conflict; `422` UnprocessableEntity; `503` ServiceUnavailable (S1 step-up verifier unavailable or not configured)
 - Invariants:
   - `verificationTier` is `BASIC` or `VERIFIED`. Money fields match
     `^\d{1,12}\.\d{2}$` and are exact EGP strings.
@@ -114,6 +114,10 @@ Rules:
   - Same key and hash while `IN_FLIGHT`: `409 STATE_CONFLICT`; a half-written
     result is never returned. A transient claim/read race is retried a bounded
     number of times and exhaustion is also `409 STATE_CONFLICT`, never a 500.
+  - A failed create keeps the claim `IN_FLIGHT`, so the key is burned: the same
+    key returns `409 STATE_CONFLICT` and the caller retries with a new key. The
+    claim is never released automatically because a timeout can hide a
+    committed effect, and releasing it could create a second rule version.
   - Retention: `idempotency_record.retention_until` is the compliance date 90
     days after the claim (hot window), not a TTL. Audit is retained seven years.
 - Example:
@@ -135,7 +139,7 @@ Rules:
 
 ## Traceability
 
-| SPEC id     | FR                  | operationId     | Test file | Status |
-| ----------- | ------------------- | --------------- | --------- | ------ |
+| SPEC id     | FR                  | operationId     | Test file                                | Status      |
+| ----------- | ------------------- | --------------- | ---------------------------------------- | ----------- |
 | S4-FRAUD-01 | FR-18, FR-24        | listLimitRules  | backend/test/unit/s4-limit-rules.spec.ts | implemented |
 | S4-FRAUD-02 | FR-18, FR-24, FR-25 | createLimitRule | backend/test/unit/s4-limit-rules.spec.ts | implemented |

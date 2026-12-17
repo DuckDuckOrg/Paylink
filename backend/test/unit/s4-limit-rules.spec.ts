@@ -8,6 +8,7 @@ import type {
 import {
   CreateLimitRuleRequestDto,
   LimitRulesQueryDto,
+  parseIdempotencyKey,
 } from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
 import {
   encodeLimitRuleCursor,
@@ -605,6 +606,25 @@ describe('S4 limit rule admin endpoints', () => {
           }),
         ),
       ).resolves.toBe(0);
+    });
+  });
+
+  describe('S4-FRAUD-02 - idempotency key boundary', () => {
+    it.each([8, 128])('S4-FRAUD-02 - accepts a %i character key', (length) => {
+      const key = 'k'.repeat(length);
+      expect(parseIdempotencyKey(key)).toBe(key);
+    });
+
+    it.each([7, 129])('S4-FRAUD-02 - rejects a %i character key', (length) => {
+      expect(() => parseIdempotencyKey('k'.repeat(length))).toThrow(BadRequestException);
+    });
+
+    it('S4-FRAUD-02 - rejects characters outside visible ASCII', () => {
+      expect(() => parseIdempotencyKey('key with space')).toThrow(BadRequestException);
+    });
+
+    it('S4-FRAUD-02 - treats an absent key as optional', () => {
+      expect(parseIdempotencyKey(undefined)).toBeUndefined();
     });
   });
 });

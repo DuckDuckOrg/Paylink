@@ -10,6 +10,11 @@ import { PrismaOutboxEventRepository } from '../../apps/s3-payment-orchestration
 import { PrismaService as S4Prisma } from '../../apps/s4-fraud-risk/src/database/prisma.service';
 import { PrismaLimitRuleRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/limit-rule.repository';
 import { PrismaIdempotencyRecordRepository as S4IdempotencyRecordRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/idempotency-record.repository';
+import { PrismaAuditRecordRepository as S4AuditRecordRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/audit-record.repository';
+import { PrismaFraudUnitOfWork } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/fraud-unit-of-work';
+import { LimitConfigService } from '../../apps/s4-fraud-risk/src/fraud-checks/limit-config-service.service';
+import type { ActorContext } from '../../apps/s4-fraud-risk/src/fraud-checks/ports/actor-context.port';
+import type { CreateLimitRuleRequestDto } from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
 import { PrismaService as S5Prisma } from '../../apps/s5-biller-integration/src/database/prisma.service';
 import { PrismaBillerRepository } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller.repository';
 import { PrismaService as S6Prisma } from '../../apps/s6-notification/src/database/prisma.service';
@@ -778,7 +783,8 @@ describeDb('repository diagram ports on Postgres', () => {
     const prisma = new S4Prisma(config);
     const repository = new S4IdempotencyRecordRepository(prisma);
     const actorId = randomUUID();
-    const idempotencyKey = `it-${unique()}`.slice(0, 120);
+    // The documented maximum is 128 characters; the column must store it.
+    const idempotencyKey = `it-${unique()}`.padEnd(128, 'k');
     const input = {
       actorType: 'STAFF' as const,
       actorId,
@@ -790,8 +796,10 @@ describeDb('repository diagram ports on Postgres', () => {
     };
 
     try {
+      expect(idempotencyKey).toHaveLength(128);
       const first = await repository.claim(input);
       expect(first.claimed).toBe(true);
+      expect(first.record.idempotencyKey).toHaveLength(128);
 
       const duplicate = await repository.claim({ ...input, payloadHash: 'b'.repeat(64) });
       expect(duplicate.claimed).toBe(false);
@@ -810,6 +818,48 @@ describeDb('repository diagram ports on Postgres', () => {
       ).resolves.toMatchObject({ status: 'COMPLETED', responseStatus: 201 });
     } finally {
       await prisma.idempotencyRecord.deleteMany({ where: { actorId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S4-FRAUD-02 - concurrent creates serialize to distinct versions on Postgres', async () => {
+    const prisma = new S4Prisma(config);
+    const limits = new LimitConfigService(
+      new PrismaLimitRuleRepository(prisma),
+      new S4AuditRecordRepository(prisma),
+      new S4IdempotencyRecordRepository(prisma),
+      new PrismaFraudUnitOfWork(prisma),
+    );
+    const actor: ActorContext = {
+      actorId: randomUUID(),
+      actorType: 'STAFF',
+      sessionId: randomUUID(),
+      roles: ['ADMIN'],
+    };
+    const request: CreateLimitRuleRequestDto = {
+      verificationTier: 'BASIC',
+      minPaymentEgp: '5.00',
+      maxPaymentEgp: '1000.00',
+      singlePaymentCapEgp: '500.00',
+      dailyAllowanceEgp: '5000.00',
+      effectiveFrom: '2042-01-01T00:00:00.000Z',
+      effectiveTo: null,
+    };
+
+    try {
+      // Both transactions read the same max version; the unique
+      // (verificationTier, version) constraint makes one retry and recompute.
+      const created = await Promise.all([
+        limits.createVersion(request, actor),
+        limits.createVersion(request, actor),
+      ]);
+      expect(new Set(created.map((rule) => rule.version)).size).toBe(2);
+      await expect(
+        prisma.limitRule.count({ where: { createdByStaffId: actor.actorId } }),
+      ).resolves.toBe(2);
+    } finally {
+      await prisma.auditRecord.deleteMany({ where: { actorId: actor.actorId } });
+      await prisma.limitRule.deleteMany({ where: { createdByStaffId: actor.actorId } });
       await prisma.$disconnect();
     }
   });

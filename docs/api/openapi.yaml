@@ -1072,6 +1072,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
       x-module: Fraud Checks
       x-fr: [FR-18, FR-24, FR-25]
   /billers:
