@@ -535,18 +535,13 @@ describeDb('repository diagram ports on Postgres', () => {
     const actorId = randomUUID();
     const idempotencyKey = `idem-${unique()}`;
     const input = {
-      idempotencyId: randomUUID(),
       actorType: 'CUSTOMER' as const,
       actorId,
       endpoint: 'POST /payments',
       idempotencyKey,
       payloadHash: 'a'.repeat(64),
-      responseSnapshot: null,
-      responseStatus: null,
       status: 'IN_FLIGHT' as const,
-      paymentRef: null,
       startedAt: now(),
-      completedAt: null,
       retentionUntil: new Date('2027-01-01'),
     };
 
@@ -566,11 +561,7 @@ describeDb('repository diagram ports on Postgres', () => {
         repository.find('CUSTOMER', actorId, 'POST /payments', idempotencyKey),
       ).resolves.toMatchObject({ idempotencyKey });
 
-      await repository.complete({
-        ...second.record,
-        responseStatus: 201,
-        completedAt: now(),
-      });
+      await repository.complete(second.record, { status: 201, body: { paymentRef: 'PL-1' } });
       await expect(
         repository.find('CUSTOMER', actorId, 'POST /payments', idempotencyKey),
       ).resolves.toMatchObject({ status: 'COMPLETED', responseStatus: 201 });

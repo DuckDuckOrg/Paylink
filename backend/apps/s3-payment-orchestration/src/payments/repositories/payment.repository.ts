@@ -1,17 +1,31 @@
 import { Injectable } from '@nestjs/common';
-import type { Payment, Prisma } from '@prisma/client';
+import type { Payment, PaymentState, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import type { PaymentSearchFilter } from '../dto/payment-search.filter';
+import type { PaymentTransaction } from '../unit-of-work.port';
+import { clientFor } from './prisma-unit-of-work';
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class PaymentRepository {
   abstract save(payment: Payment): Promise<Payment>;
   abstract findByRef(paymentRef: string): Promise<Payment | null>;
+  abstract findByQuoteId(quoteId: string): Promise<Payment | null>;
   abstract findDueForRetry(now: Date): Promise<Payment[]>;
   abstract search(filter: PaymentSearchFilter): Promise<Payment[]>;
   abstract findById(id: string): Promise<Payment | null>;
   abstract findMany(args?: Prisma.PaymentFindManyArgs): Promise<Payment[]>;
-  abstract create(data: Prisma.PaymentCreateInput): Promise<Payment>;
+  abstract create(
+    data: Prisma.PaymentUncheckedCreateInput,
+    transaction?: PaymentTransaction,
+  ): Promise<Payment>;
+  /** Compare-and-set on `(paymentRef, expectedState, expectedVersion)`. */
+  abstract transition(
+    paymentRef: string,
+    expectedState: PaymentState,
+    expectedVersion: number,
+    data: Prisma.PaymentUpdateManyMutationInput,
+    transaction?: PaymentTransaction,
+  ): Promise<Payment | null>;
 }
 
 @Injectable()
@@ -65,6 +79,10 @@ export class PrismaPaymentRepository extends PaymentRepository {
     });
   }
 
+  findByQuoteId(quoteId: string): Promise<Payment | null> {
+    return this.prisma.payment.findUnique({ where: { quoteId } });
+  }
+
   findById(id: string): Promise<Payment | null> {
     return this.prisma.payment.findUnique({ where: { paymentRef: id } });
   }
@@ -72,7 +90,25 @@ export class PrismaPaymentRepository extends PaymentRepository {
     return this.prisma.payment.findMany(args);
   }
 
-  create(data: Prisma.PaymentCreateInput): Promise<Payment> {
-    return this.prisma.payment.create({ data });
+  create(
+    data: Prisma.PaymentUncheckedCreateInput,
+    transaction?: PaymentTransaction,
+  ): Promise<Payment> {
+    return clientFor(this.prisma, transaction).payment.create({ data });
+  }
+
+  async transition(
+    paymentRef: string,
+    expectedState: PaymentState,
+    expectedVersion: number,
+    data: Prisma.PaymentUpdateManyMutationInput,
+    transaction?: PaymentTransaction,
+  ): Promise<Payment | null> {
+    const client = clientFor(this.prisma, transaction);
+    const updated = await client.payment.updateMany({
+      where: { paymentRef, state: expectedState, stateVersion: expectedVersion },
+      data: { ...data, stateVersion: { increment: 1 } },
+    });
+    return updated.count === 0 ? null : client.payment.findUnique({ where: { paymentRef } });
   }
 }

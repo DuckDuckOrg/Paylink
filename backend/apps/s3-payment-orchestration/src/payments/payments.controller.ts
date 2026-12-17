@@ -1,6 +1,22 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
-import { PaymentsService } from './payments.service';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { AllowedActorTypes } from './actor-types.decorator';
+import { CurrentActor } from './current-actor.decorator';
+import { PaymentActorGuard } from './payment-actor.guard';
+import { PaymentsService, type PaymentView } from './payments.service';
 import { RequireStepUp } from '../step-up/require-step-up.decorator';
+import type { ActorContext } from './ports/actor-context.port';
 import {
   InquiryRequestDto,
   PaymentSearchQueryDto,
@@ -15,17 +31,30 @@ export class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
 
   @Post('billers/:billerId/services/:serviceId/inquiries')
+  @HttpCode(200)
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT')
   inquireBill(
     @Param('billerId') billerId: string,
     @Param('serviceId') serviceId: string,
     @Body() body: InquiryRequestDto,
-  ): Promise<unknown> {
-    return this.payments.inquireBill(billerId, serviceId, body);
+    @CurrentActor() actor: ActorContext,
+  ) {
+    return this.payments.inquireBill(billerId, serviceId, body, actor);
   }
 
   @Post('payments')
-  payBill(@Body() body: PayRequestDto): Promise<unknown> {
-    return this.payments.payBill(body);
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT')
+  async payBill(
+    @Body() body: PayRequestDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentActor() actor: ActorContext,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<PaymentView> {
+    const result = await this.payments.payBill(body, idempotencyKey, actor);
+    response.setHeader('Location', `/api/v1/payments/${result.paymentRef}`);
+    return result;
   }
 
   @Get('payments')

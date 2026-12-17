@@ -1,9 +1,21 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { PromotionRepository } from './repositories/promotion.repository';
+import type { Promotion } from '@prisma/client';
 
-/** Application class from the approved S-subsystem class diagram. */
+/** A promotion is active only inside its inclusive window and while ACTIVE. */
 @Injectable()
 export class PromotionPolicy {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+  constructor(private readonly promotions: PromotionRepository) {}
+
+  activePromotion(billerId: string, date: Date): Promise<Promotion | null> {
+    return this.promotions.findActive(billerId, date);
+  }
+
+  isActive(promotion: Promotion, date: Date): boolean {
+    return (
+      promotion.status === 'ACTIVE' &&
+      promotion.startsAt.getTime() <= date.getTime() &&
+      promotion.endsAt.getTime() >= date.getTime()
+    );
   }
 }

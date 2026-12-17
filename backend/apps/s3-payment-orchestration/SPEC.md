@@ -231,9 +231,9 @@ Rules:
 
 | SPEC id       | FR                                      | operationId           | Test file | Status |
 | ------------- | --------------------------------------- | --------------------- | --------- | ------ |
-| S3-PAY-01     | FR-8, FR-16                             | inquireBill           | -         | stub   |
+| S3-PAY-01     | FR-8, FR-16                             | inquireBill           | backend/test/unit/s3-pay-inquiry.spec.ts | implemented |
 | S3-PAY-02     | FR-20                                   | searchPayments        | -         | stub   |
-| S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | -         | stub   |
+| S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | backend/test/unit/s3-pay-bill.spec.ts    | implemented |
 | S3-PAY-04     | FR-20                                   | getPayment            | -         | stub   |
 | S3-PAY-05     | FR-11, FR-20                            | getPaymentHistory     | -         | stub   |
 | S3-REF-01     | FR-10, FR-27                            | requestRefund         | -         | stub   |

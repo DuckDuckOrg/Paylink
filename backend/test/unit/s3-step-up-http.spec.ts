@@ -11,6 +11,8 @@ import { configureApp } from '@paylink/platform';
 import request from 'supertest';
 import { PaymentsController } from '../../apps/s3-payment-orchestration/src/payments/payments.controller';
 import { PaymentsService } from '../../apps/s3-payment-orchestration/src/payments/payments.service';
+import { ActorContextPort } from '../../apps/s3-payment-orchestration/src/payments/ports/actor-context.port';
+import { PaymentActorGuard } from '../../apps/s3-payment-orchestration/src/payments/payment-actor.guard';
 import { StepUpGuard } from '../../apps/s3-payment-orchestration/src/step-up/step-up.guard';
 import { StepUpVerificationPort } from '../../apps/s3-payment-orchestration/src/step-up/step-up-verification.port';
 
@@ -58,6 +60,18 @@ describe('S3 step-up enforcement over HTTP', () => {
           useValue: { approveRefund, rejectRefund, resolveUnknownPayment, searchPayments },
         },
         { provide: StepUpVerificationPort, useValue: verification },
+        {
+          provide: ActorContextPort,
+          useValue: {
+            current: async () => ({
+              actorId: '00000000-0000-4000-8000-000000000001',
+              actorType: 'CUSTOMER',
+              sessionId: 'session-1',
+              roles: [],
+            }),
+          },
+        },
+        PaymentActorGuard,
         { provide: APP_GUARD, useClass: StepUpGuard },
         Reflector,
       ],

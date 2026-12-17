@@ -8,10 +8,14 @@ import { StepUpVerificationPort } from '../../../apps/s3-payment-orchestration/s
 import { buildServiceHarness } from '../../harness';
 
 const QUOTE_ID = '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11';
+const ACTOR_HEADERS = {
+  'x-actor-id': '00000000-0000-4000-8000-000000000001',
+  'x-actor-type': 'CUSTOMER',
+  'x-session-id': '00000000-0000-4000-8000-000000000002',
+};
 const STEP_UP_HEADERS = {
   'x-step-up-token': 'su_test',
-  'x-actor-id': '00000000-0000-4000-8000-000000000001',
-  'x-session-id': '00000000-0000-4000-8000-000000000002',
+  ...ACTOR_HEADERS,
 };
 const notImpl = (msg: string) => new NotImplementedException(msg);
 
@@ -70,41 +74,46 @@ describe('F3 - PaymentsController', () => {
     await app.close();
   });
 
-  it('POST /billers/:billerId/services/:serviceId/inquiries returns 501 stub problem+json', async () => {
+  it('POST /billers/:billerId/services/:serviceId/inquiries returns the quote with 200', async () => {
+    svc.inquireBill.mockResolvedValueOnce({ quoteId: QUOTE_ID });
     const res = await request(app.getHttpServer())
       .post('/api/v1/billers/b1/services/s1/inquiries')
+      .set(ACTOR_HEADERS)
       .send({ fields: [{ fieldName: 'phone', value: '0100' }] });
-    expect(res.status).toBe(501);
-    expect(res.headers['content-type']).toContain('application/problem+json');
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.inquire',
-      instance: '/api/v1/billers/b1/services/s1/inquiries',
-    });
+    expect(res.status).toBe(200);
+    expect(svc.inquireBill).toHaveBeenCalledWith(
+      'b1',
+      's1',
+      expect.objectContaining({ fields: [{ fieldName: 'phone', value: '0100' }] }),
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'], actorType: 'CUSTOMER' }),
+    );
   });
   it('POST /billers/:billerId/services/:serviceId/inquiries rejects empty billerFields', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/billers/b1/services/s1/inquiries')
+      .set(ACTOR_HEADERS)
       .send({ fields: [] });
     expect(res.status).toBe(400);
   });
 
-  it('POST /payments returns 501 stub problem+json', async () => {
+  it('POST /payments returns the payment and a Location header', async () => {
+    svc.payBill.mockResolvedValueOnce({ paymentRef: 'PL-1', state: 'COMPLETED' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/payments')
+      .set({ ...ACTOR_HEADERS, 'idempotency-key': 'key-12345678' })
       .send({ quoteId: QUOTE_ID, billerFields: [{ fieldName: 'phone', value: '0100' }] });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.pay',
-      instance: '/api/v1/payments',
-    });
+    expect(res.status).toBe(201);
+    expect(res.headers.location).toBe('/api/v1/payments/PL-1');
+    expect(svc.payBill).toHaveBeenCalledWith(
+      expect.objectContaining({ quoteId: QUOTE_ID }),
+      'key-12345678',
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'] }),
+    );
   });
   it('POST /payments rejects invalid quoteId', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/payments')
+      .set({ ...ACTOR_HEADERS, 'idempotency-key': 'key-12345678' })
       .send({ quoteId: 'nope', billerFields: [{ fieldName: 'phone', value: '0100' }] });
     expect(res.status).toBe(400);
   });

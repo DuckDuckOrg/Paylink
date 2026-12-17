@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { PaymentRetry, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import type { PaymentTransaction } from '../unit-of-work.port';
+import { clientFor } from './prisma-unit-of-work';
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class PaymentRetryRepository {
@@ -9,7 +11,10 @@ export abstract class PaymentRetryRepository {
   abstract findByPayment(paymentRef: string): Promise<PaymentRetry[]>;
   abstract findById(id: string): Promise<PaymentRetry | null>;
   abstract findMany(args?: Prisma.PaymentRetryFindManyArgs): Promise<PaymentRetry[]>;
-  abstract create(data: Prisma.PaymentRetryCreateInput): Promise<PaymentRetry>;
+  abstract create(
+    data: Prisma.PaymentRetryUncheckedCreateInput,
+    transaction?: PaymentTransaction,
+  ): Promise<PaymentRetry>;
 }
 
 @Injectable()
@@ -48,7 +53,10 @@ export class PrismaPaymentRetryRepository extends PaymentRetryRepository {
     return this.prisma.paymentRetry.findMany(args);
   }
 
-  create(data: Prisma.PaymentRetryCreateInput): Promise<PaymentRetry> {
-    return this.prisma.paymentRetry.create({ data });
+  create(
+    data: Prisma.PaymentRetryUncheckedCreateInput,
+    transaction?: PaymentTransaction,
+  ): Promise<PaymentRetry> {
+    return clientFor(this.prisma, transaction).paymentRetry.create({ data });
   }
 }

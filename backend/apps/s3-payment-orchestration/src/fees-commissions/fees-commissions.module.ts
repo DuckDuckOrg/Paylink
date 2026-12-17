@@ -35,6 +35,7 @@ import { ZeroFeeStrategy } from './zero-fee-strategy.service';
     { provide: AgentCommissionRepository, useClass: PrismaAgentCommissionRepository },
     PrismaAgentCommissionRepository,
     FeesCommissionsService,
+    { provide: FeesCommissionsPort, useExisting: FeesCommissionsService },
     FeeCalculator,
     FeeRuleVersioningService,
     FlatFeeStrategy,
@@ -45,8 +46,13 @@ import { ZeroFeeStrategy } from './zero-fee-strategy.service';
     RoundingPolicy,
     CommissionCalculator,
     PromotionPolicy,
+  ],
+  exports: [
+    QuoteRepository,
+    FeeRuleRepository,
+    PromotionRepository,
+    AgentCommissionRepository,
     FeesCommissionsPort,
   ],
-  exports: [QuoteRepository, FeeRuleRepository, PromotionRepository, AgentCommissionRepository],
 })
 export class FeesCommissionsModule {}
