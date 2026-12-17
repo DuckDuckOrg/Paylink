@@ -24,7 +24,12 @@ class FakeAuditRepository extends AuditRecordRepository {
   }
   async search(filter: AuditSearchFilter) {
     this.lastFilter = filter;
-    return this.rows;
+    let rows = this.rows;
+    if (filter.cursor) {
+      const index = rows.findIndex((row) => row.auditId === filter.cursor);
+      rows = index >= 0 ? rows.slice(index + 1) : [];
+    }
+    return rows.slice(0, filter.limit ?? 50);
   }
   async findMany() {
     return this.rows;
@@ -92,8 +97,10 @@ describe('S2-AUDIT-01/02 - audit search and detail', () => {
     });
     expect(h.repository.lastFilter?.from?.toISOString()).toBe('2026-12-01T00:00:00.000Z');
     expect(page.items[0].reason).toBe('Call customer on 010******78 or [redacted-national-id].');
-    expect(page.items[0]).not.toHaveProperty('actorId');
-    expect(page.items[0]).not.toHaveProperty('retentionUntil');
+    expect(page.items[0]).toMatchObject({
+      actorId: row.actorId,
+      retentionUntil: row.retentionUntil.toISOString(),
+    });
     expect(page.nextCursor).toBeNull();
   });
 
@@ -124,7 +131,14 @@ describe('S2-AUDIT-01/02 - audit search and detail', () => {
     );
 
     expect(page.items).toHaveLength(2);
-    expect(page.nextCursor).toBe(Buffer.from(rows[1].auditId, 'utf8').toString('base64url'));
+    const payload = JSON.parse(Buffer.from(page.nextCursor!, 'base64url').toString('utf8')) as {
+      id: string;
+      exp: number;
+      f: string;
+    };
+    expect(payload.id).toBe(rows[1].auditId);
+    expect(payload.exp).toBeGreaterThan(Date.now());
+    expect(payload.f).toHaveLength(16);
   });
 
   it('S2-AUDIT-01 - the next request decodes the cursor', async () => {
@@ -142,6 +156,64 @@ describe('S2-AUDIT-01/02 - audit search and detail', () => {
     );
 
     expect(h.repository.lastFilter?.cursor).toBe(rows[1].auditId);
+  });
+
+  it('S2-AUDIT-01 - a cursor is bound to its filters', async () => {
+    const h = build();
+    h.repository.rows = [auditRecord(), auditRecord(), auditRecord()];
+    const first = await h.service.searchAuditRecords(
+      query({ limit: 2, action: 'ACCOUNT_BLOCK' }),
+      actor('STAFF', ['SUPPORT']),
+    );
+
+    await expect(
+      h.service.searchAuditRecords(
+        query({ limit: 2, action: 'ACCOUNT_UNBLOCK', cursor: first.nextCursor! }),
+        actor('STAFF', ['SUPPORT']),
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('S2-AUDIT-01 - an expired cursor is 400', async () => {
+    const h = build();
+    h.repository.rows = [auditRecord(), auditRecord(), auditRecord()];
+    const first = await h.service.searchAuditRecords(
+      query({ limit: 2 }),
+      actor('STAFF', ['SUPPORT']),
+    );
+    const payload = JSON.parse(Buffer.from(first.nextCursor!, 'base64url').toString('utf8')) as {
+      exp: number;
+    };
+    payload.exp = Date.now() - 1;
+    const expired = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+
+    await expect(
+      h.service.searchAuditRecords(
+        query({ limit: 2, cursor: expired }),
+        actor('STAFF', ['SUPPORT']),
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('S2-AUDIT-01 - a cursor for a missing row is 400', async () => {
+    const h = build();
+    h.repository.rows = [auditRecord(), auditRecord(), auditRecord()];
+    const first = await h.service.searchAuditRecords(
+      query({ limit: 2 }),
+      actor('STAFF', ['SUPPORT']),
+    );
+    const payload = JSON.parse(Buffer.from(first.nextCursor!, 'base64url').toString('utf8')) as {
+      id: string;
+    };
+    payload.id = randomUUID();
+    const missing = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+
+    await expect(
+      h.service.searchAuditRecords(
+        query({ limit: 2, cursor: missing }),
+        actor('STAFF', ['SUPPORT']),
+      ),
+    ).rejects.toMatchObject({ status: 400 });
   });
 
   it('S2-AUDIT-01 - a malformed cursor is 400', async () => {
@@ -165,6 +237,8 @@ describe('S2-AUDIT-01/02 - audit search and detail', () => {
     const h = build();
     const row = auditRecord({
       actorLabel: 'support:01012345678',
+      entityId: 'mona@example.com',
+      paymentRef: '4242 4242 4242 4242',
       reason: 'Card 4242 4242 4242 4242 and mail mona@example.com',
     });
     h.repository.rows = [row];
@@ -173,6 +247,8 @@ describe('S2-AUDIT-01/02 - audit search and detail', () => {
 
     expect(view.auditId).toBe(row.auditId);
     expect(view.actorLabel).toBe('support:010******78');
+    expect(view.entityId).toBe('[redacted-email]');
+    expect(view.paymentRef).toBe('[redacted-card:4242]');
     expect(view.reason).toBe('Card [redacted-card:4242] and mail [redacted-email]');
   });
 
@@ -212,5 +288,37 @@ describe('Audit redaction', () => {
     expect(redacted).toContain('[redacted-card:4242]');
     expect(redacted).toContain('[redacted-email]');
     expect(redacted).toContain(uuid);
+  });
+
+  it('masks phone format variants and 15/19-digit PANs', () => {
+    const redactor = new AuditRedactor();
+
+    expect(redactor.redactPii('call +201012345678')).toBe('call 010******78');
+    expect(redactor.redactPii('call 010 1234 5678')).toBe('call 010******78');
+    expect(redactor.redactPii('call 010-1234-5678')).toBe('call 010******78');
+    expect(redactor.redactPii('amex 3782 822463 10005')).toBe('amex [redacted-card:0005]');
+    expect(redactor.redactPii('pan 4242424242424242428')).toBe('pan [redacted-card:2428]');
+  });
+
+  it('redacts reference fields but preserves UUID references', () => {
+    const redactor = new AuditRedactor();
+    const uuid = randomUUID();
+
+    expect(redactor.redactEntity({ entityType: 'X', entityId: uuid, paymentRef: uuid })).toEqual({
+      entityType: 'X',
+      entityId: uuid,
+      paymentRef: uuid,
+    });
+    expect(
+      redactor.redactEntity({
+        entityType: 'X',
+        entityId: '01012345678',
+        paymentRef: 'mona@example.com',
+      }),
+    ).toEqual({
+      entityType: 'X',
+      entityId: '010******78',
+      paymentRef: '[redacted-email]',
+    });
   });
 });

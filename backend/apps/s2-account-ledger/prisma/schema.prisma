@@ -406,6 +406,7 @@ model AuditRecord {
 
   @@index([paymentRef, occurredAt])
   @@index([actorType, actorId, occurredAt])
+  @@index([occurredAt, auditId])
   @@index([retentionUntil])
   @@map("audit_record")
   @@schema("s2_account")

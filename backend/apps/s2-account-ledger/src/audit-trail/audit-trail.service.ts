@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -5,22 +6,59 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
-import type { AuditRecord } from '@prisma/client';
+import type { AuditRecord } from './entities/audit-record.entity';
 import { AuditRecordRepository } from './repositories/audit-record.repository';
 import { AuditRedactor } from './audit-redactor.service';
 import type { AuditSearchQueryDto } from './dto/audit.dto';
-import { ActorContext } from '../account-ledger/actor-context';
+import type { ActorContext } from '../account-ledger/actor-context';
 
 const READER_ROLES = ['SUPPORT', 'AUDITOR'];
+const CURSOR_TTL_MS = 24 * 60 * 60 * 1000;
 
-function encodeCursor(auditId: string): string {
-  return Buffer.from(auditId, 'utf8').toString('base64url');
+interface CursorPayload {
+  id: string;
+  exp: number;
+  f: string;
 }
 
-function decodeCursor(value: string): string {
-  const auditId = Buffer.from(value, 'base64url').toString('utf8');
-  if (!isUUID(auditId)) throw new BadRequestException('cursor is invalid');
-  return auditId;
+function fingerprint(query: AuditSearchQueryDto, from?: Date, to?: Date): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        query.actorType ?? null,
+        query.actorId ?? null,
+        query.action ?? null,
+        query.entityType ?? null,
+        query.entityId ?? null,
+        query.paymentRef ?? null,
+        from?.toISOString() ?? null,
+        to?.toISOString() ?? null,
+      ]),
+      'utf8',
+    )
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function encodeCursor(auditId: string, filter: string): string {
+  const payload: CursorPayload = {
+    id: auditId,
+    exp: Date.now() + CURSOR_TTL_MS,
+    f: filter,
+  };
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+}
+
+function decodeCursor(value: string, filter: string): string {
+  try {
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as CursorPayload;
+    if (!isUUID(parsed.id) || typeof parsed.exp !== 'number') throw new Error();
+    if (parsed.exp < Date.now()) throw new Error();
+    if (parsed.f !== filter) throw new Error();
+    return parsed.id;
+  } catch {
+    throw new BadRequestException('cursor is invalid or expired');
+  }
 }
 
 @Injectable()
@@ -38,6 +76,16 @@ export class AuditTrailService {
       throw new BadRequestException('from must be before to');
     }
     const limit = query.limit ?? 25;
+    const filter = fingerprint(query, from, to);
+
+    let cursorId: string | undefined;
+    if (query.cursor) {
+      cursorId = decodeCursor(query.cursor, filter);
+      // A well-formed cursor for a missing row is not silently an empty page.
+      if (!(await this.repository.findById(cursorId))) {
+        throw new BadRequestException('cursor is invalid or expired');
+      }
+    }
 
     const rows = await this.repository.search({
       actorType: query.actorType,
@@ -48,7 +96,7 @@ export class AuditTrailService {
       paymentRef: query.paymentRef,
       from,
       to,
-      cursor: query.cursor ? decodeCursor(query.cursor) : undefined,
+      cursor: cursorId,
       // One extra row tells us whether another page exists.
       limit: limit + 1,
     });
@@ -57,7 +105,7 @@ export class AuditTrailService {
     const last = page[page.length - 1];
     return {
       items: page.map((record) => this.view(record)),
-      nextCursor: rows.length > limit && last ? encodeCursor(last.auditId) : null,
+      nextCursor: rows.length > limit && last ? encodeCursor(last.auditId, filter) : null,
     };
   }
 
@@ -83,6 +131,7 @@ export class AuditTrailService {
     return {
       auditId: record.auditId,
       actorType: record.actorType,
+      actorId: record.actorId,
       actorLabel: this.redactor.redactPii(record.actorLabel),
       action: record.action,
       entityType: entity.entityType,
@@ -90,6 +139,7 @@ export class AuditTrailService {
       paymentRef: entity.paymentRef,
       reason: record.reason ? this.redactor.redactPii(record.reason) : null,
       occurredAt: record.occurredAt.toISOString(),
+      retentionUntil: record.retentionUntil.toISOString(),
     };
   }
 }
