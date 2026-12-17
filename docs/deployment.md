@@ -51,7 +51,7 @@ inside the network use `http://s2-account-ledger:3000` …
 | `OUTBOX_BATCH_SIZE`                               | no                | Events claimed per tick, default `50`, range `1..500`.                                                                    |
 | `OUTBOX_MAX_ATTEMPTS`                             | no                | Publish attempts before terminal `FAILED`, default `5`, range `1..100`.                                                   |
 | `OUTBOX_LEASE_MS`                                 | no                | Claim lease before stale recovery, default `30000`, minimum `1000`.                                                       |
-| `INTERNAL_SERVICE_TOKEN`                          | S1 and S3         | Shared secret for `POST /api/v1/internal/auth/step-up/verify`; S1 rejects requests when absent or wrong.                  |
+| `INTERNAL_SERVICE_TOKEN`                          | S1, S3 and S4     | Shared secret for `POST /api/v1/internal/auth/step-up/verify`; S1 rejects requests when absent or wrong.                  |
 
 Copy `docker/.env.example` to `docker/.env` and change every secret. Never bake
 secrets into an image. When a service runs outside Compose, load `.env` files in

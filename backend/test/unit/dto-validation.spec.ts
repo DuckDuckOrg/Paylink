@@ -4,7 +4,10 @@ import { LoginRequestDto } from '../../apps/s1-access-security/src/auth-rbac/dto
 import { TopUpNetCallbackDto } from '../../apps/s1-access-security/src/webhook-ingress/dto/webhook.dto';
 import { TopUpRequestDto } from '../../apps/s2-account-ledger/src/account-ledger/dto/accounts-wallet.dto';
 import { PayRequestDto } from '../../apps/s3-payment-orchestration/src/payments/dto/payments.dto';
-import { CreateLimitRuleRequestDto } from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
+import {
+  CreateLimitRuleRequestDto,
+  LimitRulesQueryDto,
+} from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
 import { CreateBillerRequestDto } from '../../apps/s5-biller-integration/src/biller-catalog/dto/billers.dto';
 import { NotificationsQueryDto } from '../../apps/s6-notification/src/notifications/dto/notifications.dto';
 import { DailyTotalsQueryDto } from '../../apps/s7-reconciliation/src/reconciliation/dto/reconciliation.dto';
@@ -59,12 +62,22 @@ describe('request DTO validation', () => {
       CreateLimitRuleRequestDto,
       {
         verificationTier: 'GOLD',
-        minPaymentEgp: '1.00',
+        minPaymentEgp: '5.00',
         maxPaymentEgp: '100.00',
         singlePaymentCapEgp: '50.00',
         dailyAllowanceEgp: '500.00',
         effectiveFrom: '2026-12-05T09:00:00.000Z',
       },
+      1,
+    ],
+    ['S4 limit list rejects an unknown tier', LimitRulesQueryDto, { verificationTier: 'GOLD' }, 1],
+    ['S4 limit list rejects a bad effectiveAt', LimitRulesQueryDto, { effectiveAt: 'soon' }, 1],
+    ['S4 limit list rejects limit 0', LimitRulesQueryDto, { limit: 0 }, 1],
+    ['S4 limit list rejects limit 101', LimitRulesQueryDto, { limit: 101 }, 1],
+    [
+      'S4 limit list rejects an over-long cursor',
+      LimitRulesQueryDto,
+      { cursor: 'c'.repeat(513) },
       1,
     ],
     [

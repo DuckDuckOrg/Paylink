@@ -21,7 +21,7 @@ interface ProblemBody {
 }
 
 const CODES: Record<number, { code: string; title: string }> = {
-  400: { code: 'VALIDATION_FAILED', title: 'Bad Request' },
+  400: { code: 'VALIDATION_ERROR', title: 'Bad Request' },
   401: { code: 'UNAUTHENTICATED', title: 'Unauthorized' },
   403: { code: 'FORBIDDEN', title: 'Forbidden' },
   404: { code: 'NOT_FOUND', title: 'Not Found' },
@@ -51,13 +51,21 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     const mapped = CODES[status] ?? { code: 'INTERNAL_ERROR', title: 'Internal Server Error' };
     let detail = 'Unexpected failure; no state was changed.';
     let errors: ProblemBody['errors'];
+    let explicitCode: string | undefined;
 
     if (exception instanceof HttpException) {
       const body = exception.getResponse();
       if (typeof body === 'string') {
         detail = body;
       } else if (body && typeof body === 'object') {
-        const value = body as { message?: string | string[]; error?: string };
+        const value = body as {
+          message?: string | string[];
+          error?: string;
+          code?: unknown;
+        };
+        if (typeof value.code === 'string' && value.code.trim().length > 0) {
+          explicitCode = value.code.trim();
+        }
         if (Array.isArray(value.message)) {
           errors = value.message.map((reason) => ({ field: 'request', reason }));
           detail = 'Request validation failed.';
@@ -69,11 +77,12 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       this.logger.error(inspect(exception, { depth: 4 }));
     }
 
+    const code = explicitCode ?? mapped.code;
     const problem: ProblemBody = {
-      type: `https://paylink.example/problems/${mapped.code.toLowerCase()}`,
+      type: `https://paylink.example/problems/${code.toLowerCase()}`,
       title: mapped.title,
       status: status as HttpStatus,
-      code: mapped.code,
+      code,
       detail,
       instance: request.originalUrl ?? request.url,
       requestId:
