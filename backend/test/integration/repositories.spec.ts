@@ -864,7 +864,6 @@ describeDb('repository diagram ports on Postgres', () => {
     const codes = [`A${suffix}`, `B${suffix}`, `C${suffix}`];
 
     try {
-      const created = [] as Array<{ billerId: string; code: string }>;
       for (const [index, code] of codes.entries()) {
         const biller = await billers.create({
           code,
@@ -875,7 +874,6 @@ describeDb('repository diagram ports on Postgres', () => {
           settlementCycle: 'REAL_TIME',
           enabled: index !== 2,
         });
-        created.push({ billerId: biller.billerId, code });
         const service = await services.create({
           biller: { connect: { billerId: biller.billerId } },
           code: `SVC${index}`,
@@ -898,27 +896,36 @@ describeDb('repository diagram ports on Postgres', () => {
         });
       }
 
-      const firstPage = await billers.listCatalog({ includeDisabled: false, limit: 1 });
-      const firstOurs = firstPage.filter((row) => codes.includes(row.code));
-      expect(firstOurs).toHaveLength(1);
-      expect(firstOurs[0].code).toBe(codes[0]);
-      expect(firstOurs[0].services[0].inputFields.map((field) => field.fieldName)).toEqual([
-        'first',
-        'second',
-      ]);
-
-      const secondPage = await billers.listCatalog({
-        includeDisabled: false,
-        limit: 1,
-        cursor: firstOurs[0].billerId,
+      // Ordering is by billerId, a random UUID, so expectations come from the ids, not creation order.
+      const createdRows = await billers.findMany({
+        where: { code: { in: codes } },
+        orderBy: { billerId: 'asc' },
       });
-      const secondOurs = secondPage.filter((row) => codes.includes(row.code));
-      expect(secondOurs).toHaveLength(1);
-      expect(secondOurs[0].code).toBe(codes[1]);
+      const ours = createdRows.map((row) => row.billerId);
+      const enabledOurs = createdRows.filter((row) => row.enabled).map((row) => row.billerId);
+      expect(ours).toHaveLength(3);
+      expect(enabledOurs).toHaveLength(2);
 
-      const withDisabled = await billers.listCatalog({ includeDisabled: true, limit: 10 });
-      const ours = withDisabled.filter((row) => codes.includes(row.code));
-      expect(ours.map((row) => row.code).sort()).toEqual([...codes].sort());
+      const catalog = await billers.listCatalog({ includeDisabled: true, limit: 1_000 });
+      const catalogOurs = catalog.filter((row) => codes.includes(row.code));
+      expect(catalogOurs.map((row) => row.billerId)).toEqual(ours);
+      for (const row of catalogOurs) {
+        expect(row.services[0].inputFields.map((field) => field.fieldName)).toEqual([
+          'first',
+          'second',
+        ]);
+      }
+
+      const enabledCatalog = await billers.listCatalog({ includeDisabled: false, limit: 1_000 });
+      expect(
+        enabledCatalog.filter((row) => codes.includes(row.code)).map((row) => row.billerId),
+      ).toEqual(enabledOurs);
+
+      // The repository returns take: limit + 1 so the service can detect the next page.
+      const page = await billers.listCatalog({ includeDisabled: true, limit: 1, cursor: ours[0] });
+      expect(page).toHaveLength(2);
+      expect(page.every((row) => row.billerId > ours[0])).toBe(true);
+      expect(page[0].billerId < page[1].billerId).toBe(true);
     } finally {
       await prisma.serviceInputField.deleteMany({
         where: { service: { biller: { code: { in: codes } } } },

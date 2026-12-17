@@ -36,6 +36,21 @@ describe('ResilientHttpClient', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
+  it('aborts a request that exceeds the timeout', async () => {
+    const fetchImpl = jest.fn<typeof fetch>(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('The operation was aborted', 'AbortError')),
+          );
+        }),
+    );
+    const http = new ResilientHttpClient({ fetch: fetchImpl, retries: 0, timeoutMs: 5 });
+
+    await expect(http.request('http://svc/slow')).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('never retries a 4xx', async () => {
     const fetchImpl = jest.fn<typeof fetch>().mockResolvedValue({ status: 404 } as Response);
     await expect(client(fetchImpl).request('http://svc/a')).resolves.toEqual({ status: 404 });
