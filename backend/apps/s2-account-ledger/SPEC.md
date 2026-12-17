@@ -19,12 +19,15 @@ Rules:
 - Auth: public
 - Request: RegisterCustomerRequest (application/json)
 - Parameters: none
-- Success: `201` - Customer created.
-- Errors: `400` BadRequest; `409` Conflict; `422` UnprocessableEntity
-- Invariants: phone is unique; the national ID is stored only as a hash; the password is forwarded to S1's identity store and never written to `s2_account`.
-- Side effects / transaction: one customer row in S2; the S1 credential is a separate service step with a named compensation, never one transaction across services.
-- Idempotency: unique phone; a repeated registration returns `409`.
-- Example: `POST /api/v1/customers` with `{"phone":"01012345678","password":"correct-horse-battery","fullName":"Nour Adel","nationalId":"29001011234567"}`.
+- Success: `201` - Customer created (`CustomerView`).
+- Errors: `400` BadRequest; `409` Conflict (`DUPLICATE_RESOURCE`, `IDEMPOTENCY_KEY_REUSED` from S1 provisioning conflict); `422` UnprocessableEntity; `502` BadGateway (S1 provisioning unknown/timeout)
+- Invariants: `registration_attempt.normalized_phone` is the only unique registration identifier; `provisioning_key_ciphertext` is never unique. S1 owns canonical auth identity and must enforce independent normalized-phone uniqueness for concurrent different-key attempts; `customerId == S1 actorId`; national ID stored only as a keyed HMAC-SHA-256 hash (never raw); password forwarded to S1 only and never persisted/logged/audited by S2; canonical payload bytes and key material never logged.
+- Side effects / transaction: S1-first saga (no distributed tx). Tx R1 (S2, local): conflict-safe insert/load `registration_attempt` by normalized phone; store versioned provisioning key (`regk.v1.<kid>.<hmac>`), version, kid, encrypted key ciphertext, status `PENDING_S1`, retention. External (no DB tx): call `IdentityProvisioningPort.provision` with stored key/version/kid + payload. Tx R2 (S2, local, after S1 CREATED/REPLAYED): lock attempt row, create Customer(BASIC,ACTIVE,customerId=actorId)+Wallet(CUSTOMER_WALLET,ACTIVE)+LedgerAccount(CUSTOMER_WALLET)+WalletBalanceProjection(0.00/0.00)+AuditRecord+OutboxEvent, mark attempt `S2_COMMITTED` with `s1_actor_id`; commit atomically.
+- State machine: `PENDING_S1` -> `S2_COMMITTED` on S1 CREATED/REPLAYED plus Tx R2; `PENDING_S1` -> `FAILED_FINAL` only on definitive S1 no-provision; timeout, network failure and ambiguous 5xx keep `PENDING_S1`. No `S1_CONFIRMED` state is persisted. An attempt is never deleted while S1 may have provisioned an identity.
+- Key material: provisioning keys are encrypted with AES-256-GCM using a fresh 96-bit nonce per operation. The HMAC secret is versioned by `kid` and rotation-safe because retries decrypt the stored ciphertext instead of recomputing. Encryption keys form an ordered keyring (`S2_REGISTRATION_KEY_ENCRYPTION_SECRETS`, current first); decryption tries each retained key, and old keys are kept until every `registration_attempt` row is past its retention date (`S2_REGISTRATION_KEY_ENCRYPTION_SECRET` covers a single key).
+- Recovery: after S1 confirms but before Tx R2 commits, a retry decrypts the stored key, replays it to S1, receives the same actor id and runs Tx R2 from persisted state. After Tx R2 commits, a same-payload retry replays through S1 and returns the committed `CustomerView` without new rows. A different payload returns the S1 conflict as `409`.
+- Idempotency: no public Idempotency-Key. Natural key is normalized phone (S2 unique) plus S1 provisioning key replay. Same canonical payload retry reuses stored encrypted provisioning key (rotation-safe, no recompute); S1 returns same actorId (REPLAYED) and Tx R2 completes/reuses S2 row. S1 timeout/unknown => 502/503, no S2 customer commit, attempt remains `PENDING_S1`. Definitive S1 no-provision => attempt `FAILED_FINAL`, mapped error. Different canonical payload for same phone => S1 same-key/different-payload 409.
+- Example: `POST /api/v1/customers` with `{"phone":"01012345678","password":"correct-horse-battery","fullName":"Nour Adel","nationalId":"29001011234567"}` returns 201 `CustomerView`.
 
 ## S2-WALLET-02 - upgradeTier
 
@@ -33,13 +36,13 @@ Rules:
 - FRs: FR-2
 - Auth: bearer, SUPPORT + step-up 2FA (US-02)
 - Request: UpgradeTierRequest (application/json)
-- Parameters: path:customerId
-- Success: `200` - Tier updated.
-- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Parameters: path:customerId, header:X-Step-Up-Token
+- Success: `200` - Tier updated (`CustomerView`).
+- Errors: `400` BadRequest; `401` Unauthorized/STEP_UP_REQUIRED; `403` Forbidden; `404` NotFound; `409` Conflict
+- Invariants: SUPPORT actor only, identified by the S1 gateway `x-actor-id` header and never by the request body; valid step-up for action `CUSTOMER_VERIFY` required; customer exists; upgrade is monotonic BASIC->VERIFIED; verification evidence is globally single-use by `evidence_hash` unique record; store evidence hash/reference only (no raw evidence/PII). `rowVersion`/CAS alone is not used as evidence dedupe.
+- Side effects / transaction: one S2 local tx: lock customer row (`FOR UPDATE`), reject missing customer (404), if already VERIFIED return current view idempotently (no mutation), insert `verification_evidence_use`(evidence_hash, customer_id, audit_id) - unique conflict => 409, update customer `verificationTier=VERIFIED` + rowVersion, append AuditRecord (actor/reason/evidence hash ref, retention 7y), append OutboxEvent `CustomerTierUpgraded`; commit.
+- Idempotency: no public Idempotency-Key. Step-up token is single-use (S1). Monotonic transition + row lock prevents races. Repeating for already-VERIFIED customer returns 200 current CustomerView. Same evidence hash reused => 409.
+- Example: `POST /api/v1/customers/{customerId}/verification` with `X-Step-Up-Token` and `{"nationalId":"29001011234567","evidence":"KYC-REF-2026-001"}` returns 200 `CustomerView` with `verificationTier:"VERIFIED"`.
 
 ## S2-WALLET-03 - getWalletBalance
 
@@ -148,14 +151,14 @@ Rules:
 
 ## Traceability
 
-| SPEC id      | FR           | operationId        | Test file | Status |
-| ------------ | ------------ | ------------------ | --------- | ------ |
-| S2-WALLET-01 | FR-1         | registerCustomer   | -         | stub   |
-| S2-WALLET-02 | FR-2         | upgradeTier        | -         | stub   |
-| S2-WALLET-03 | FR-3, FR-5   | getWalletBalance   | -         | stub   |
-| S2-WALLET-04 | FR-3         | getWalletHistory   | -         | stub   |
-| S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | -         | stub   |
-| S2-WALLET-06 | FR-21, FR-25 | blockAccount       | -         | stub   |
-| S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | -         | stub   |
-| S2-AUDIT-01  | FR-25        | searchAuditRecords | -         | stub   |
-| S2-AUDIT-02  | FR-25        | getAuditRecord     | -         | stub   |
+| SPEC id      | FR           | operationId        | Test file                                 | Status      |
+| ------------ | ------------ | ------------------ | ----------------------------------------- | ----------- |
+| S2-WALLET-01 | FR-1         | registerCustomer   | backend/test/unit/s2-registration.spec.ts | implemented |
+| S2-WALLET-02 | FR-2         | upgradeTier        | backend/test/unit/s2-registration.spec.ts | implemented |
+| S2-WALLET-03 | FR-3, FR-5   | getWalletBalance   | -                                         | stub        |
+| S2-WALLET-04 | FR-3         | getWalletHistory   | -                                         | stub        |
+| S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | -                                         | stub        |
+| S2-WALLET-06 | FR-21, FR-25 | blockAccount       | -                                         | stub        |
+| S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | -                                         | stub        |
+| S2-AUDIT-01  | FR-25        | searchAuditRecords | -                                         | stub        |
+| S2-AUDIT-02  | FR-25        | getAuditRecord     | -                                         | stub        |

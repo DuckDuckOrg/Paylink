@@ -1,4 +1,14 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { AccountsWalletService } from './accounts-wallet.service';
 import {
   BlockAccountRequestDto,
@@ -8,6 +18,7 @@ import {
   UpgradeTierRequestDto,
   WalletHistoryQueryDto,
 } from './dto/accounts-wallet.dto';
+import { RequireStepUp } from './step-up/require-step-up.decorator';
 
 @Controller()
 export class AccountsWalletController {
@@ -19,11 +30,14 @@ export class AccountsWalletController {
   }
 
   @Post('customers/:customerId/verification')
+  @HttpCode(200)
+  @RequireStepUp('CUSTOMER_VERIFY')
   upgradeTier(
-    @Param('customerId') customerId: string,
+    @Param('customerId', new ParseUUIDPipe()) customerId: string,
     @Body() body: UpgradeTierRequestDto,
+    @Headers('x-actor-id') actorId?: string,
   ): Promise<unknown> {
-    return this.accounts.upgradeTier(customerId, body);
+    return this.accounts.upgradeTier(customerId, body, actorId);
   }
 
   @Get('wallets/:walletId')

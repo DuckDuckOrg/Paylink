@@ -1,5 +1,5 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
-import { CustomerRepository } from './repositories/customer.repository';
+import { ForbiddenException, Injectable, NotImplementedException } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import type {
   BlockAccountRequestDto,
   RegisterCustomerRequestDto,
@@ -9,17 +9,31 @@ import type {
   WalletHistoryQueryDto,
 } from './dto/accounts-wallet.dto';
 import type { AuditSearchQueryDto } from '../audit-trail/dto/audit.dto';
+import { RegistrationService } from './registration.service';
+import { UpgradeTierService } from './upgrade-tier.service';
 
 @Injectable()
 export class AccountsWalletService {
-  constructor(protected readonly repository: CustomerRepository) {}
+  constructor(
+    private readonly registration: RegistrationService,
+    private readonly upgrade: UpgradeTierService,
+  ) {}
 
-  async registerCustomer(_request: RegisterCustomerRequestDto): Promise<never> {
-    throw new NotImplementedException('customers.register');
+  registerCustomer(request: RegisterCustomerRequestDto): Promise<unknown> {
+    return this.registration.register(request);
   }
 
-  async upgradeTier(_customerId: string, _request: UpgradeTierRequestDto): Promise<never> {
-    throw new NotImplementedException('customers.upgradeTier');
+  upgradeTier(
+    customerId: string,
+    request: UpgradeTierRequestDto,
+    actorId: string | undefined,
+  ): Promise<unknown> {
+    // The S1 gateway is the only edge and sets x-actor-id from the verified
+    // principal; a client-supplied value never reaches here.
+    if (!actorId || !isUUID(actorId)) {
+      throw new ForbiddenException('Authenticated actor context is missing');
+    }
+    return this.upgrade.upgrade(customerId, request.evidence, actorId);
   }
 
   async getWalletBalance(_walletId: string): Promise<never> {
