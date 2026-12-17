@@ -76,7 +76,13 @@ export class OtpNotificationConsumer implements OnApplicationBootstrap {
 
     const expiresAt = new Date(event.expiresAt);
     if (expiresAt.getTime() <= Date.now()) {
-      await this.repository.markSkipped(event.eventId, OTP_CONSUMER, event.channel, 'EXPIRED');
+      await this.repository.markSkipped(
+        event.eventId,
+        OTP_CONSUMER,
+        event.channel,
+        'EXPIRED',
+        event.actorId,
+      );
       this.logger.warn(`s6.otp.expired eventId=${event.eventId}`);
       return;
     }
@@ -86,6 +92,7 @@ export class OtpNotificationConsumer implements OnApplicationBootstrap {
       OTP_CONSUMER,
       event.channel,
       OTP_MAX_ATTEMPTS,
+      event.actorId,
     );
     if (claimResult.state !== 'attempt') {
       return;

@@ -28,6 +28,7 @@ export abstract class OtpNotificationRepository {
     consumer: string,
     channel: NotificationChannel,
     maxAttempts: number,
+    ownerId: string,
   ): Promise<OtpClaimResult>;
   abstract markSent(claim: OtpClaim, providerMessageId?: string): Promise<void>;
   abstract markFailed(claim: OtpClaim, errorCode: string): Promise<{ terminal: boolean }>;
@@ -36,6 +37,7 @@ export abstract class OtpNotificationRepository {
     consumer: string,
     channel: NotificationChannel,
     reason: string,
+    ownerId: string,
   ): Promise<void>;
   abstract recordDeadLetter(input: {
     consumer: string;
@@ -69,10 +71,11 @@ export class PrismaOtpNotificationRepository extends OtpNotificationRepository {
     consumer: string,
     channel: NotificationChannel,
     maxAttempts: number,
+    ownerId: string,
   ): Promise<OtpClaimResult> {
     for (let retry = 0; ; retry += 1) {
       try {
-        return await this.beginOnce(eventId, consumer, channel, maxAttempts);
+        return await this.beginOnce(eventId, consumer, channel, maxAttempts, ownerId);
       } catch (error) {
         // Two replicas can race the task upsert; the loser retries and finds it.
         if (
@@ -92,6 +95,7 @@ export class PrismaOtpNotificationRepository extends OtpNotificationRepository {
     consumer: string,
     channel: NotificationChannel,
     maxAttempts: number,
+    ownerId: string,
   ): Promise<OtpClaimResult> {
     return this.prisma.$transaction(async (tx) => {
       const processed = await tx.processedEvent.findUnique({
@@ -104,6 +108,7 @@ export class PrismaOtpNotificationRepository extends OtpNotificationRepository {
         where: { dedupKey },
         update: {},
         create: {
+          ownerId,
           eventKey: OTP_REQUESTED_EVENT,
           channel,
           dedupKey,
@@ -233,12 +238,14 @@ export class PrismaOtpNotificationRepository extends OtpNotificationRepository {
     consumer: string,
     channel: NotificationChannel,
     reason: string,
+    ownerId: string,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       await tx.notificationTask.upsert({
         where: { dedupKey: this.dedupKey(eventId, channel) },
         update: { status: 'UNDELIVERED' },
         create: {
+          ownerId,
           eventKey: OTP_REQUESTED_EVENT,
           channel,
           dedupKey: this.dedupKey(eventId, channel),

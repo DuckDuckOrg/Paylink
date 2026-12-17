@@ -38,6 +38,7 @@ package "S6 :: Notifications" {
 
     class NotificationQueryService <<service>> {
       -tasks: NotificationTaskRepository
+      -deliveries: NotificationDeliveryRepository
       +list(actor: AuthPrincipal, query: NotificationQuery): Promise<NotificationPage>
       +get(notificationId: UUID, actor: AuthPrincipal): Promise<NotificationView>
     }
@@ -77,6 +78,7 @@ package "S6 :: Notifications" {
   package "Domain" {
     class NotificationTask <<entity>> {
       +notificationId: UUID
+      +ownerId: UUID
       +paymentRef: String
       +eventId: UUID
       +eventKey: String
@@ -86,6 +88,7 @@ package "S6 :: Notifications" {
       +attempts: Int
       +nextDueAt: Instant
       +deliveredAt: Instant
+      +createdAt: Instant
     }
 
     class NotificationDelivery <<entity>> {
@@ -135,6 +138,18 @@ package "S6 :: Notifications" {
       +paymentRef: String
       +channel: NotificationChannel
       +status: NotificationTaskStatus
+      +attempts: Int
+      +nextDueAt: Instant
+      +deliveredAt: Instant
+      +deliveries: List<NotificationDeliveryView>
+    }
+
+    class NotificationDeliveryView <<value object>> {
+      +deliveryId: UUID
+      +attemptNo: Int
+      +providerStatus: String
+      +errorCode: String
+      +attemptedAt: Instant
       +deliveredAt: Instant
     }
 
@@ -235,6 +250,7 @@ NotificationService --> SmsPushSender
 NotificationService --> RetryHandler
 
 NotificationQueryService --> NotificationTaskRepository
+NotificationQueryService --> NotificationDeliveryRepository
 DeduplicationService --> NotificationTaskRepository
 RetryHandler --> NotificationTaskRepository
 RetryHandler --> NotificationDeliveryRepository
@@ -259,6 +275,7 @@ NotificationDelivery *-- NotificationChannel
 NotificationTemplate *-- NotificationChannel
 NotificationMessage *-- NotificationChannel
 NotificationPage *-- NotificationView
+NotificationView *-- NotificationDeliveryView
 NotificationService ..> NotificationTemplate
 NotificationService ..> NotificationMessage
 
@@ -271,6 +288,8 @@ note right of NotificationService
   three times (four attempts total) with
   exponential backoff, then marked undelivered.
   Notification failure never changes payment state.
+  Reads are owner-scoped by NotificationTask.ownerId;
+  the API never exposes the OTP.
   API tag: "S6 Notifications" — docs/api/api-endpoints.md
 end note
 

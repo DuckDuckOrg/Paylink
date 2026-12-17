@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import { ConfigService } from '@paylink/platform';
 import { ConsumedMessage, MessageConsumerPort } from '../../messaging/message-broker.port';
 import { EventDedupeCache } from '../ports/event-dedupe-cache.port';
@@ -47,8 +48,14 @@ export class NotificationEventConsumer implements OnApplicationBootstrap {
 
     const payload = (message.value ?? {}) as Record<string, unknown>;
     const paymentRef = typeof payload.paymentRef === 'string' ? payload.paymentRef : undefined;
+    // shortcut: payment-result payload has no owner field yet, so ownerId stays null; set it from payload.customerId when S3 publishes it.
+    const customerId =
+      typeof payload.customerId === 'string' && isUUID(payload.customerId)
+        ? payload.customerId
+        : null;
     await this.events.handleOnce(eventId, CONSUMER, {
       ...(paymentRef ? { paymentRef } : {}),
+      ownerId: customerId,
       eventKey: 'payment.result',
       channel: 'SMS',
       dedupKey: `${eventId}:SMS`,

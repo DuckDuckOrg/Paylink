@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@paylink/platform';
 import {
   ConsumedMessage,
@@ -71,10 +72,13 @@ const config = {
   },
 } as unknown as ConfigService;
 
-const message = (eventId?: string): ConsumedMessage => ({
+const message = (
+  eventId?: string,
+  value: Record<string, unknown> = { paymentRef: 'PL-1' },
+): ConsumedMessage => ({
   topic: 'paylink.payment-results',
   key: 'payment-1',
-  value: { paymentRef: 'PL-1' },
+  value,
   headers: eventId ? { eventId } : {},
 });
 
@@ -89,21 +93,31 @@ function build() {
 describe('S6-NOTIFY-01 - payment result consumer', () => {
   it('subscribes to the payment result topic and creates one task', async () => {
     const { consumer, events, worker } = build();
+    const customerId = randomUUID();
 
     await worker.onApplicationBootstrap();
     expect(consumer.subscriptions).toEqual([
       { topic: 'paylink.payment-results', groupId: 's6-notification' },
     ]);
 
-    await worker.handle(message('event-1'));
+    await worker.handle(message('event-1', { paymentRef: 'PL-1', customerId }));
     expect(events.tasks).toHaveLength(1);
     expect(events.tasks[0]).toMatchObject({
       paymentRef: 'PL-1',
+      ownerId: customerId,
       eventKey: 'payment.result',
       dedupKey: 'event-1:SMS',
       channel: 'SMS',
       status: 'PENDING',
     });
+  });
+
+  it('leaves the owner null when the payload has none', async () => {
+    const { events, worker } = build();
+
+    await worker.handle(message('event-1'));
+
+    expect(events.tasks[0].ownerId).toBeNull();
   });
 
   it('does not create a second task for a redelivered event', async () => {
