@@ -331,7 +331,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WalletBalance"
-        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1073,6 +1072,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
       x-module: Fraud Checks
       x-fr: [FR-18, FR-24, FR-25]
   /billers:
@@ -1289,7 +1289,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, nextCursor, total]
+                required: [items, nextCursor]
                 properties:
                   items:
                     type: array
@@ -1297,10 +1297,6 @@ paths:
                       $ref: "#/components/schemas/ReconciliationReport"
                   nextCursor:
                     type: [string, "null"]
-                  total:
-                    type: integer
-                    minimum: 0
-                    description: Rows matching the filters before the cursor is applied.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1321,7 +1317,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReconciliationReport"
-        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1355,7 +1350,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, nextCursor, total]
+                required: [items, nextCursor]
                 properties:
                   items:
                     type: array
@@ -1363,10 +1358,6 @@ paths:
                       $ref: "#/components/schemas/Discrepancy"
                   nextCursor:
                     type: [string, "null"]
-                  total:
-                    type: integer
-                    minimum: 0
-                    description: Rows matching the filters before the cursor is applied.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1413,19 +1404,18 @@ components:
     CursorParam:
       name: cursor
       in: query
-      description: Opaque cursor from `nextCursor`; scoped to this endpoint and valid for 24 hours.
       schema: { type: string }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
       required: true
       description: Scoped to (actor_type, actor_id, endpoint, key) and bound to a payload hash.
-      schema: { type: string, minLength: 8, maxLength: 120 }
+      schema: { type: string, minLength: 8, maxLength: 128 }
     OptionalIdempotencyKey:
       name: Idempotency-Key
       in: header
       required: false
-      schema: { type: string, minLength: 8, maxLength: 120 }
+      schema: { type: string, minLength: 8, maxLength: 128 }
     StepUpToken:
       name: X-Step-Up-Token
       in: header
@@ -1859,8 +1849,8 @@ components:
       required: [subjectType, reasonCode, reasonText]
       properties:
         subjectType: { $ref: "#/components/schemas/BlockSubjectType" }
-        reasonCode: { type: string, minLength: 2, maxLength: 64 }
-        reasonText: { type: string, minLength: 3, maxLength: 500 }
+        reasonCode: { type: string, minLength: 2, maxLength: 40 }
+        reasonText: { type: string, minLength: 3, maxLength: 255 }
         blockedUntil:
           type: [string, "null"]
           format: date-time
@@ -1869,7 +1859,7 @@ components:
       additionalProperties: false
       required: [reasonText]
       properties:
-        reasonText: { type: string, minLength: 3, maxLength: 500 }
+        reasonText: { type: string, minLength: 3, maxLength: 255 }
     AccountBlockView:
       type: object
       required: [blockId, active]
@@ -2388,27 +2378,13 @@ components:
         discrepancies:
           type: array
           items: { $ref: "#/components/schemas/Discrepancy" }
-        settlementRecord:
-          $ref: "#/components/schemas/SettlementRecordSummary"
-    SettlementRecordSummary:
-      type: object
-      required: [fileName, totalEgp, importedAt, status]
-      properties:
-        fileName: { type: string }
-        totalEgp: { $ref: "#/components/schemas/MoneyEgp" }
-        importedAt: { type: string, format: date-time }
-        status:
-          type: string
-          enum: [IMPORTED, PROCESSED, REJECTED]
     Discrepancy:
       type: object
       required: [discrepancyId, paymentRef, discrepancyType, status, detectedAt]
       properties:
         discrepancyId: { type: string, format: uuid }
         runId: { type: string, format: uuid }
-        paymentRef:
-          type: [string, "null"]
-          description: Null when the discrepancy has no matching PayLink payment reference.
+        paymentRef: { type: string }
         discrepancyType: { $ref: "#/components/schemas/DiscrepancyType" }
         status: { $ref: "#/components/schemas/DiscrepancyStatus" }
         detectedAt: { type: string, format: date-time }
@@ -2434,14 +2410,6 @@ components:
         billerId:
           type: [string, "null"]
           format: uuid
-        asOf:
-          type: [string, "null"]
-          format: date-time
-          description: Newest projection write time for the selected records.
-        lagSeconds:
-          type: [integer, "null"]
-          minimum: 0
-          description: Ingestion delay of the newest projection, in seconds.
         paymentCount: { type: integer, minimum: 0 }
         paymentAmountEgp: { $ref: "#/components/schemas/MoneyEgp" }
         feeEgp: { $ref: "#/components/schemas/MoneyEgp" }

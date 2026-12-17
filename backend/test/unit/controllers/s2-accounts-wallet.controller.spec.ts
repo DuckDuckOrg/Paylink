@@ -225,6 +225,29 @@ describe('F3 - AccountsWalletController', () => {
       .set({ 'x-actor-id': UUID, 'x-session-id': 'session-1' })
       .send({ subjectType: 'CUSTOMER', reasonCode: 'FRAUD', reasonText: 'fraud suspected' });
     expect(res.status).toBe(401);
+    expect(res.body.code).toBe('STEP_UP_REQUIRED');
+    expect(svc.blockAccount).not.toHaveBeenCalled();
+  });
+
+  it('POST /accounts/:accountId/block rejects overlong reason fields', async () => {
+    const base = {
+      'x-step-up-token': 'su_token',
+      'x-actor-id': UUID,
+      'x-actor-type': 'STAFF',
+      'x-actor-roles': 'SUPPORT',
+      'x-session-id': 'session-1',
+      'idempotency-key': 'key-1',
+    };
+    const tooLongCode = await request(app.getHttpServer())
+      .post(`/api/v1/accounts/${UUID}/block`)
+      .set(base)
+      .send({ subjectType: 'CUSTOMER', reasonCode: 'x'.repeat(41), reasonText: 'valid reason' });
+    const tooLongText = await request(app.getHttpServer())
+      .post(`/api/v1/accounts/${UUID}/block`)
+      .set(base)
+      .send({ subjectType: 'CUSTOMER', reasonCode: 'FRAUD', reasonText: 'x'.repeat(256) });
+    expect(tooLongCode.status).toBe(400);
+    expect(tooLongText.status).toBe(400);
     expect(svc.blockAccount).not.toHaveBeenCalled();
   });
 

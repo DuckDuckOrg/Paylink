@@ -168,6 +168,11 @@ export class PrismaAccountBlockRepository extends AccountBlockRepository {
     tx: Prisma.TransactionClient,
     input: UnblockAccountInput,
   ): Promise<UnblockOutcome> {
+    // Same owner lock as block and expiry: the status projection and the
+    // active-block decision must not interleave with a concurrent block.
+    if (!(await lockSubject(tx, input.subjectType, input.subjectId))) {
+      return { kind: 'not-found' };
+    }
     const active = await tx.accountBlock.findFirst({
       where: activeBlock(subjectWhere(input.subjectType, input.subjectId), new Date()),
       orderBy: { createdAt: 'desc' },

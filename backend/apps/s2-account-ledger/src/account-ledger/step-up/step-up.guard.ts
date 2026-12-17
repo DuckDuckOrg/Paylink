@@ -40,7 +40,10 @@ export class StepUpGuard implements CanActivate {
     const sessionId = header(request.headers['x-session-id']);
 
     if (!token) {
-      throw new UnauthorizedException('Step-up token is required.');
+      throw new UnauthorizedException({
+        message: 'A valid step-up token is required.',
+        code: 'STEP_UP_REQUIRED',
+      });
     }
     if (!actorId || !sessionId) {
       throw new ForbiddenException('Authenticated actor context is missing.');

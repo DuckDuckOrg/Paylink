@@ -209,11 +209,14 @@ describeDb('S2-3 block on Postgres', () => {
       };
 
       const results = await Promise.allSettled([
-        service.blockAccount(customerId, request, 'key-a', actor),
-        service.blockAccount(customerId, request, 'key-b', actor),
+        service.blockAccount(customerId, request, 'key-aaaa', actor),
+        service.blockAccount(customerId, request, 'key-bbbb', actor),
       ]);
 
-      expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+      const outcomes = results.map((result) =>
+        result.status === 'fulfilled' ? 'fulfilled' : (result.reason as Error).message,
+      );
+      expect(outcomes).toContain('fulfilled');
       await expect(
         prisma.accountBlock.count({ where: { customerId, active: true } }),
       ).resolves.toBe(1);
@@ -409,6 +412,141 @@ describeDb('S2-3 block on Postgres', () => {
         where: { OR: [{ actorId: staffId }, { entityId: agentId }] },
       });
       await prisma.agent.deleteMany({ where: { agentId } });
+      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S2-WALLET-06/07 - concurrent block and unblock cannot leave BLOCKED with no active block', async () => {
+    const prisma = new PrismaService(config);
+    const repository = new PrismaAccountBlockRepository(prisma);
+    const staffId = randomUUID();
+    const customerId = randomUUID();
+    const actor = { staffId, label: 'support:integration' };
+
+    try {
+      await prisma.staffUser.create({
+        data: {
+          staffId,
+          email: `support-${staffId}@example.com`,
+          fullName: 'Integration Support',
+          role: 'SUPPORT',
+          accountStatus: 'ACTIVE',
+        },
+      });
+      await prisma.customer.create({
+        data: {
+          customerId,
+          phone: `020${Date.now().toString().slice(-8)}`,
+          fullName: 'Race Customer',
+          nationalIdHash: '4'.repeat(64),
+          verificationTier: 'BASIC',
+          accountStatus: 'ACTIVE',
+        },
+      });
+      await repository.block({
+        subjectType: 'CUSTOMER',
+        subjectId: customerId,
+        reasonCode: 'FRAUD_REVIEW',
+        reasonText: 'Initial block.',
+        blockedUntil: null,
+        actor,
+      });
+
+      await Promise.allSettled([
+        repository.unblock({
+          subjectType: 'CUSTOMER',
+          subjectId: customerId,
+          reasonText: 'Concurrent unblock.',
+          actor,
+        }),
+        repository.block({
+          subjectType: 'CUSTOMER',
+          subjectId: customerId,
+          reasonCode: 'FRAUD_REVIEW',
+          reasonText: 'Concurrent block.',
+          blockedUntil: null,
+          actor,
+        }),
+      ]);
+
+      const active = await prisma.accountBlock.count({ where: { customerId, active: true } });
+      const customer = await prisma.customer.findUnique({ where: { customerId } });
+      expect(customer?.accountStatus).toBe(active > 0 ? 'BLOCKED' : 'ACTIVE');
+    } finally {
+      await prisma.accountBlock.deleteMany({ where: { customerId } });
+      await prisma.auditRecord.deleteMany({
+        where: { OR: [{ actorId: staffId }, { entityId: customerId }] },
+      });
+      await prisma.customer.deleteMany({ where: { customerId } });
+      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S2-WALLET-07 - two concurrent unblocks audit the state change once', async () => {
+    const prisma = new PrismaService(config);
+    const repository = new PrismaAccountBlockRepository(prisma);
+    const staffId = randomUUID();
+    const customerId = randomUUID();
+    const actor = { staffId, label: 'support:integration' };
+
+    try {
+      await prisma.staffUser.create({
+        data: {
+          staffId,
+          email: `support-${staffId}@example.com`,
+          fullName: 'Integration Support',
+          role: 'SUPPORT',
+          accountStatus: 'ACTIVE',
+        },
+      });
+      await prisma.customer.create({
+        data: {
+          customerId,
+          phone: `021${Date.now().toString().slice(-8)}`,
+          fullName: 'Double Unblock Customer',
+          nationalIdHash: '5'.repeat(64),
+          verificationTier: 'BASIC',
+          accountStatus: 'ACTIVE',
+        },
+      });
+      await repository.block({
+        subjectType: 'CUSTOMER',
+        subjectId: customerId,
+        reasonCode: 'FRAUD_REVIEW',
+        reasonText: 'Initial block.',
+        blockedUntil: null,
+        actor,
+      });
+
+      await Promise.all([
+        repository.unblock({
+          subjectType: 'CUSTOMER',
+          subjectId: customerId,
+          reasonText: 'Unblock one.',
+          actor,
+        }),
+        repository.unblock({
+          subjectType: 'CUSTOMER',
+          subjectId: customerId,
+          reasonText: 'Unblock two.',
+          actor,
+        }),
+      ]);
+
+      await expect(
+        prisma.auditRecord.count({ where: { action: 'ACCOUNT_UNBLOCK', actorId: staffId } }),
+      ).resolves.toBe(1);
+      await expect(prisma.customer.findUnique({ where: { customerId } })).resolves.toMatchObject({
+        accountStatus: 'ACTIVE',
+      });
+    } finally {
+      await prisma.accountBlock.deleteMany({ where: { customerId } });
+      await prisma.auditRecord.deleteMany({
+        where: { OR: [{ actorId: staffId }, { entityId: customerId }] },
+      });
+      await prisma.customer.deleteMany({ where: { customerId } });
       await prisma.staffUser.deleteMany({ where: { staffId } });
       await prisma.$disconnect();
     }

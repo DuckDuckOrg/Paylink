@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  BadRequestException,
   ConflictException,
   ForbiddenException,
   HttpException,
@@ -21,6 +20,7 @@ import type {
 } from './dto/accounts-wallet.dto';
 import type { AuditSearchQueryDto } from '../audit-trail/dto/audit.dto';
 import { ActorContext, isSupport } from './actor-context';
+import { requireIdempotencyKey } from './idempotency-key';
 import { AccountBlockService } from './account-block-service.service';
 import { IdempotencyKey, IdempotencyRecordRepository } from './ports/idempotency-record.repository';
 import { RegistrationUnitOfWork } from './ports/registration-unit-of-work.port';
@@ -96,7 +96,7 @@ export class AccountsWalletService {
     actor: ActorContext,
   ): Promise<unknown> {
     this.requireSupport(actor);
-    if (!idempotencyKey) throw new BadRequestException('Idempotency-Key header is required');
+    const keyValue = requireIdempotencyKey(idempotencyKey);
     const now = new Date();
     const payloadHash = this.hash([
       accountId,
@@ -109,7 +109,7 @@ export class AccountsWalletService {
       actorType: 'STAFF',
       actorId: actor.actorId,
       endpoint: BLOCK_ENDPOINT,
-      key: idempotencyKey,
+      key: keyValue,
     };
 
     return withTransactionRetry(() =>
@@ -137,14 +137,14 @@ export class AccountsWalletService {
     actor: ActorContext,
   ): Promise<unknown> {
     this.requireSupport(actor);
-    if (!idempotencyKey) throw new BadRequestException('Idempotency-Key header is required');
+    const keyValue = requireIdempotencyKey(idempotencyKey);
     const now = new Date();
     const payloadHash = this.hash([accountId, request.reasonText]);
     const key: IdempotencyKey = {
       actorType: 'STAFF',
       actorId: actor.actorId,
       endpoint: UNBLOCK_ENDPOINT,
-      key: idempotencyKey,
+      key: keyValue,
     };
 
     return withTransactionRetry(() =>

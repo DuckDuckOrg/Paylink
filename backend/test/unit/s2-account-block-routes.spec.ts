@@ -162,7 +162,7 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const h = build();
     const accountId = randomUUID();
 
-    const view = await h.service.blockAccount(accountId, blockRequest, 'key-1', support());
+    const view = await h.service.blockAccount(accountId, blockRequest, 'key-0001', support());
 
     expect(view).toEqual({ blockId: 'b-1', active: true, blockedUntil: null });
     expect(h.blocks.blockCalls).toBe(1);
@@ -177,11 +177,11 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const accountId = randomUUID();
     const actor = support();
 
-    const first = await h.service.blockAccount(accountId, blockRequest, 'key-1', actor);
+    const first = await h.service.blockAccount(accountId, blockRequest, 'key-0001', actor);
     const record = [...h.idempotency.rows.values()][0];
     expect(record.responseStatus).toBe(201);
 
-    const replay = await h.service.blockAccount(accountId, blockRequest, 'key-1', actor);
+    const replay = await h.service.blockAccount(accountId, blockRequest, 'key-0001', actor);
     expect(replay).toEqual(first);
     expect(record.responseStatus).toBe(201);
   });
@@ -194,7 +194,7 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const first = await h.service.unblockAccount(
       accountId,
       { reasonText: 'Review completed.' },
-      'key-2',
+      'key-0002',
       actor,
     );
     const record = [...h.idempotency.rows.values()][0];
@@ -203,7 +203,7 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const replay = await h.service.unblockAccount(
       accountId,
       { reasonText: 'Review completed.' },
-      'key-2',
+      'key-0002',
       actor,
     );
     expect(replay).toEqual(first);
@@ -215,8 +215,8 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const accountId = randomUUID();
     const actor = support();
 
-    const first = await h.service.blockAccount(accountId, blockRequest, 'key-1', actor);
-    const second = await h.service.blockAccount(accountId, blockRequest, 'key-1', actor);
+    const first = await h.service.blockAccount(accountId, blockRequest, 'key-0001', actor);
+    const second = await h.service.blockAccount(accountId, blockRequest, 'key-0001', actor);
 
     expect(second).toEqual(first);
     expect(h.blocks.blockCalls).toBe(1);
@@ -228,8 +228,8 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const actor = support();
 
     const [a, b] = await Promise.all([
-      h.service.blockAccount(accountId, blockRequest, 'key-1', actor),
-      h.service.blockAccount(accountId, blockRequest, 'key-1', actor),
+      h.service.blockAccount(accountId, blockRequest, 'key-0001', actor),
+      h.service.blockAccount(accountId, blockRequest, 'key-0001', actor),
     ]);
 
     expect(a).toEqual(b);
@@ -240,13 +240,13 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const h = build();
     const accountId = randomUUID();
     const actor = support();
-    await h.service.blockAccount(accountId, blockRequest, 'key-1', actor);
+    await h.service.blockAccount(accountId, blockRequest, 'key-0001', actor);
 
     await expect(
       h.service.blockAccount(
         accountId,
         { ...blockRequest, reasonText: 'Different reason' },
-        'key-1',
+        'key-0001',
         actor,
       ),
     ).rejects.toBeInstanceOf(ConflictException);
@@ -256,7 +256,7 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
   it('S2-WALLET-06 - a non-SUPPORT actor is 403', async () => {
     const h = build();
     await expect(
-      h.service.blockAccount(randomUUID(), blockRequest, 'key-1', {
+      h.service.blockAccount(randomUUID(), blockRequest, 'key-0001', {
         actorId: randomUUID(),
         actorType: 'CUSTOMER',
         roles: [],
@@ -271,6 +271,17 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     ).rejects.toMatchObject({ status: 400 });
   });
 
+  it('S2-WALLET-06 - an Idempotency-Key outside 8..120 is 400', async () => {
+    const h = build();
+    await expect(
+      h.service.blockAccount(randomUUID(), blockRequest, '1234567', support()),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      h.service.blockAccount(randomUUID(), blockRequest, 'x'.repeat(121), support()),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(h.blocks.blockCalls).toBe(0);
+  });
+
   it('S2-WALLET-07 - unblocks by resolving the account subject type', async () => {
     const h = build();
     const accountId = randomUUID();
@@ -278,7 +289,7 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const view = await h.service.unblockAccount(
       accountId,
       { reasonText: 'Review completed.' },
-      'key-2',
+      'key-0002',
       support(),
     );
 
@@ -297,7 +308,7 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
       h.service.unblockAccount(
         randomUUID(),
         { reasonText: 'Review completed.' },
-        'key-2',
+        'key-0002',
         support(),
       ),
     ).rejects.toBeInstanceOf(NotFoundException);
@@ -310,13 +321,13 @@ describe('S2-WALLET-06/07 - public block and unblock', () => {
     const first = await h.service.unblockAccount(
       accountId,
       { reasonText: 'Review completed.' },
-      'key-2',
+      'key-0002',
       actor,
     );
     const second = await h.service.unblockAccount(
       accountId,
       { reasonText: 'Review completed.' },
-      'key-2',
+      'key-0002',
       actor,
     );
 
