@@ -1,12 +1,17 @@
 import { jest } from '@jest/globals';
-import { NotImplementedException } from '@nestjs/common';
 import request from 'supertest';
 import { AppModule } from '../../../apps/s2-account-ledger/src/app.module';
 import { PrismaService } from '../../../apps/s2-account-ledger/src/database/prisma.service';
 import { AuditTrailService } from '../../../apps/s2-account-ledger/src/audit-trail/audit-trail.service';
 import { buildServiceHarness } from '../../harness';
 
-const notImpl = (msg: string) => new NotImplementedException(msg);
+const UUID = '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11';
+const headers = {
+  'x-actor-id': UUID,
+  'x-actor-type': 'STAFF',
+  'x-actor-roles': 'SUPPORT',
+  'x-session-id': 'session-1',
+};
 
 describe('F3 - AuditController', () => {
   let app: import('@nestjs/common').INestApplication;
@@ -17,12 +22,8 @@ describe('F3 - AuditController', () => {
     process.env.EVENTS_CONSUMER_ENABLED = 'false';
     process.env.OUTBOX_RELAY_ENABLED = 'false';
     svc = {
-      searchAuditRecords: jest.fn(async () => {
-        throw notImpl('audit.search');
-      }),
-      getAuditRecord: jest.fn(async () => {
-        throw notImpl('audit.get');
-      }),
+      searchAuditRecords: jest.fn(async () => ({ items: [], nextCursor: null })),
+      getAuditRecord: jest.fn(async () => ({ auditId: UUID })),
     };
     const built = await buildServiceHarness({
       module: AppModule,
@@ -31,45 +32,43 @@ describe('F3 - AuditController', () => {
     });
     app = built.app;
   });
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
   afterAll(async () => {
     await app.close();
   });
 
-  it('GET /audit-records returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/audit-records');
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'audit.search',
-      instance: '/api/v1/audit-records',
-    });
-  });
-  it('GET /audit-records delegates query', async () => {
-    svc.searchAuditRecords.mockResolvedValueOnce({ items: [] });
-    const res = await request(app.getHttpServer()).get(
-      '/api/v1/audit-records?actorId=3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11',
-    );
+  it('GET /audit-records delegates query and actor', async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/audit-records?actorId=${UUID}`)
+      .set(headers);
     expect(res.status).toBe(200);
     expect(svc.searchAuditRecords).toHaveBeenCalledWith(
-      expect.objectContaining({ actorId: '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11' }),
+      expect.objectContaining({ actorId: UUID }),
+      expect.objectContaining({ actorId: UUID, actorType: 'STAFF' }),
     );
   });
 
-  it('GET /audit-records/:auditId returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/audit-records/a-1');
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'audit.get',
-      instance: '/api/v1/audit-records/a-1',
-    });
+  it('GET /audit-records rejects a missing actor context', async () => {
+    const res = await request(app.getHttpServer()).get('/api/v1/audit-records');
+    expect(res.status).toBe(401);
+    expect(svc.searchAuditRecords).not.toHaveBeenCalled();
   });
-  it('GET /audit-records/:auditId delegates auditId', async () => {
-    svc.getAuditRecord.mockResolvedValueOnce({ id: 'a-1' });
-    const res = await request(app.getHttpServer()).get('/api/v1/audit-records/a-1');
+
+  it('GET /audit-records/:auditId delegates auditId and actor', async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/audit-records/${UUID}`)
+      .set(headers);
     expect(res.status).toBe(200);
-    expect(svc.getAuditRecord).toHaveBeenCalledWith('a-1');
+    expect(svc.getAuditRecord).toHaveBeenCalledWith(
+      UUID,
+      expect.objectContaining({ actorId: UUID }),
+    );
+  });
+
+  it('GET /audit-records/:auditId rejects a non-UUID id', async () => {
+    const res = await request(app.getHttpServer()).get('/api/v1/audit-records/a-1').set(headers);
+    expect(res.status).toBe(400);
   });
 });

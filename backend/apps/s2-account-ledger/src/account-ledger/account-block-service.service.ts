@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import type { BlockSubjectType } from '@prisma/client';
+import type { BlockSubjectType, Prisma } from '@prisma/client';
 import { AccountBlockRepository, BlockActor } from './repositories/account-block.repository';
 
 export interface AccountBlockView {
@@ -27,15 +27,19 @@ export class AccountBlockService {
     accountId: string,
     command: BlockAccountCommand,
     actor: BlockActor,
+    tx?: Prisma.TransactionClient,
   ): Promise<AccountBlockView> {
-    const outcome = await this.blocks.block({
-      subjectType: command.subjectType,
-      subjectId: accountId,
-      reasonCode: command.reasonCode,
-      reasonText: command.reasonText,
-      blockedUntil: command.blockedUntil ? new Date(command.blockedUntil) : null,
-      actor,
-    });
+    const outcome = await this.blocks.block(
+      {
+        subjectType: command.subjectType,
+        subjectId: accountId,
+        reasonCode: command.reasonCode,
+        reasonText: command.reasonText,
+        blockedUntil: command.blockedUntil ? new Date(command.blockedUntil) : null,
+        actor,
+      },
+      tx,
+    );
 
     if (outcome.kind === 'not-found') {
       throw new NotFoundException(`account ${accountId} does not exist`);
@@ -51,13 +55,17 @@ export class AccountBlockService {
     subjectType: BlockSubjectType,
     reasonText: string,
     actor: BlockActor,
+    tx?: Prisma.TransactionClient,
   ): Promise<AccountBlockView> {
-    const outcome = await this.blocks.unblock({
-      subjectType,
-      subjectId: accountId,
-      reasonText,
-      actor,
-    });
+    const outcome = await this.blocks.unblock(
+      {
+        subjectType,
+        subjectId: accountId,
+        reasonText,
+        actor,
+      },
+      tx,
+    );
 
     if (outcome.kind === 'not-found') {
       throw new NotFoundException(`account ${accountId} has no block record`);
@@ -67,6 +75,20 @@ export class AccountBlockService {
       return { blockId: outcome.last!.blockId, active: false, blockedUntil: null };
     }
     return this.view(outcome.block);
+  }
+
+  /** Unblock resolves whether the account id is a customer or an agent. */
+  async unblockAccount(
+    accountId: string,
+    reasonText: string,
+    actor: BlockActor,
+    tx?: Prisma.TransactionClient,
+  ): Promise<AccountBlockView> {
+    const subjectType = await this.blocks.resolveSubjectType(accountId, tx);
+    if (!subjectType) {
+      throw new NotFoundException(`account ${accountId} does not exist`);
+    }
+    return this.unblock(accountId, subjectType, reasonText, actor, tx);
   }
 
   async isBlocked(

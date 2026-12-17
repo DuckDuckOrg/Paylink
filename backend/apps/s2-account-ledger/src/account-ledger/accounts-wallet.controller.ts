@@ -9,6 +9,7 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
+import { actorFromHeaders } from './actor-context';
 import { AccountsWalletService } from './accounts-wallet.service';
 import {
   BlockAccountRequestDto,
@@ -19,6 +20,8 @@ import {
   WalletHistoryQueryDto,
 } from './dto/accounts-wallet.dto';
 import { RequireStepUp } from './step-up/require-step-up.decorator';
+
+type HeaderMap = Record<string, string | string[] | undefined>;
 
 @Controller()
 export class AccountsWalletController {
@@ -41,41 +44,52 @@ export class AccountsWalletController {
   }
 
   @Get('wallets/:walletId')
-  getWalletBalance(@Param('walletId') walletId: string): Promise<unknown> {
-    return this.accounts.getWalletBalance(walletId);
+  getWalletBalance(
+    @Param('walletId', new ParseUUIDPipe()) walletId: string,
+    @Headers() headers: HeaderMap,
+  ): Promise<unknown> {
+    return this.accounts.getWalletBalance(walletId, actorFromHeaders(headers));
   }
 
   @Get('wallets/:walletId/transactions')
   getWalletHistory(
-    @Param('walletId') walletId: string,
+    @Param('walletId', new ParseUUIDPipe()) walletId: string,
     @Query() query: WalletHistoryQueryDto,
+    @Headers() headers: HeaderMap,
   ): Promise<unknown> {
-    return this.accounts.getWalletHistory(walletId, query);
+    return this.accounts.getWalletHistory(walletId, query, actorFromHeaders(headers));
   }
 
   @Post('wallets/:walletId/top-ups')
   topUpWallet(
-    @Param('walletId') walletId: string,
+    @Param('walletId', new ParseUUIDPipe()) walletId: string,
     @Body() body: TopUpRequestDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Headers() headers: HeaderMap,
   ): Promise<unknown> {
-    return this.accounts.topUpWallet(walletId, body);
+    return this.accounts.topUpWallet(walletId, body, idempotencyKey, actorFromHeaders(headers));
   }
 
   @Post('accounts/:accountId/block')
-  @HttpCode(200)
+  @RequireStepUp('ACCOUNT_BLOCK')
   blockAccount(
-    @Param('accountId') accountId: string,
+    @Param('accountId', new ParseUUIDPipe()) accountId: string,
     @Body() body: BlockAccountRequestDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Headers() headers: HeaderMap,
   ): Promise<unknown> {
-    return this.accounts.blockAccount(accountId, body);
+    return this.accounts.blockAccount(accountId, body, idempotencyKey, actorFromHeaders(headers));
   }
 
   @Post('accounts/:accountId/unblock')
   @HttpCode(200)
+  @RequireStepUp('ACCOUNT_UNBLOCK')
   unblockAccount(
-    @Param('accountId') accountId: string,
+    @Param('accountId', new ParseUUIDPipe()) accountId: string,
     @Body() body: UnblockAccountRequestDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Headers() headers: HeaderMap,
   ): Promise<unknown> {
-    return this.accounts.unblockAccount(accountId, body);
+    return this.accounts.unblockAccount(accountId, body, idempotencyKey, actorFromHeaders(headers));
   }
 }

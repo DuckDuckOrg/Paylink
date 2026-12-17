@@ -462,7 +462,7 @@ FR-21. Support only, with reason and optional expiry.
 }
 ```
 
-`201` with `blockId`, `active`, `blockedUntil`. Durable in PostgreSQL (`s2_account`). Revokes active sessions. Errors: `400`, `403`, `404`, `409` (already blocked), `401 STEP_UP_REQUIRED`.
+`201` with `blockId`, `active`, `blockedUntil`. Durable in PostgreSQL (`s2_account`); payment checks read the block state. Errors: `400`, `403`, `404`, `409` (already blocked), `401 STEP_UP_REQUIRED`.
 
 #### 14. `POST /accounts/{accountId}/unblock`
 

@@ -38,7 +38,7 @@ export class PrismaAuditRecordRepository extends AuditRecordRepository {
         ? {
             occurredAt: {
               ...(filter.from ? { gte: filter.from } : {}),
-              ...(filter.to ? { lt: filter.to } : {}),
+              ...(filter.to ? { lte: filter.to } : {}),
             },
           }
         : {}),
@@ -46,7 +46,7 @@ export class PrismaAuditRecordRepository extends AuditRecordRepository {
 
     return this.prisma.auditRecord.findMany({
       where,
-      orderBy: { occurredAt: 'asc' },
+      orderBy: [{ occurredAt: 'desc' }, { auditId: 'desc' }],
       take: filter.limit ?? 50,
       ...(filter.cursor ? { cursor: { auditId: filter.cursor }, skip: 1 } : {}),
     });

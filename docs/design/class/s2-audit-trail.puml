@@ -167,7 +167,8 @@ note right of AuditTrailService
   immutable, retained for seven years.
   Money movements write the audit row in the
   same transaction as the ledger effect.
-  PII is redacted before persistence.
+  PII is redacted in API views; stored rows
+  stay immutable compliance evidence.
   Search is read-only for support and auditors.
   API tag: "S2 Audit Trail" — docs/api/api-endpoints.md
 end note

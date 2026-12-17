@@ -415,7 +415,7 @@ paths:
       x-service: s2
       operationId: blockAccount
       summary: Block a customer or agent account
-      description: Support only. Step-up protected. Durable in PostgreSQL (`s2_account`) and revokes active sessions.
+      description: Support only. Step-up protected. Durable in PostgreSQL (`s2_account`); payment checks read the block state.
       parameters:
         - $ref: "#/components/parameters/AccountIdPath"
         - $ref: "#/components/parameters/StepUpToken"
@@ -654,6 +654,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditRecord"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1861,8 +1862,8 @@ components:
       required: [subjectType, reasonCode, reasonText]
       properties:
         subjectType: { $ref: "#/components/schemas/BlockSubjectType" }
-        reasonCode: { type: string, minLength: 2, maxLength: 64 }
-        reasonText: { type: string, minLength: 3, maxLength: 500 }
+        reasonCode: { type: string, minLength: 2, maxLength: 40 }
+        reasonText: { type: string, minLength: 3, maxLength: 255 }
         blockedUntil:
           type: [string, "null"]
           format: date-time
@@ -1871,7 +1872,7 @@ components:
       additionalProperties: false
       required: [reasonText]
       properties:
-        reasonText: { type: string, minLength: 3, maxLength: 500 }
+        reasonText: { type: string, minLength: 3, maxLength: 255 }
     AccountBlockView:
       type: object
       required: [blockId, active]
