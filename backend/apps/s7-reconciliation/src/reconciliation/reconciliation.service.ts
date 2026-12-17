@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import type {
   DiscrepanciesQueryDto,
   ReconciliationReportsQueryDto,
@@ -6,15 +6,17 @@ import type {
 import { ReconciliationRunRepository } from './repositories/reconciliation-run.repository';
 import type { ReconciliationRunSummary } from './repositories/reconciliation-run.repository';
 import { ReconciliationDiscrepancyRepository } from './repositories/reconciliation-discrepancy.repository';
-import type { ReconciliationDiscrepancyView } from './repositories/reconciliation-discrepancy.repository';
 import { formatBusinessDate, requireBusinessDate } from '../common/business-day';
 import { decodeCursor, encodeCursor } from '../common/keyset-cursor';
+import { ReportGenerator } from './report-generator.service';
+import { discrepancyView } from './domain/reconciliation-view';
 
 @Injectable()
 export class ReconciliationService {
   constructor(
     protected readonly reconciliationRunRepository: ReconciliationRunRepository,
     protected readonly reconciliationDiscrepancyRepository: ReconciliationDiscrepancyRepository,
+    protected readonly reportGenerator: ReportGenerator,
   ) {}
 
   async listReconciliationReports(query: ReconciliationReportsQueryDto) {
@@ -48,33 +50,8 @@ export class ReconciliationService {
     };
   }
 
-  async getReconciliationReport(runId: string) {
-    const run = await this.reconciliationRunRepository.findById(runId);
-    if (!run) {
-      throw new NotFoundException('Reconciliation run not found');
-    }
-
-    const discrepancies = await this.reconciliationDiscrepancyRepository.findByRun(runId);
-    const settlement = run.settlementRecord;
-
-    return {
-      runId: run.runId,
-      runNo: run.runNo,
-      billerId: run.billerId,
-      businessDate: formatBusinessDate(run.businessDate),
-      status: run.status,
-      settlementTotalEgp: settlement.totalEgp.toFixed(2),
-      discrepancyCount: discrepancies.length,
-      generatedAt: (run.completedAt ?? run.startedAt).toISOString(),
-      completedAt: run.completedAt?.toISOString() ?? null,
-      settlementRecord: {
-        fileName: settlement.fileName,
-        totalEgp: settlement.totalEgp.toFixed(2),
-        importedAt: settlement.importedAt.toISOString(),
-        status: settlement.status,
-      },
-      discrepancies: discrepancies.map((discrepancy) => this.discrepancyView(discrepancy)),
-    };
+  getReconciliationReport(runId: string) {
+    return this.reportGenerator.getReport(runId);
   }
 
   async listReconciliationDiscrepancies(query: DiscrepanciesQueryDto) {
@@ -98,7 +75,7 @@ export class ReconciliationService {
     ]);
 
     return {
-      items: page.items.map((discrepancy) => this.discrepancyView(discrepancy)),
+      items: page.items.map((discrepancy) => discrepancyView(discrepancy)),
       nextCursor: page.nextCursor
         ? encodeCursor('reconciliation.discrepancies', {
             at: page.nextCursor.detectedAt,
@@ -120,19 +97,6 @@ export class ReconciliationService {
       discrepancyCount,
       generatedAt: (run.completedAt ?? run.startedAt).toISOString(),
       completedAt: run.completedAt?.toISOString() ?? null,
-    };
-  }
-
-  private discrepancyView(discrepancy: ReconciliationDiscrepancyView) {
-    return {
-      discrepancyId: discrepancy.discrepancyId,
-      runId: discrepancy.runId,
-      paymentRef: discrepancy.paymentRef,
-      discrepancyType: discrepancy.discrepancyType,
-      status: discrepancy.status,
-      detectedAt: discrepancy.detectedAt.toISOString(),
-      resolvedByStaffId: discrepancy.resolvedByStaffId,
-      resolutionNotes: discrepancy.resolutionNotes,
     };
   }
 }

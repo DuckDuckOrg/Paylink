@@ -190,6 +190,18 @@ Rules:
   }
   ```
 
+## Internal reconciliation pipeline
+
+Not an HTTP endpoint. The scheduler reconciles the previous Cairo business day.
+
+- Settlement import: `SettlementFileImporter.importFile` verifies the SHA-256 checksum, parses through the biller format adapter, and persists `settlement_record` plus `settlement_line` rows. The record is `IMPORTED` first and `PROCESSED` after the lines commit; a retry resumes from an `IMPORTED` record. Reusing a file name with different content is `409`.
+- Biller formats: the canonical CSV adapter is the internal test format. ElectroCo, AquaCo, TopUpNet and NetCo adapters are not configured until real settlement samples exist.
+- Payment snapshots: only `recon_projection` rows with `aggregateType = PaymentSnapshot` and `eventType = payment.snapshot.recorded` are read; the newest `(asOf, projectionId)` per payment wins. The payload carries `paymentRef`, `state`, two-place `amountEgp` and `feeEgp`, and an optional `billerReference`. S7 never reads S3 or S2 tables.
+- Run: one run per settlement record (unique `settlementRecordId`). `reconcile` returns the existing run on retry. A run moves `RUNNING` to `COMPLETED` or `FAILED`. Discrepancies are inserted with `skipDuplicates` on `(paymentRef, discrepancyType, runId)`.
+- Classification: `MISSING`, `STALE_SUCCESS`, `LATE_CAPTURE`, `AMOUNT_MISMATCH`, `STATUS_MISMATCH` per `DiscrepancyClassifier` rules. A stale success after a released Failed payment is never settled.
+- No balance mutation and no money movement.
+- Scheduler: every minute, disabled when `EVENTS_CONSUMER_ENABLED=false`, reconciles pending records for the previous Cairo day; one failing record is logged and does not stop the rest.
+
 ## Trust boundary
 
 S1 is the only public edge and owns authentication and role authorization for

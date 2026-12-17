@@ -13,6 +13,22 @@ import {
   PAYMENT_ANALYTICS_AGGREGATE_TYPE,
   PAYMENT_ANALYTICS_EVENT_TYPE,
 } from '../../apps/s7-reconciliation/src/admin-analytics/domain/payment-analytics-projection';
+import {
+  PAYMENT_SNAPSHOT_AGGREGATE_TYPE,
+  PAYMENT_SNAPSHOT_EVENT_TYPE,
+} from '../../apps/s7-reconciliation/src/reconciliation/domain/payment-projection';
+import { PrismaSettlementRecordRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/settlement-record.repository';
+import { PrismaSettlementLineRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/settlement-line.repository';
+import { PrismaPaymentProjectionRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/payment-projection.repository';
+import { ReconciliationEngine } from '../../apps/s7-reconciliation/src/reconciliation/reconciliation-engine.service';
+import { DiscrepancyClassifier } from '../../apps/s7-reconciliation/src/reconciliation/discrepancy-classifier.service';
+import { SettlementFileImporter } from '../../apps/s7-reconciliation/src/reconciliation/workers/settlement-file-importer.worker';
+import { SettlementParserRegistry } from '../../apps/s7-reconciliation/src/reconciliation/settlement-parser-registry.service';
+import { CanonicalCsvSettlementParser } from '../../apps/s7-reconciliation/src/reconciliation/adapters/canonical-csv-settlement-parser.adapter';
+import { AquaCoSettlementParser } from '../../apps/s7-reconciliation/src/reconciliation/adapters/aqua-co-settlement-parser.adapter';
+import { ElectroCoSettlementParser } from '../../apps/s7-reconciliation/src/reconciliation/adapters/electro-co-settlement-parser.adapter';
+import { NetCoSettlementParser } from '../../apps/s7-reconciliation/src/reconciliation/adapters/net-co-settlement-parser.adapter';
+import { TopUpNetSettlementParser } from '../../apps/s7-reconciliation/src/reconciliation/adapters/top-up-net-settlement-parser.adapter';
 
 /**
  * S7 read-model evidence against a migrated Postgres.
@@ -414,6 +430,121 @@ describeDb('S7 reconciliation reads on Postgres', () => {
       expect(rows[0].paymentAmountEgp.amount).toBe('12.00');
       expect(asOf).toEqual(new Date('2026-01-15T12:00:01.000Z'));
     } finally {
+      await prisma.reconProjection.deleteMany({ where: { eventId: { in: eventIds } } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S7-RECON-02 - imports, reconciles and stays idempotent', async () => {
+    const prisma = new PrismaService(config);
+    const records = new PrismaSettlementRecordRepository(prisma);
+    const lines = new PrismaSettlementLineRepository(prisma);
+    const runs = new PrismaReconciliationRunRepository(prisma);
+    const discrepancies = new PrismaReconciliationDiscrepancyRepository(prisma);
+    const payments = new PrismaPaymentProjectionRepository(prisma);
+    const importer = new SettlementFileImporter(
+      records,
+      lines,
+      new SettlementParserRegistry(
+        new CanonicalCsvSettlementParser(),
+        new AquaCoSettlementParser(),
+        new ElectroCoSettlementParser(),
+        new NetCoSettlementParser(),
+        new TopUpNetSettlementParser(),
+      ),
+    );
+    const engine = new ReconciliationEngine(
+      records,
+      lines,
+      runs,
+      discrepancies,
+      payments,
+      new DiscrepancyClassifier(),
+    );
+    const billerId = randomUUID();
+    const businessDate = new Date('2026-12-13T00:00:00.000Z');
+    const fileName = `canonical-${randomUUID()}.csv`;
+    const eventIds = [randomUUID(), randomUUID()];
+    const content =
+      'payment_ref,amount_egp,status,biller_reference,outcome\nPL-1,10.00,OK,,SUCCESS\nPL-2,5.00,OK,,SUCCESS\n';
+    const file = {
+      fileName,
+      billerId,
+      billerCode: 'CANONICAL',
+      businessDate,
+      content,
+    };
+    let settlementRecordId: string | undefined;
+
+    try {
+      await prisma.reconProjection.createMany({
+        data: [
+          {
+            aggregateType: PAYMENT_SNAPSHOT_AGGREGATE_TYPE,
+            aggregateId: 'PL-1',
+            eventId: eventIds[0],
+            eventType: PAYMENT_SNAPSHOT_EVENT_TYPE,
+            payload: {
+              billerId,
+              paymentRef: 'PL-1',
+              state: 'COMPLETED',
+              amountEgp: '10.00',
+              feeEgp: '0.50',
+              billerReference: null,
+            },
+            occurredAt: new Date('2026-12-13T10:00:00.000Z'),
+            asOf: new Date('2026-12-13T10:00:01.000Z'),
+          },
+          {
+            aggregateType: PAYMENT_SNAPSHOT_AGGREGATE_TYPE,
+            aggregateId: 'PL-2',
+            eventId: eventIds[1],
+            eventType: PAYMENT_SNAPSHOT_EVENT_TYPE,
+            payload: {
+              billerId,
+              paymentRef: 'PL-2',
+              state: 'COMPLETED',
+              amountEgp: '4.00',
+              feeEgp: '0.20',
+              billerReference: null,
+            },
+            occurredAt: new Date('2026-12-13T11:00:00.000Z'),
+            asOf: new Date('2026-12-13T11:00:01.000Z'),
+          },
+        ],
+      });
+
+      const imported = await importer.importFile(file);
+      settlementRecordId = imported.record.settlementRecordId;
+      expect(imported.record.status).toBe('PROCESSED');
+      expect(await lines.countByRecord(settlementRecordId)).toBe(2);
+
+      const run = await engine.reconcile(businessDate, billerId);
+      expect(run.status).toBe('COMPLETED');
+      const found = await prisma.reconciliationDiscrepancy.findMany({
+        where: { runId: run.runId },
+      });
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({
+        paymentRef: 'PL-2',
+        discrepancyType: 'AMOUNT_MISMATCH',
+        status: 'OPEN',
+      });
+
+      const again = await engine.reconcile(businessDate, billerId);
+      expect(again.runId).toBe(run.runId);
+      expect(await prisma.reconciliationRun.count({ where: { billerId } })).toBe(1);
+
+      const reimported = await importer.importFile(file);
+      expect(reimported.created).toBe(false);
+      expect(await lines.countByRecord(settlementRecordId)).toBe(2);
+    } finally {
+      if (settlementRecordId) {
+        await prisma.settlementLine.deleteMany({ where: { settlementRecordId } });
+      }
+      await prisma.reconciliationDiscrepancy.deleteMany({ where: { billerId } });
+      await prisma.reconciliationRun.deleteMany({ where: { billerId } });
+      await prisma.settlementRecord.deleteMany({ where: { billerId } });
       await prisma.reconProjection.deleteMany({ where: { eventId: { in: eventIds } } });
       await prisma.$disconnect();
     }

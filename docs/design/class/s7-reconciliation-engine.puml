@@ -140,10 +140,19 @@ package "S7 :: Reconciliation Engine" {
     }
 
     class SettlementLine <<value object>> {
+      +lineNo: Int
       +paymentRef: String
       +amountEgp: Money
       +status: String
+      +outcome: SettlementOutcome
       +billerReference: String
+    }
+
+    enum SettlementOutcome {
+      SUCCESS
+      FAILED
+      PENDING
+      UNKNOWN
     }
 
     class PaymentSnapshot <<value object>> {
@@ -217,6 +226,14 @@ package "S7 :: Reconciliation Engine" {
       +save(record: SettlementRecord): Promise<SettlementRecord>
       +findById(settlementRecordId: UUID): Promise<SettlementRecord>
       +findByBillerAndDate(billerId: UUID, businessDate: LocalDate): Promise<SettlementRecord>
+      +findByFile(billerId: UUID, businessDate: LocalDate, fileName: String): Promise<SettlementRecord>
+      +findPendingForDate(businessDate: LocalDate): Promise<List<SettlementRecord>>
+    }
+
+    interface SettlementLineRepository <<port>> {
+      +saveMany(settlementRecordId: UUID, lines: List<SettlementLine>): Promise<Int>
+      +findByRecord(settlementRecordId: UUID): Promise<List<SettlementLine>>
+      +countByRecord(settlementRecordId: UUID): Promise<Int>
     }
 
     interface ReconciliationRunRepository <<port>> {
@@ -246,6 +263,15 @@ package "S7 :: Reconciliation Engine" {
       +save(record: SettlementRecord): Promise<SettlementRecord>
       +findById(settlementRecordId: UUID): Promise<SettlementRecord>
       +findByBillerAndDate(billerId: UUID, businessDate: LocalDate): Promise<SettlementRecord>
+      +findByFile(billerId: UUID, businessDate: LocalDate, fileName: String): Promise<SettlementRecord>
+      +findPendingForDate(businessDate: LocalDate): Promise<List<SettlementRecord>>
+    }
+
+    class PrismaSettlementLineRepository <<repository>> {
+      -prisma: PrismaService
+      +saveMany(settlementRecordId: UUID, lines: List<SettlementLine>): Promise<Int>
+      +findByRecord(settlementRecordId: UUID): Promise<List<SettlementLine>>
+      +countByRecord(settlementRecordId: UUID): Promise<Int>
     }
 
     class PrismaReconciliationRunRepository <<repository>> {
@@ -263,6 +289,12 @@ package "S7 :: Reconciliation Engine" {
       +findByRun(runId: UUID, status: DiscrepancyStatus): Promise<List<DiscrepancyView>>
       +search(query: ReconciliationDiscrepancyQuery): Promise<ReconciliationDiscrepancyPage>
       +count(filter: ReconciliationDiscrepancyFilter): Promise<Int>
+    }
+
+    class PrismaPaymentProjectionRepository <<repository>> {
+      -prisma: PrismaService
+      +findByDate(from: Instant, to: Instant, billerId: UUID): Promise<List<PaymentSnapshot>>
+      +findByRef(paymentRef: String): Promise<PaymentSnapshot>
     }
   }
 }
@@ -286,7 +318,8 @@ package "External Collaborators" {
   }
 }
 
-ReconciliationSchedulerWorker --> SettlementFileImporter
+ReconciliationSchedulerWorker --> SettlementRecordRepository
+ReconciliationSchedulerWorker --> ReconciliationEngine
 ReconciliationController --> ReportGenerator
 ReconciliationController --> ReconciliationEngine
 
@@ -297,8 +330,9 @@ SettlementFileParser <|.. TopUpNetSettlementParser
 SettlementFileParser <|.. NetCoSettlementParser
 
 SettlementFileImporter --> SettlementRecordRepository
-SettlementFileImporter --> ReconciliationEngine
+SettlementFileImporter --> SettlementLineRepository
 ReconciliationEngine --> SettlementRecordRepository
+ReconciliationEngine --> SettlementLineRepository
 ReconciliationEngine --> PaymentReadPort
 ReconciliationEngine --> ReconciliationRunRepository
 ReconciliationEngine --> ReconciliationDiscrepancyRepository
@@ -307,21 +341,26 @@ ReportGenerator --> ReconciliationRunRepository
 ReportGenerator --> ReconciliationDiscrepancyRepository
 
 SettlementRecordRepository <|.. PrismaSettlementRecordRepository
+SettlementLineRepository <|.. PrismaSettlementLineRepository
 ReconciliationRunRepository <|.. PrismaReconciliationRunRepository
 ReconciliationDiscrepancyRepository <|.. PrismaReconciliationDiscrepancyRepository
+PaymentReadPort <|.. PrismaPaymentProjectionRepository
 
 PrismaSettlementRecordRepository --> ReconciliationStore
+PrismaSettlementLineRepository --> ReconciliationStore
 PrismaReconciliationRunRepository --> ReconciliationStore
 PrismaReconciliationDiscrepancyRepository --> ReconciliationStore
-PaymentReadPort ..> CoreDatabase
+PrismaPaymentProjectionRepository --> CoreDatabase
 SettlementFiles ..> SettlementFileImporter
 ReportGenerator ..> SupportEmployee
 
 SettlementRecord *-- Settlement
 SettlementRecord *-- SettlementRecordStatus
+SettlementRecord *-- SettlementLine
 ReconciliationRun *-- ReconciliationRunStatus
 ReconciliationDiscrepancy *-- DiscrepancyType
 ReconciliationDiscrepancy *-- DiscrepancyStatus
+SettlementLine *-- SettlementOutcome
 SettlementLine ..> BillerProtocol
 ReconciliationReport *-- ReconciliationRun
 ReconciliationReport *-- SettlementRecord

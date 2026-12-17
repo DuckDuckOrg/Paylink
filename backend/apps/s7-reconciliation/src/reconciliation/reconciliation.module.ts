@@ -1,14 +1,16 @@
 import { Module } from '@nestjs/common';
 import { AquaCoSettlementParser } from './adapters/aqua-co-settlement-parser.adapter';
+import { CanonicalCsvSettlementParser } from './adapters/canonical-csv-settlement-parser.adapter';
 import { ElectroCoSettlementParser } from './adapters/electro-co-settlement-parser.adapter';
 import { NetCoSettlementParser } from './adapters/net-co-settlement-parser.adapter';
-import { SettlementFileParser } from './adapters/settlement-file-parser.adapter';
 import { TopUpNetSettlementParser } from './adapters/top-up-net-settlement-parser.adapter';
 import { DiscrepancyClassifier } from './discrepancy-classifier.service';
 import { PaymentReadPort } from './ports/payment-read-port.port';
 import { ReconciliationController } from './reconciliation.controller';
 import { ReconciliationEngine } from './reconciliation-engine.service';
 import { ReconciliationService } from './reconciliation.service';
+import { SettlementParserRegistry } from './settlement-parser-registry.service';
+import { PrismaPaymentProjectionRepository } from './repositories/payment-projection.repository';
 import {
   PrismaReconciliationDiscrepancyRepository,
   ReconciliationDiscrepancyRepository,
@@ -17,6 +19,10 @@ import {
   PrismaReconciliationRunRepository,
   ReconciliationRunRepository,
 } from './repositories/reconciliation-run.repository';
+import {
+  PrismaSettlementLineRepository,
+  SettlementLineRepository,
+} from './repositories/settlement-line.repository';
 import {
   PrismaSettlementRecordRepository,
   SettlementRecordRepository,
@@ -34,6 +40,11 @@ import { SettlementFileImporter } from './workers/settlement-file-importer.worke
     },
     PrismaSettlementRecordRepository,
     {
+      provide: SettlementLineRepository,
+      useClass: PrismaSettlementLineRepository,
+    },
+    PrismaSettlementLineRepository,
+    {
       provide: ReconciliationRunRepository,
       useClass: PrismaReconciliationRunRepository,
     },
@@ -43,21 +54,27 @@ import { SettlementFileImporter } from './workers/settlement-file-importer.worke
       useClass: PrismaReconciliationDiscrepancyRepository,
     },
     PrismaReconciliationDiscrepancyRepository,
-    ReconciliationService,
-    ReconciliationEngine,
-    DiscrepancyClassifier,
-    ReportGenerator,
-    SettlementFileParser,
+    {
+      provide: PaymentReadPort,
+      useClass: PrismaPaymentProjectionRepository,
+    },
+    PrismaPaymentProjectionRepository,
+    CanonicalCsvSettlementParser,
     AquaCoSettlementParser,
     ElectroCoSettlementParser,
     NetCoSettlementParser,
     TopUpNetSettlementParser,
-    PaymentReadPort,
+    SettlementParserRegistry,
+    ReconciliationService,
+    ReconciliationEngine,
+    DiscrepancyClassifier,
+    ReportGenerator,
     ReconciliationSchedulerWorker,
     SettlementFileImporter,
   ],
   exports: [
     SettlementRecordRepository,
+    SettlementLineRepository,
     ReconciliationRunRepository,
     ReconciliationDiscrepancyRepository,
   ],

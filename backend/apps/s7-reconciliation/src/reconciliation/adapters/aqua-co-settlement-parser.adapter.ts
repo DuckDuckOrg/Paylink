@@ -1,9 +1,13 @@
 import { Injectable, NotImplementedException } from '@nestjs/common';
+import { SettlementFileParser } from './settlement-file-parser.adapter';
+import type { SettlementFile, SettlementLine } from '../domain/settlement';
 
-/** External adapter from the approved S-subsystem class diagram. */
+/** AquaCo format is not configured until a real settlement sample is provided. */
 @Injectable()
-export class AquaCoSettlementParser {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+export class AquaCoSettlementParser extends SettlementFileParser {
+  readonly billerCode = 'AQUACO';
+
+  parse(_file: SettlementFile): Promise<SettlementLine[]> {
+    throw new NotImplementedException('settlement format AQUACO is not configured');
   }
 }

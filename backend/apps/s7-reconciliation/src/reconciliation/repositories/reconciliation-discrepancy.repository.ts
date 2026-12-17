@@ -69,6 +69,7 @@ export abstract class ReconciliationDiscrepancyRepository {
   abstract create(
     data: Prisma.ReconciliationDiscrepancyCreateInput,
   ): Promise<ReconciliationDiscrepancy>;
+  abstract createMany(data: Prisma.ReconciliationDiscrepancyCreateManyInput[]): Promise<number>;
 }
 
 @Injectable()
@@ -147,6 +148,17 @@ export class PrismaReconciliationDiscrepancyRepository extends ReconciliationDis
 
   create(data: Prisma.ReconciliationDiscrepancyCreateInput): Promise<ReconciliationDiscrepancy> {
     return this.prisma.reconciliationDiscrepancy.create({ data });
+  }
+
+  async createMany(data: Prisma.ReconciliationDiscrepancyCreateManyInput[]): Promise<number> {
+    if (data.length === 0) {
+      return 0;
+    }
+    const result = await this.prisma.reconciliationDiscrepancy.createMany({
+      data,
+      skipDuplicates: true,
+    });
+    return result.count;
   }
 
   private where(

@@ -79,6 +79,23 @@ export function formatBusinessDate(value: Date): string {
   return value.toISOString().slice(0, 10);
 }
 
+/** Cairo calendar date of an instant, as `YYYY-MM-DD`. */
+export function cairoBusinessDate(instant: Date): string {
+  const parts = cairoParts(instant);
+  return [
+    String(parts.year).padStart(4, '0'),
+    String(parts.month).padStart(2, '0'),
+    String(parts.day).padStart(2, '0'),
+  ].join('-');
+}
+
+/** Moves a UTC-midnight business date by whole calendar days. */
+export function addBusinessDays(date: Date, days: number): Date {
+  const moved = new Date(date.getTime());
+  moved.setUTCDate(moved.getUTCDate() + days);
+  return moved;
+}
+
 /**
  * The half-open UTC range of one Cairo business day. Cairo is UTC+2 or UTC+3
  * depending on DST, so the range is derived from the timezone rules instead of

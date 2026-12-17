@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { ReconciliationService } from '../../apps/s7-reconciliation/src/reconciliation/reconciliation.service';
+import { ReportGenerator } from '../../apps/s7-reconciliation/src/reconciliation/report-generator.service';
 import type { ReconciliationReportsQueryDto } from '../../apps/s7-reconciliation/src/reconciliation/dto/reconciliation.dto';
 import {
   FakeReconciliationDiscrepancyRepository,
@@ -10,7 +11,11 @@ import {
 function build() {
   const runs = new FakeReconciliationRunRepository();
   const discrepancies = new FakeReconciliationDiscrepancyRepository();
-  const service = new ReconciliationService(runs, discrepancies);
+  const service = new ReconciliationService(
+    runs,
+    discrepancies,
+    new ReportGenerator(runs, discrepancies),
+  );
   return { runs, discrepancies, service };
 }
 
