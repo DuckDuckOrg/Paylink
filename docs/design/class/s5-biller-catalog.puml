@@ -156,12 +156,14 @@ package "S5 :: Biller Catalog" {
       +findById(billerId: UUID): Promise<Biller>
       +findByCode(code: String): Promise<Biller>
       +findAll(): Promise<List<Biller>>
+      +listCatalog(includeDisabled: Boolean, limit: Int, cursor: String): Promise<List<Biller>>
     }
 
     interface BillerServiceRepository <<port>> {
       +save(service: BillerService): Promise<BillerService>
       +findById(serviceId: UUID): Promise<BillerService>
       +findByBiller(billerId: UUID): Promise<List<BillerService>>
+      +findOwned(billerId: UUID, serviceId: UUID): Promise<BillerService>
     }
 
     interface ServiceInputFieldRepository <<port>> {

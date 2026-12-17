@@ -40,7 +40,7 @@ const FIELD_2: ServiceInputField = {
   fieldId: 'f2222222-2222-4222-8222-222222222222',
   serviceId: SERVICE_A.serviceId,
   fieldName: 'amount',
-  dataType: 'AMOUNT',
+  dataType: 'NUMBER',
   required: true,
   validationRegex: null,
   displayOrder: 2,
@@ -72,7 +72,7 @@ class FakeBillerRepo extends BillerRepository {
   async findMany() {
     return this.rows;
   }
-  async create() {
+  async create(): Promise<Biller> {
     throw new Error('not used');
   }
   async listCatalog(params: {
@@ -116,7 +116,7 @@ class FakeBillerServiceRepo extends BillerServiceRepository {
   async findMany() {
     return this.rows;
   }
-  async create() {
+  async create(): Promise<BillerService> {
     throw new Error('not used');
   }
 }
@@ -136,7 +136,7 @@ class FakeFieldRepo extends ServiceInputFieldRepository {
   async findMany() {
     return this.rows;
   }
-  async create() {
+  async create(): Promise<ServiceInputField> {
     throw new Error('not used');
   }
 }
@@ -152,7 +152,7 @@ function build() {
 describe('S5-CATALOG-01 - listBillers', () => {
   it('S5-CATALOG-01 - list billers returns active only by default', async () => {
     const svc = build();
-    const res = await svc.listBillers({});
+    const res = await svc.listBillers({ limit: 25 });
     expect(res.items).toHaveLength(1);
     expect(res.items[0]).toMatchObject({
       billerId: BILLER_A.billerId,
@@ -165,7 +165,7 @@ describe('S5-CATALOG-01 - listBillers', () => {
 
   it('S5-CATALOG-01 - includeDisabled returns disabled billers', async () => {
     const svc = build();
-    const res = await svc.listBillers({ includeDisabled: true });
+    const res = await svc.listBillers({ includeDisabled: true, limit: 25 });
     expect(res.items.map((b: any) => b.billerId)).toEqual([BILLER_A.billerId, BILLER_B.billerId]);
   });
 

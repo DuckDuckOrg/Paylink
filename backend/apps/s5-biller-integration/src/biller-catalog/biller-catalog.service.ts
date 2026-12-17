@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, NotImplementedException } from '@nestjs/common';
-import { BillerRepository, type BillerWithCatalog } from './repositories/biller.repository';
+import type { Prisma } from '@prisma/client';
+import { BillerRepository } from './repositories/biller.repository';
 import { BillerServiceRepository } from './repositories/biller-service.repository';
 import { ServiceInputFieldRepository } from './repositories/service-input-field.repository';
 import type {
@@ -7,6 +8,10 @@ import type {
   CreateBillerRequestDto,
   UpdateBillerRequestDto,
 } from './dto/billers.dto';
+
+type BillerWithCatalog = Prisma.BillerGetPayload<{
+  include: { services: { include: { inputFields: true } } };
+}>;
 
 @Injectable()
 export class BillerCatalogService {

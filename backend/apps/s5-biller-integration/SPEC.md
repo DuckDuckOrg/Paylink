@@ -88,10 +88,10 @@ Rules:
 
 ## Traceability
 
-| SPEC id       | FR                 | operationId      | Test file                                                                                                                    | Status      |
-| ------------- | ------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| S5-CATALOG-01 | FR-7               | listBillers      | backend/test/unit/s5-biller-catalog.service.spec.ts     | implemented |
-| S5-CATALOG-02 | FR-7               | getServiceFields | backend/test/unit/s5-biller-catalog.service.spec.ts     | implemented |
-| S5-CATALOG-03 | FR-6, FR-15, FR-25 | createBiller     | -                                                                                                                            | stub        |
-| S5-CATALOG-04 | FR-6, FR-25        | updateBiller     | -                                                                                                                            | stub        |
-| S5-CATALOG-05 | FR-6, FR-25        | disableBiller    | -                                                                                                                            | stub        |
+| SPEC id       | FR                 | operationId      | Test file                                           | Status      |
+| ------------- | ------------------ | ---------------- | --------------------------------------------------- | ----------- |
+| S5-CATALOG-01 | FR-7               | listBillers      | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |
+| S5-CATALOG-02 | FR-7               | getServiceFields | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |
+| S5-CATALOG-03 | FR-6, FR-15, FR-25 | createBiller     | -                                                   | stub        |
+| S5-CATALOG-04 | FR-6, FR-25        | updateBiller     | -                                                   | stub        |
+| S5-CATALOG-05 | FR-6, FR-25        | disableBiller    | -                                                   | stub        |

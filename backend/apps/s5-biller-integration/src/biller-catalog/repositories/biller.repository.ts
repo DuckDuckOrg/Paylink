@@ -2,24 +2,9 @@ import { Injectable } from '@nestjs/common';
 import type { Biller, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 
-export type BillerWithCatalog = Biller & {
-  services: Array<{
-    serviceId: string;
-    billerId: string;
-    code: string;
-    name: string;
-    enabled: boolean;
-    inputFields: Array<{
-      fieldId: string;
-      serviceId: string;
-      fieldName: string;
-      dataType: string;
-      required: boolean;
-      validationRegex: string | null;
-      displayOrder: number;
-    }>;
-  }>;
-};
+export type BillerWithCatalog = Prisma.BillerGetPayload<{
+  include: { services: { include: { inputFields: true } } };
+}>;
 
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class BillerRepository {
@@ -85,6 +70,6 @@ export class PrismaBillerRepository extends BillerRepository {
           include: { inputFields: { orderBy: { displayOrder: 'asc' } } },
         },
       },
-    }) as Promise<BillerWithCatalog[]>;
+    });
   }
 }

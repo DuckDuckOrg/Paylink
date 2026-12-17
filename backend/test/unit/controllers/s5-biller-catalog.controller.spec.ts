@@ -56,13 +56,19 @@ describe('F3 - BillerCatalogController', () => {
 
   it('S5-CATALOG-01 - GET /billers delegates query and returns list', async () => {
     service.listBillers.mockResolvedValueOnce({ items: [], nextCursor: null });
-    const res = await request(app.getHttpServer()).get(
-      '/api/v1/billers?includeDisabled=true&limit=10&cursor=abc',
-    );
+    const res = await request(app.getHttpServer())
+      .get(
+        '/api/v1/billers?includeDisabled=true&limit=10&cursor=11111111-1111-4111-8111-111111111111',
+      )
+      .set('x-actor-roles', 'ADMIN');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ items: [], nextCursor: null });
     expect(service.listBillers).toHaveBeenCalledWith(
-      expect.objectContaining({ includeDisabled: true, limit: 10, cursor: 'abc' }),
+      expect.objectContaining({
+        includeDisabled: true,
+        limit: 10,
+        cursor: '11111111-1111-4111-8111-111111111111',
+      }),
     );
   });
 
@@ -71,6 +77,24 @@ describe('F3 - BillerCatalogController', () => {
     const res = await request(app.getHttpServer()).get('/api/v1/billers');
     expect(res.status).toBe(200);
     expect(service.listBillers).toHaveBeenCalled();
+  });
+
+  it('S5-CATALOG-01 - GET /billers rejects includeDisabled for non-admin', async () => {
+    service.listBillers.mockClear();
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/billers?includeDisabled=true')
+      .set('x-actor-roles', 'CUSTOMER');
+    expect(res.status).toBe(403);
+    expect(res.headers['content-type']).toContain('application/problem+json');
+    expect(service.listBillers).not.toHaveBeenCalled();
+  });
+
+  it('S5-CATALOG-01 - GET /billers rejects invalid cursor', async () => {
+    service.listBillers.mockClear();
+    const res = await request(app.getHttpServer()).get('/api/v1/billers?cursor=garbage');
+    expect(res.status).toBe(400);
+    expect(res.headers['content-type']).toContain('application/problem+json');
+    expect(service.listBillers).not.toHaveBeenCalled();
   });
 
   it('S5-CATALOG-02 - GET /billers/:billerId/services/:serviceId/fields delegates params', async () => {

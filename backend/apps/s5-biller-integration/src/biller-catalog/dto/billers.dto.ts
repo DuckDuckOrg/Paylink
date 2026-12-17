@@ -8,6 +8,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Matches,
   Max,
@@ -17,6 +18,10 @@ import {
 import { BILLER_PROTOCOLS, FIELD_DATA_TYPES, SETTLEMENT_CYCLES } from '@paylink/platform';
 
 export class BillersQueryDto extends PaginationQueryDto {
+  @IsOptional()
+  @IsUUID()
+  declare cursor?: string;
+
   @IsOptional()
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
