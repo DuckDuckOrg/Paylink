@@ -9,8 +9,8 @@ export class NotificationsQueryDto extends PaginationQueryDto {
 }
 
 /**
- * Repository-level query (diagram: NotificationQuery). Owner filtering is
- * S6-1's; this type only carries the fields the repository maps.
+ * Repository-level query (diagram: NotificationQuery). Owner filtering belongs
+ * to the notification API; this type only carries the fields the repository maps.
  */
 export interface NotificationQuery {
   status?: (typeof NOTIFICATION_TASK_STATUSES)[number];

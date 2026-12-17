@@ -58,6 +58,7 @@ model OutboxEvent {
 
 model NotificationTask {
   notificationId String                 @id @default(uuid()) @map("notification_id") @db.Uuid
+  ownerId        String?                @map("owner_id") @db.Uuid
   paymentRef     String?                @map("payment_ref") @db.VarChar(40)
   eventId        String?                @map("event_id") @db.Uuid
   eventKey       String                 @map("event_key") @db.VarChar(80)
@@ -67,10 +68,12 @@ model NotificationTask {
   attempts       Int                    @default(0)
   nextDueAt      DateTime               @map("next_due_at")
   deliveredAt    DateTime?              @map("delivered_at")
+  createdAt      DateTime               @default(now()) @map("created_at")
 
   event      OutboxEvent?           @relation(fields: [eventId], references: [eventId])
   deliveries NotificationDelivery[]
 
+  @@index([ownerId, createdAt, notificationId])
   @@index([status, nextDueAt])
   @@map("notification_task")
   @@schema("s6_notification")

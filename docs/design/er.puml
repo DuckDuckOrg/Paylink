@@ -643,6 +643,7 @@ entity "Outbox Event" as OUTBOX_EVENT {
 entity "Notification Task" as NOTIFICATION_TASK {
   * notification_id : UUID <<PK>>
   --
+  owner_id : UUID
   payment_ref : VARCHAR(40) <<FK>>
   event_id : UUID <<FK>>
   event_key : VARCHAR(80)
@@ -652,6 +653,7 @@ entity "Notification Task" as NOTIFICATION_TASK {
   attempts : INTEGER
   next_due_at : TIMESTAMP
   delivered_at : TIMESTAMP
+  created_at : TIMESTAMP
 }
 
 entity "Notification Delivery" as NOTIFICATION_DELIVERY {
@@ -922,6 +924,13 @@ note right of NOTIFICATION_DELIVERY
   (channel, attempt_no, provider_status, error_code).
 end note
 
+note right of NOTIFICATION_TASK
+  owner_id is the authenticated actor (S1 user id) that
+  receives the notification. It is a logical reference only:
+  no cross-schema FK. Rows created before the owner column
+  stay NULL and are not listed.
+end note
+
 note right of S1_USER
   Authentication identity only (id, credential provider,
   session, 2FA). Authorization roles used by business
@@ -976,7 +985,8 @@ note as IntegrityAndIndexes
   DAILY_ALLOWANCE: PK(customer_id,business_date), IDX(limit_rule_id)
   OUTBOX_EVENT: UQ(sequence_no), IDX(status,sequence_no),
     IDX(status,occurred_at), IDX(payment_ref)
-  NOTIFICATION_TASK: UQ(dedup_key), IDX(status,next_due_at)
+  NOTIFICATION_TASK: UQ(dedup_key), IDX(status,next_due_at),
+    IDX(owner_id,created_at,notification_id)
   NOTIFICATION_DELIVERY: IDX(notification_id,attempt_no), IDX(event_id)
   ACCOUNT_BLOCK: IDX(subject_type,customer_id,agent_id,active),
     IDX(causing_payment_ref), IDX(audit_id)

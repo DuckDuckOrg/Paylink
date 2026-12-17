@@ -131,6 +131,100 @@ service schema (`s3_payment` for S3). Do not point two services at the same
 schema. The migration image contains only the Prisma CLI and that service's
 schema and migrations, not the application build tree.
 
+### Concurrent index creation in production
+
+A plain `CREATE INDEX` blocks writes for the whole build. `CREATE INDEX
+CONCURRENTLY` does not, but it cannot run inside a transaction block, and a
+failed build leaves an `INVALID` index behind. Use this runbook when an index is
+added to a large table, for example `s6_notification.notification_task` after 90
+days of traffic.
+
+Check the table and whether the index already exists:
+
+```sql
+SELECT reltuples::bigint AS estimated_rows,
+       pg_size_pretty(pg_total_relation_size('s6_notification.notification_task')) AS size
+FROM pg_class WHERE oid = 's6_notification.notification_task'::regclass;
+
+SELECT indexname, indexdef FROM pg_indexes
+WHERE schemaname = 's6_notification'
+  AND tablename = 'notification_task'
+  AND indexname = 'notification_task_owner_id_created_at_notification_id_idx';
+```
+
+For a migration that production has **not** applied yet:
+
+1. Apply the fast column changes yourself, exactly as the migration does. No
+   backfill is needed for `owner_id`/`created_at`.
+
+   ```sql
+   BEGIN;
+   ALTER TABLE "s6_notification"."notification_task"
+     ADD COLUMN "owner_id" UUID,
+     ADD COLUMN "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+   COMMIT;
+   ```
+
+2. Build the index concurrently, outside a transaction, with the exact name
+   Prisma expects.
+
+   ```bash
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS "notification_task_owner_id_created_at_notification_id_idx"
+     ON "s6_notification"."notification_task"("owner_id", "created_at", "notification_id");
+   SQL
+   ```
+
+3. Verify that it is valid and ready. Both columns must be `t`.
+
+   ```sql
+   SELECT i.indisvalid, i.indisready
+   FROM pg_index i
+   JOIN pg_class c ON c.oid = i.indexrelid
+   WHERE c.relname = 'notification_task_owner_id_created_at_notification_id_idx';
+   ```
+
+4. Verify that the database now matches the Prisma schema.
+
+   ```bash
+   cd backend/apps/s6-notification
+   npx prisma migrate diff \
+     --from-url "$DATABASE_URL" \
+     --to-schema-datamodel prisma/schema.prisma \
+     --exit-code
+   ```
+
+   Expected: `No difference detected.`
+
+5. Only after step 4 passes, record the migration as applied without running
+   its SQL again.
+
+   ```bash
+   npx prisma migrate resolve --applied 20261217000000_s6_notification_owner
+   ```
+
+   This is the dangerous step: it marks the migration applied. Never run it
+   before the schema matches.
+
+If a concurrent build fails, it usually leaves an invalid index. Drop it
+concurrently and retry:
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS
+  "s6_notification"."notification_task_owner_id_created_at_notification_id_idx";
+```
+
+Monitor the build with:
+
+```sql
+SELECT * FROM pg_stat_progress_create_index;
+```
+
+For future migrations, put the index in its own migration and write
+`CREATE INDEX IF NOT EXISTS`, so a production index built concurrently makes
+the deploy a no-op. If a maintenance window with blocked writes is acceptable,
+the normal Prisma migration is simpler.
+
 ## Kafka
 
 Compose runs one Apache Kafka 3.9 broker in KRaft mode (no ZooKeeper). The

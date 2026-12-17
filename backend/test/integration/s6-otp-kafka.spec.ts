@@ -36,7 +36,13 @@ class FakeGateway extends NotificationGatewayPort {
 class FakeRepository extends OtpNotificationRepository {
   private readonly claimed = new Set<string>();
 
-  async begin(eventId: string): Promise<OtpClaimResult> {
+  async begin(
+    eventId: string,
+    _consumer?: string,
+    _channel?: string,
+    _maxAttempts?: number,
+    _ownerId?: string,
+  ): Promise<OtpClaimResult> {
     if (this.claimed.has(eventId)) return { state: 'done' };
     this.claimed.add(eventId);
     return {
