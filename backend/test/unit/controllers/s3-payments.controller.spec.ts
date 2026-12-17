@@ -4,9 +4,15 @@ import request from 'supertest';
 import { AppModule } from '../../../apps/s3-payment-orchestration/src/app.module';
 import { PrismaService } from '../../../apps/s3-payment-orchestration/src/database/prisma.service';
 import { PaymentsService } from '../../../apps/s3-payment-orchestration/src/payments/payments.service';
+import { StepUpVerificationPort } from '../../../apps/s3-payment-orchestration/src/step-up/step-up-verification.port';
 import { buildServiceHarness } from '../../harness';
 
 const QUOTE_ID = '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11';
+const STEP_UP_HEADERS = {
+  'x-step-up-token': 'su_test',
+  'x-actor-id': '00000000-0000-4000-8000-000000000001',
+  'x-session-id': '00000000-0000-4000-8000-000000000002',
+};
 const notImpl = (msg: string) => new NotImplementedException(msg);
 
 describe('F3 - PaymentsController', () => {
@@ -49,7 +55,13 @@ describe('F3 - PaymentsController', () => {
     const built = await buildServiceHarness({
       module: AppModule,
       prismaClass: PrismaService,
-      overrides: [{ token: PaymentsService, value: svc }],
+      overrides: [
+        { token: PaymentsService, value: svc },
+        {
+          token: StepUpVerificationPort,
+          value: { verify: jest.fn(async () => undefined) },
+        },
+      ],
     });
     app = built.app;
   });
@@ -196,6 +208,7 @@ describe('F3 - PaymentsController', () => {
   it('POST /refunds/:refundRequestId/approve returns 501 stub problem+json', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/refunds/r1/approve')
+      .set(STEP_UP_HEADERS)
       .send({ reason: 'verified by admin' });
     expect(res.status).toBe(501);
     expect(res.body).toMatchObject({
@@ -209,6 +222,7 @@ describe('F3 - PaymentsController', () => {
     svc.approveRefund.mockResolvedValueOnce({ id: 'r1', status: 'APPROVED' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/refunds/r1/approve')
+      .set(STEP_UP_HEADERS)
       .send({ reason: 'verified by admin' });
     expect(res.status).toBe(200);
     expect(svc.approveRefund).toHaveBeenCalledWith(
@@ -220,6 +234,7 @@ describe('F3 - PaymentsController', () => {
   it('POST /refunds/:refundRequestId/reject returns 501 stub problem+json', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/refunds/r1/reject')
+      .set(STEP_UP_HEADERS)
       .send({ reason: 'insufficient evidence' });
     expect(res.status).toBe(501);
     expect(res.body).toMatchObject({
@@ -233,6 +248,7 @@ describe('F3 - PaymentsController', () => {
     svc.rejectRefund.mockResolvedValueOnce({ id: 'r1', status: 'REJECTED' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/refunds/r1/reject')
+      .set(STEP_UP_HEADERS)
       .send({ reason: 'insufficient evidence' });
     expect(res.status).toBe(200);
     expect(svc.rejectRefund).toHaveBeenCalledWith(
