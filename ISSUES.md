@@ -34,19 +34,24 @@ Rules:
   - testing module plus one spec per controller.
     Done when all 44 routes have at least two tests.
     Tests: harness spec booting each service.
-- [ ] **F4 `feat(db): immutable role records with scoped database roles`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/10))
+- [x] **F4 `feat(db): immutable role records with scoped database roles`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/10))
   - scoped Postgres roles, column privileges or trigger, append-only history,
     audit in the same transaction.
     Done when an update attempt fails and history shows the change.
     Tests: update rejected, history appended, audit written atomically.
+    SPEC S2-ROLE-01.
 - [ ] **F5 `feat(platform): cross-service HTTP adapters`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/11))
   - timeout, bounded retry, circuit breaker; fakes in tests.
     Done when S3→S4→S2 runs against a fake server.
     Tests: timeout, retry cap, breaker open/close.
-- [ ] **F6 `feat(outbox): relay and idempotent consumer base`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/12))
+- [x] **F6 `feat(outbox): relay and idempotent consumer base`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/12))
   - relay, consumer deduplicating by `event_id`, retry and dead-letter.
     Done when a duplicate delivery has one effect.
     Tests: duplicate, retry, dead-letter.
+    Evidence: `backend/test/unit/outbox-relay.spec.ts` (relay, retry, FAILED cap, backoff),
+    `backend/test/unit/notification-consumer.spec.ts` and
+    `backend/test/unit/s6-otp-consumer.spec.ts` (duplicate delivery is one effect,
+    retry, dead-letter). Postgres cases: `backend/test/integration/s6-otp-notification.spec.ts`.
 - [x] **F7 `docs(spec): write SPEC.md for each service`**
   - 44 endpoint sections from OpenAPI with ids, FRs, routes, errors and a
     traceability table.

@@ -153,6 +153,19 @@ entity "Staff User" as STAFF_USER {
   created_at : TIMESTAMP
 }
 
+entity "Staff Role Change" as STAFF_ROLE_CHANGE {
+  * change_id : UUID <<PK>>
+  --
+  staff_id : UUID <<FK>>
+  previous_role : ENUM(ADMIN,SUPPORT,AUDITOR,SYSTEM)
+  new_role : ENUM(ADMIN,SUPPORT,AUDITOR,SYSTEM)
+  changed_by_staff_id : UUID <<FK>>
+  reason : VARCHAR(255)
+  occurred_at : TIMESTAMP
+  retention_until : TIMESTAMP
+  audit_id : UUID <<FK>>
+}
+
 entity "Account Block" as ACCOUNT_BLOCK {
   * block_id : UUID <<PK>>
   --
@@ -687,6 +700,9 @@ CUSTOMER |o--o{ ACCOUNT_BLOCK : "subject of"
 AGENT |o--o{ ACCOUNT_BLOCK : "subject of"
 PAYMENT |o--o{ ACCOUNT_BLOCK : "triggers"
 STAFF_USER |o--o{ ACCOUNT_BLOCK : "blocks / unblocks"
+STAFF_USER ||--o{ STAFF_ROLE_CHANGE : "append-only role history"
+STAFF_USER ||--o{ STAFF_ROLE_CHANGE : "changed by"
+AUDIT_RECORD ||--o| STAFF_ROLE_CHANGE : "ROLE_CHANGED in same transaction"
 
 ' Wallets and ledger
 WALLET |o--|| LEDGER_ACCOUNT : "posted to"
@@ -938,6 +954,15 @@ note right of S1_USER
   cross-schema foreign key: USER.id and STAFF_USER.staff_id
   are linked by application logic, and only a repository on
   a scoped Postgres role may change a role.
+end note
+
+note right of STAFF_ROLE_CHANGE
+  Append-only authorization role history owned by S2.
+  Application code never updates role directly: a scoped
+  Postgres role calls the definer function in one local
+  transaction. The function records previous/new role,
+  who, when and why, writes the ROLE_CHANGED audit row,
+  then updates STAFF_USER.role as the current projection.
 end note
 
 note right of AUDIT_RECORD
