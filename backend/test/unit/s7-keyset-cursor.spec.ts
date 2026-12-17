@@ -56,6 +56,16 @@ describe('S7 keyset cursor', () => {
     expect(() => decodeCursor('reconciliation.reports', cursor, now)).toThrow(BadRequestException);
   });
 
+  it('rejects a future issued-at beyond clock skew', () => {
+    const cursor = encodeCursor(
+      'reconciliation.reports',
+      { at, id },
+      new Date(now.getTime() + 10 * 60 * 1000),
+    );
+
+    expect(() => decodeCursor('reconciliation.reports', cursor, now)).toThrow(BadRequestException);
+  });
+
   it('expires after 24 hours', () => {
     const issuedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000 - 1);
     const cursor = encodeCursor('reconciliation.reports', { at, id }, issuedAt);

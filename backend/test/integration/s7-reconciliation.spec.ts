@@ -6,6 +6,8 @@ import { PrismaService } from '../../apps/s7-reconciliation/src/database/prisma.
 import { PrismaReconciliationRunRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/reconciliation-run.repository';
 import { PrismaReconciliationDiscrepancyRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/reconciliation-discrepancy.repository';
 import { PrismaPaymentAnalyticsRepository } from '../../apps/s7-reconciliation/src/admin-analytics/repositories/payment-analytics.repository';
+import { ReconProjectionConsumer } from '../../apps/s7-reconciliation/src/admin-analytics/workers/recon-projection.consumer';
+import { InMemoryMessageConsumer } from '../../apps/s7-reconciliation/src/messaging/in-memory-message-consumer.adapter';
 import { cairoBusinessDayRange } from '../../apps/s7-reconciliation/src/common/business-day';
 import {
   PAYMENT_ANALYTICS_AGGREGATE_TYPE,
@@ -315,6 +317,102 @@ describeDb('S7 reconciliation reads on Postgres', () => {
       expect(filtered).toHaveLength(1);
       expect(filtered[0].state).toBe('FAILED');
       expect(filtered[0].paymentCount).toBe(5);
+    } finally {
+      await prisma.reconProjection.deleteMany({ where: { eventId: { in: eventIds } } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S7-ANALYTICS-01 - a consumed analytics event reaches the query once', async () => {
+    const prisma = new PrismaService(config);
+    const repository = new PrismaPaymentAnalyticsRepository(prisma);
+    const worker = new ReconProjectionConsumer(new InMemoryMessageConsumer(), repository, config);
+    const billerId = randomUUID();
+    const aggregateId = randomUUID();
+    const eventId = randomUUID();
+    const { from, to } = cairoBusinessDayRange('2026-01-15');
+
+    try {
+      await worker.handle({
+        topic: 'paylink.payments',
+        key: aggregateId,
+        value: {
+          billerId,
+          state: 'COMPLETED',
+          paymentCount: 1,
+          paymentAmountEgp: '10.00',
+          feeEgp: '0.10',
+          commissionEgp: '0.05',
+        } as Prisma.InputJsonValue,
+        headers: {
+          eventId,
+          eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
+          aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+          aggregateId,
+          occurredAt: '2026-01-15T10:00:00.000Z',
+        },
+      });
+
+      const { rows } = await repository.aggregateDaily(from, to, billerId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].paymentAmountEgp.amount).toBe('10.00');
+    } finally {
+      await prisma.reconProjection.deleteMany({ where: { eventId } });
+      await prisma.processedEvent.deleteMany({ where: { eventId, consumer: 's7-reconciliation' } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S7-ANALYTICS-01 - the newest written snapshot wins at Postgres level', async () => {
+    const prisma = new PrismaService(config);
+    const repository = new PrismaPaymentAnalyticsRepository(prisma);
+    const billerId = randomUUID();
+    const aggregateId = randomUUID();
+    const eventIds = [randomUUID(), randomUUID()];
+    const { from, to } = cairoBusinessDayRange('2026-01-15');
+
+    try {
+      await prisma.reconProjection.createMany({
+        data: [
+          {
+            aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+            aggregateId,
+            eventId: eventIds[0],
+            eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
+            payload: {
+              billerId,
+              state: 'COMPLETED',
+              paymentCount: 1,
+              paymentAmountEgp: '10.00',
+              feeEgp: '0.00',
+              commissionEgp: '0.00',
+            },
+            occurredAt: new Date('2026-01-15T11:00:00.000Z'),
+            asOf: new Date('2026-01-15T11:00:01.000Z'),
+          },
+          {
+            aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+            aggregateId,
+            eventId: eventIds[1],
+            eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
+            payload: {
+              billerId,
+              state: 'COMPLETED',
+              paymentCount: 1,
+              paymentAmountEgp: '12.00',
+              feeEgp: '0.00',
+              commissionEgp: '0.00',
+            },
+            occurredAt: new Date('2026-01-15T10:00:00.000Z'),
+            asOf: new Date('2026-01-15T12:00:01.000Z'),
+          },
+        ],
+      });
+
+      const { rows, asOf } = await repository.aggregateDaily(from, to, billerId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].paymentAmountEgp.amount).toBe('12.00');
+      expect(asOf).toEqual(new Date('2026-01-15T12:00:01.000Z'));
     } finally {
       await prisma.reconProjection.deleteMany({ where: { eventId: { in: eventIds } } });
       await prisma.$disconnect();

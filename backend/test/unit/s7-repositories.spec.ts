@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaReconciliationRunRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/reconciliation-run.repository';
 import { PrismaReconciliationDiscrepancyRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/reconciliation-discrepancy.repository';
 import type { PrismaService } from '../../apps/s7-reconciliation/src/database/prisma.service';
-import { makeDiscrepancy, makeRun } from '../harness/s7-fakes';
+import { makeDiscrepancy, makeRun, makeSettlement } from '../harness/s7-fakes';
 
 function runPrisma() {
   return {
@@ -31,16 +31,19 @@ describe('S7 repository persistence rules', () => {
     const prisma = runPrisma();
     const repository = new PrismaReconciliationRunRepository(prisma as unknown as PrismaService);
     const run = makeRun({ startedAt: new Date('2026-12-04T02:00:00.000Z') });
+    const enriched = { ...run, settlementRecord: makeSettlement() };
 
-    await repository.save(run);
+    await repository.save(enriched);
 
     const args = prisma.reconciliationRun.upsert.mock.calls[0][0] as {
       update: Record<string, unknown>;
       create: Record<string, unknown>;
     };
     expect(args.update).not.toHaveProperty('startedAt');
+    expect(args.update).not.toHaveProperty('settlementRecord');
     expect(args.update).toMatchObject({ status: run.status, runNo: run.runNo });
     expect(args.create.startedAt).toEqual(run.startedAt);
+    expect(args.create).not.toHaveProperty('settlementRecord');
   });
 
   it('never updates the discrepancy keyset ordering key, but creates it', async () => {

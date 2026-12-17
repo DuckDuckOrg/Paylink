@@ -103,7 +103,7 @@ Response envelope:
 { "items": [], "nextCursor": null }
 ```
 
-`nextCursor` is `null` on the last page. Cursors are opaque, scoped to one endpoint, and expire after 24 hours.
+`nextCursor` is `null` on the last page. Cursors are opaque.
 
 ### Money and rounding
 
@@ -1088,7 +1088,7 @@ FR-26. Query: `businessDate`, `billerId`, `status`, `limit`, `cursor`.
 }
 ```
 
-`total` is the number of runs matching the filters before the cursor is applied. It stays the same on later pages.
+`total` is the number of runs matching the filters before the cursor is applied. It is computed with the same filters as the page and may change between requests under concurrent writes. S7 cursors are scoped to this endpoint and expire after 24 hours.
 
 #### 40. `GET /reconciliation/reports/{runId}`
 
@@ -1114,7 +1114,7 @@ FR-26. Query: `runId`, `status`, `type`, `paymentRef`, `limit`, `cursor`.
 }
 ```
 
-`total` is the number of discrepancies matching the filters before the cursor is applied. `paymentRef` is `null` when the discrepancy has no matching PayLink payment reference.
+`total` is the number of discrepancies matching the filters before the cursor is applied. It is computed with the same filters as the page and may change between requests under concurrent writes. `paymentRef` is `null` when the discrepancy has no matching PayLink payment reference. S7 cursors are scoped to this endpoint and expire after 24 hours.
 
 Types: `MISSING`, `AMOUNT_MISMATCH`, `STATUS_MISMATCH`, `STALE_SUCCESS`, `LATE_CAPTURE`. A stale success after a released Failed payment always becomes a discrepancy, never a settlement. This endpoint is read-only; resolution is recorded by support through the audit trail.
 

@@ -1270,6 +1270,7 @@ paths:
       x-service: s7
       operationId: listReconciliationReports
       summary: List reconciliation runs
+      description: Cursors are scoped to this endpoint and expire after 24 hours.
       parameters:
         - name: businessDate
           in: query
@@ -1333,6 +1334,7 @@ paths:
       x-service: s7
       operationId: listReconciliationDiscrepancies
       summary: List reconciliation discrepancies
+      description: Cursors are scoped to this endpoint and expire after 24 hours.
       parameters:
         - name: runId
           in: query
@@ -1413,7 +1415,7 @@ components:
     CursorParam:
       name: cursor
       in: query
-      description: Opaque cursor from `nextCursor`; scoped to this endpoint and valid for 24 hours.
+      description: Opaque cursor from `nextCursor`.
       schema: { type: string }
     IdempotencyKey:
       name: Idempotency-Key
@@ -2389,6 +2391,7 @@ components:
           type: array
           items: { $ref: "#/components/schemas/Discrepancy" }
         settlementRecord:
+          description: Present on the report detail response.
           $ref: "#/components/schemas/SettlementRecordSummary"
     SettlementRecordSummary:
       type: object
@@ -2422,6 +2425,8 @@ components:
       required:
         [
           businessDate,
+          asOf,
+          lagSeconds,
           paymentCount,
           paymentAmountEgp,
           feeEgp,

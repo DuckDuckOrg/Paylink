@@ -18,6 +18,7 @@ interface CursorPayload {
 }
 
 const TTL_MS = 24 * 60 * 60 * 1000;
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 export function encodeCursor(
   scope: CursorScope,
@@ -52,6 +53,9 @@ export function decodeCursor(scope: CursorScope, value: string, now = new Date()
     const at = new Date(parsed.t);
     const issuedAt = new Date(parsed.iat);
     if (Number.isNaN(at.getTime()) || Number.isNaN(issuedAt.getTime())) {
+      throw new Error('invalid cursor payload');
+    }
+    if (issuedAt.getTime() - now.getTime() > CLOCK_SKEW_MS) {
       throw new Error('invalid cursor payload');
     }
     if (now.getTime() - issuedAt.getTime() > TTL_MS) {

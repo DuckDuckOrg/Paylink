@@ -61,12 +61,18 @@ export class PrismaReconciliationRunRepository extends ReconciliationRunReposito
 
   save(run: ReconciliationRun): Promise<ReconciliationRun> {
     // startedAt is a keyset ordering key; an update must never move a row
-    // between pages of an in-flight cursor.
-    const { runId, startedAt: _startedAt, ...data } = run;
+    // between pages of an in-flight cursor. A run returned by findById also
+    // carries its settlement relation, which is not writable here.
+    const {
+      runId,
+      startedAt,
+      settlementRecord: _settlementRecord,
+      ...data
+    } = run as ReconciliationRun & { settlementRecord?: unknown };
     return this.prisma.reconciliationRun.upsert({
       where: { runId },
       update: data,
-      create: run,
+      create: { ...data, runId, startedAt },
     });
   }
 

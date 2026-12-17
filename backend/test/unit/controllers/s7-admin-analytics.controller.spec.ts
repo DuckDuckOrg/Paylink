@@ -17,6 +17,8 @@ describe('F3 - AdminAnalyticsController', () => {
       getDailyTotals: jest.fn(async () => ({
         businessDate: '2026-12-05',
         billerId: null,
+        asOf: null,
+        lagSeconds: null,
         paymentCount: 0,
         paymentAmountEgp: '0.00',
         feeEgp: '0.00',
@@ -70,5 +72,23 @@ describe('F3 - AdminAnalyticsController', () => {
 
     expect(res.status).toBe(400);
     expect(service.getDailyTotals).not.toHaveBeenCalled();
+  });
+
+  it('GET /admin/analytics/daily-totals rejects an invalid biller id', async () => {
+    const res = await request(app.getHttpServer()).get(
+      '/api/v1/admin/analytics/daily-totals?date=2026-12-05&billerId=nope',
+    );
+
+    expect(res.status).toBe(400);
+    expect(service.getDailyTotals).not.toHaveBeenCalled();
+  });
+
+  it('GET /admin/analytics/daily-totals returns a null watermark for an empty day', async () => {
+    const res = await request(app.getHttpServer()).get(
+      '/api/v1/admin/analytics/daily-totals?date=2026-12-05',
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ asOf: null, lagSeconds: null });
   });
 });

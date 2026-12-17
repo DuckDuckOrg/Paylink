@@ -71,6 +71,25 @@ describe('F3 - ReconciliationController', () => {
     expect(service.listReconciliationReports).not.toHaveBeenCalled();
   });
 
+  it('GET /reconciliation/reports rejects an invalid biller id', async () => {
+    const res = await request(app.getHttpServer()).get(
+      '/api/v1/reconciliation/reports?billerId=nope',
+    );
+
+    expect(res.status).toBe(400);
+    expect(service.listReconciliationReports).not.toHaveBeenCalled();
+  });
+
+  it('GET /reconciliation/reports enforces the limit bounds', async () => {
+    const low = await request(app.getHttpServer()).get('/api/v1/reconciliation/reports?limit=0');
+    const high = await request(app.getHttpServer()).get('/api/v1/reconciliation/reports?limit=101');
+    const max = await request(app.getHttpServer()).get('/api/v1/reconciliation/reports?limit=100');
+
+    expect(low.status).toBe(400);
+    expect(high.status).toBe(400);
+    expect(max.status).toBe(200);
+  });
+
   it('GET /reconciliation/reports/:runId delegates a UUID', async () => {
     const res = await request(app.getHttpServer()).get(`/api/v1/reconciliation/reports/${RUN_ID}`);
 

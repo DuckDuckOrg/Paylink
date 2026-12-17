@@ -221,13 +221,17 @@ package "S7 :: Reconciliation Engine" {
 
     interface ReconciliationRunRepository <<port>> {
       +save(run: ReconciliationRun): Promise<ReconciliationRun>
-      +findById(runId: UUID): Promise<ReconciliationRun>
+      +findById(runId: UUID): Promise<ReconciliationRunWithSettlement>
       +findByDate(date: LocalDate, billerId: UUID): Promise<List<ReconciliationRun>>
+      +search(query: ReconciliationRunQuery): Promise<ReconciliationRunPage>
+      +count(filter: ReconciliationRunFilter): Promise<Int>
     }
 
     interface ReconciliationDiscrepancyRepository <<port>> {
       +save(discrepancy: ReconciliationDiscrepancy): Promise<ReconciliationDiscrepancy>
-      +findByRun(runId: UUID, status: DiscrepancyStatus): Promise<List<ReconciliationDiscrepancy>>
+      +findByRun(runId: UUID, status: DiscrepancyStatus): Promise<List<DiscrepancyView>>
+      +search(query: ReconciliationDiscrepancyQuery): Promise<ReconciliationDiscrepancyPage>
+      +count(filter: ReconciliationDiscrepancyFilter): Promise<Int>
     }
 
     interface PaymentReadPort <<port>> {
@@ -247,14 +251,18 @@ package "S7 :: Reconciliation Engine" {
     class PrismaReconciliationRunRepository <<repository>> {
       -prisma: PrismaService
       +save(run: ReconciliationRun): Promise<ReconciliationRun>
-      +findById(runId: UUID): Promise<ReconciliationRun>
+      +findById(runId: UUID): Promise<ReconciliationRunWithSettlement>
       +findByDate(date: LocalDate, billerId: UUID): Promise<List<ReconciliationRun>>
+      +search(query: ReconciliationRunQuery): Promise<ReconciliationRunPage>
+      +count(filter: ReconciliationRunFilter): Promise<Int>
     }
 
     class PrismaReconciliationDiscrepancyRepository <<repository>> {
       -prisma: PrismaService
       +save(discrepancy: ReconciliationDiscrepancy): Promise<ReconciliationDiscrepancy>
-      +findByRun(runId: UUID, status: DiscrepancyStatus): Promise<List<ReconciliationDiscrepancy>>
+      +findByRun(runId: UUID, status: DiscrepancyStatus): Promise<List<DiscrepancyView>>
+      +search(query: ReconciliationDiscrepancyQuery): Promise<ReconciliationDiscrepancyPage>
+      +count(filter: ReconciliationDiscrepancyFilter): Promise<Int>
     }
   }
 }
@@ -265,8 +273,8 @@ package "External Collaborators" {
     +drop(file: SettlementFile): void
   }
 
-  class "PostgreSQL (s3_payment, read-only)" as CoreDatabase <<external>> {
-    +readPayments(date: LocalDate, billerId: UUID): List<PaymentSnapshot>
+  class "ReconProjection (s7_recon, read-only)" as CoreDatabase <<external>> {
+    +readProjection(date: LocalDate, billerId: UUID): List<PaymentSnapshot>
   }
 
   class "PostgreSQL (s7_recon)" as ReconciliationStore <<external>> {
@@ -327,7 +335,8 @@ note right of ReconciliationEngine
   status mismatch, stale success, or late capture.
   A stale success after a released Failed payment
   produces a discrepancy for support, never a
-  settlement. Payments in s3_payment are read-only here.
+  settlement. Payment snapshots come from S7's own ReconProjection
+  (s7_recon); S7 never reads S3 tables.
   API tag: "S7 Reconciliation Engine" — docs/api/api-endpoints.md
 end note
 

@@ -25,8 +25,10 @@ Rules:
   a UUID and `status` a `ReconciliationRunStatus`; filters combine with AND. `limit`
   defaults to 25 and is bounded 1..100. Ordering is deterministic:
   `startedAt DESC, runId DESC`. `cursor` is opaque, scoped to this endpoint and
-  expires 24 hours after issue; an invalid or expired cursor is `400`. `total` is
-  the filtered count before the cursor and stays constant across pages. Items
+  expires 24 hours after issue; an invalid or expired cursor is `400`. The
+  cursor is a positional hint: scope and expiry are integrity checks, not a
+  security boundary. `total` uses the same filters as the page and is counted
+  separately, so it may change between requests under concurrent writes. Items
   expose only the `ReconciliationReport` contract fields. `startedAt` is
   immutable after creation, so an update cannot move a run between pages; status
   changes can still move a run into or out of a filtered page because keyset
@@ -110,8 +112,10 @@ Rules:
   `paymentRef` an exact string; filters combine with AND. Ordering is deterministic:
   `detectedAt DESC, discrepancyId DESC`. `cursor` is opaque, scoped to this
   endpoint and expires 24 hours after issue; an invalid or expired cursor is
-  `400`. `total` is the filtered count before the cursor and stays constant
-  across pages. `detectedAt` is immutable after creation; status changes can
+  `400`. The cursor is a positional hint, not a security boundary. `total` uses
+  the same filters as the page and is counted separately, so it may change
+  between requests under concurrent writes. `detectedAt` is immutable after
+  creation; status changes can
   still move a discrepancy into or out of a filtered page because keyset
   pagination has no snapshot isolation.
 - Side effects / transaction: None. One page read and one count read.
@@ -162,7 +166,9 @@ Rules:
   (`failureCount`, `failureAmountEgp`) come only from `FAILED` and `REJECTED`
   ones. All other states are excluded. Money is an exact two-place EGP string; an
   empty day returns zeros. `asOf` is the newest projection write time and
-  `lagSeconds` its ingestion delay; both are null on an empty day.
+  `lagSeconds` its ingestion delay; both are null on an empty day. The producer
+  of these snapshots is a separate follow-up: until it exists, the endpoint
+  reports zeros with a null watermark.
 - Side effects / transaction: None. One projection read.
 - Idempotency: Read-only.
 - Example:

@@ -111,6 +111,7 @@ model ReconciliationDiscrepancy {
   @@index([settlementRecordId])
   @@index([detectedAt, discrepancyId])
   @@index([runId, detectedAt, discrepancyId])
+  @@index([detectedAt], type: Brin)
   @@map("reconciliation_discrepancy")
   @@schema("s7_recon")
 }
@@ -164,7 +165,8 @@ model ReconProjection {
 
   @@unique([aggregateType, aggregateId, eventId])
   @@index([aggregateType, aggregateId, occurredAt])
-  @@index([aggregateType, occurredAt])
+  @@index([aggregateType, eventType, occurredAt])
+  @@index([occurredAt], type: Brin)
   @@map("recon_projection")
   @@schema("s7_recon")
 }

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import type { Prisma, ReconProjection } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { PaymentAnalyticsRow } from '../domain/payment-analytics-row';
@@ -44,12 +44,15 @@ export class PrismaPaymentAnalyticsRepository extends PaymentAnalyticsRepository
   }
 
   async aggregateDaily(from: Date, to: Date, billerId?: string): Promise<DailyPaymentAnalytics> {
+    const normalizedBillerId = billerId?.toLowerCase();
     const projections = await this.prisma.reconProjection.findMany({
       where: {
         aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
         eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
         occurredAt: { gte: from, lt: to },
-        ...(billerId ? { payload: { path: ['billerId'], equals: billerId } } : {}),
+        ...(normalizedBillerId
+          ? { payload: { path: ['billerId'], equals: normalizedBillerId } }
+          : {}),
       },
       select: {
         projectionId: true,
@@ -58,23 +61,39 @@ export class PrismaPaymentAnalyticsRepository extends PaymentAnalyticsRepository
         occurredAt: true,
         asOf: true,
       },
-      orderBy: [{ occurredAt: 'asc' }, { asOf: 'asc' }, { projectionId: 'asc' }],
+      orderBy: [{ asOf: 'asc' }, { projectionId: 'asc' }],
     });
 
-    // One contribution per aggregate: the newest snapshot wins, so repeated
-    // records for the same payment cannot double count.
+    // One contribution per aggregate: the newest written snapshot wins, so
+    // repeated records for the same payment cannot double count. Newest means
+    // (asOf, projectionId), not event time: a late correction may carry an
+    // older occurredAt but is still the current snapshot.
     const latest = new Map<string, (typeof projections)[number]>();
-    let newest: (typeof projections)[number] | undefined;
     for (const projection of projections) {
       latest.set(projection.aggregateId, projection);
-      if (!newest || projection.asOf > newest.asOf) {
+    }
+
+    let newest: (typeof projections)[number] | undefined;
+    for (const projection of latest.values()) {
+      if (
+        !newest ||
+        projection.asOf > newest.asOf ||
+        (projection.asOf.getTime() === newest.asOf.getTime() &&
+          projection.projectionId > newest.projectionId)
+      ) {
         newest = projection;
       }
     }
 
     const buckets = new Map<string, PaymentAnalyticsRow>();
     for (const projection of latest.values()) {
-      const row = PaymentAnalyticsRow.parse(projection.payload);
+      let row: PaymentAnalyticsRow;
+      try {
+        row = PaymentAnalyticsRow.parse(projection.payload);
+      } catch {
+        // Fail loud with a named cause; never drop a financial record silently.
+        throw new InternalServerErrorException('Payment analytics projection is invalid');
+      }
       const key = `${row.billerId}:${row.state}`;
       const current = buckets.get(key);
       buckets.set(key, current ? current.plus(row) : row);

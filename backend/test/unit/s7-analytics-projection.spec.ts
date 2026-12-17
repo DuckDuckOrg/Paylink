@@ -1,3 +1,4 @@
+import { InternalServerErrorException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PrismaPaymentAnalyticsRepository } from '../../apps/s7-reconciliation/src/admin-analytics/repositories/payment-analytics.repository';
 import {
@@ -70,7 +71,6 @@ class FakeProjectionPrisma {
         )
         .sort(
           (left, right) =>
-            left.occurredAt.getTime() - right.occurredAt.getTime() ||
             left.asOf.getTime() - right.asOf.getTime() ||
             left.projectionId.localeCompare(right.projectionId),
         );
@@ -138,21 +138,30 @@ describe('S7-ANALYTICS-01 - analytics projection contract', () => {
     const h = build();
     h.prisma.rows = [projection({ payload: payload({ paymentAmountEgp: undefined }) })];
 
-    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(TypeError);
+    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(
+      InternalServerErrorException,
+    );
+    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(
+      'Payment analytics projection is invalid',
+    );
   });
 
   it('rejects an unknown state', async () => {
     const h = build();
     h.prisma.rows = [projection({ payload: payload({ state: 'SETTLED' }) })];
 
-    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(TypeError);
+    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(
+      InternalServerErrorException,
+    );
   });
 
   it('rejects malformed money instead of coercing it', async () => {
     const h = build();
     h.prisma.rows = [projection({ payload: payload({ feeEgp: '0.5' }) })];
 
-    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(TypeError);
+    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(
+      InternalServerErrorException,
+    );
   });
 
   it('keeps only the newest snapshot for one payment', async () => {
@@ -163,20 +172,26 @@ describe('S7-ANALYTICS-01 - analytics projection contract', () => {
       projection({
         aggregateId,
         payload: payload({ billerId, paymentCount: 1, paymentAmountEgp: '10.00' }),
-        occurredAt: new Date('2026-12-03T10:00:00.000Z'),
+        occurredAt: new Date('2026-12-03T11:00:00.000Z'),
+        asOf: new Date('2026-12-03T11:00:01.000Z'),
       }),
       projection({
         aggregateId,
         payload: payload({ billerId, paymentCount: 1, paymentAmountEgp: '12.00' }),
-        occurredAt: new Date('2026-12-03T11:00:00.000Z'),
+        occurredAt: new Date('2026-12-03T10:00:00.000Z'),
+        asOf: new Date('2026-12-03T12:00:01.000Z'),
       }),
     ];
 
-    const { rows } = await h.repository.aggregateDaily(from, to);
+    const { rows, asOf, lagSeconds } = await h.repository.aggregateDaily(from, to);
 
     expect(rows).toHaveLength(1);
     expect(rows[0].paymentCount).toBe(1);
     expect(rows[0].paymentAmountEgp.amount).toBe('12.00');
+    // The counted snapshot and the watermark are the same row: newest asOf
+    // wins even though its occurredAt is older.
+    expect(asOf).toEqual(new Date('2026-12-03T12:00:01.000Z'));
+    expect(lagSeconds).toBe(7201);
   });
 
   it('does not merge different billers', async () => {
@@ -204,6 +219,20 @@ describe('S7-ANALYTICS-01 - analytics projection contract', () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0].billerId).toBe(billerId);
+    expect(h.prisma.lastArgs?.where.payload).toEqual({
+      path: ['billerId'],
+      equals: billerId,
+    });
+  });
+
+  it('normalizes an uppercase biller id before filtering the JSON payload', async () => {
+    const h = build();
+    const billerId = randomUUID();
+    h.prisma.rows = [projection({ payload: payload({ billerId }) })];
+
+    const { rows } = await h.repository.aggregateDaily(from, to, billerId.toUpperCase());
+
+    expect(rows).toHaveLength(1);
     expect(h.prisma.lastArgs?.where.payload).toEqual({
       path: ['billerId'],
       equals: billerId,
