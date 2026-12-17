@@ -138,6 +138,7 @@ model Customer {
 
   wallets         Wallet[]
   accountBlocks   AccountBlock[]
+  evidenceUses    VerificationEvidenceUse[]
 
   @@map("customer")
   @@schema("s2_account")
@@ -377,6 +378,7 @@ model AuditRecord {
   fundHolds          FundHold[]
   holdReleases       HoldRelease[]
   settlements        Settlement[]
+  evidenceUses       VerificationEvidenceUse[]
 
   @@index([paymentRef, occurredAt])
   @@index([actorType, actorId, occurredAt])
@@ -475,5 +477,48 @@ model ArchiveManifest {
 
   @@index([tableName, rangeStart, rangeEnd])
   @@map("archive_manifest")
+  @@schema("s2_account")
+}
+
+enum RegistrationAttemptStatus {
+  PENDING_S1
+  S2_COMMITTED
+  FAILED_FINAL
+
+  @@schema("s2_account")
+}
+
+/// S1-first registration recovery. Stores original encrypted provisioning key (rotation-safe).
+/// No password, no raw national ID, no canonical payload, no plaintext key.
+model RegistrationAttempt {
+  attemptId                String                    @id @default(uuid()) @map("attempt_id") @db.Uuid
+  normalizedPhone          String                    @unique @map("normalized_phone") @db.VarChar(20)
+  provisioningKeyCiphertext String                   @map("provisioning_key_ciphertext") @db.Text
+  provisioningKeyVersion   String                    @map("provisioning_key_version") @db.VarChar(16)
+  kid                      String                    @db.VarChar(64)
+  status                   RegistrationAttemptStatus
+  s1ActorId                String?                   @map("s1_actor_id") @db.Uuid
+  lastErrorCode            String?                   @map("last_error_code") @db.VarChar(64)
+  createdAt                DateTime                  @default(now()) @map("created_at")
+  updatedAt                DateTime                  @updatedAt @map("updated_at")
+  retentionUntil           DateTime                  @map("retention_until")
+
+  @@index([status, createdAt])
+  @@map("registration_attempt")
+  @@schema("s2_account")
+}
+
+/// Global single-use verification evidence. Stores hash/reference only, never raw evidence.
+model VerificationEvidenceUse {
+  evidenceHash String   @id @map("evidence_hash") @db.Char(64)
+  customerId   String   @map("customer_id") @db.Uuid
+  auditId      String   @map("audit_id") @db.Uuid
+  usedAt       DateTime @default(now()) @map("used_at")
+
+  customer Customer    @relation(fields: [customerId], references: [customerId])
+  audit    AuditRecord @relation(fields: [auditId], references: [auditId])
+
+  @@index([customerId])
+  @@map("verification_evidence_use")
   @@schema("s2_account")
 }

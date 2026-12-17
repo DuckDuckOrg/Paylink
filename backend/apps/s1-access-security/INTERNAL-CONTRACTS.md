@@ -23,11 +23,12 @@ gateway routes and are not part of `docs/api/openapi.yaml`.
   the business operation. If the S3 operation later fails, the token is not
   restored; the caller must request a new step-up challenge.
 
-Status: S3 now calls this endpoint through `StepUpGuard` for the operations
+Status: S3 calls this endpoint through `StepUpGuard` for the operations
 whose actions exist in `STEP_UP_ACTIONS`: refund approve/reject, fee-rule
-create, promotion create and promotion update. The guard reads the actor and
-session from the `x-actor-id` and `x-session-id` headers that S1's gateway sets
-from the verified principal, and the token from `X-Step-Up-Token`.
+create, promotion create and promotion update. S2 calls it through its own
+`StepUpGuard` for `CUSTOMER_VERIFY` on customer tier upgrade. Each guard reads
+the actor and session from the `x-actor-id` and `x-session-id` headers that S1's
+gateway sets from the verified principal, and the token from `X-Step-Up-Token`.
 
 `POST /support/payments/{paymentRef}/resolution` is not enforced yet.
 `StepUpAction` has no action for payment resolution, so no step-up token could
@@ -38,8 +39,8 @@ OpenAPI entry documents the gap instead of claiming enforcement.
 Downstream principal headers (`x-actor-id`, `x-actor-type`,
 `x-session-id`, `x-actor-roles`) are trusted only when they come from the S1
 gateway, which builds them from the verified session and strips client-supplied
-values. S3 must stay reachable only from the gateway/internal network; a client
-that can call S3 directly could forge those headers.
+values. S2 and S3 must stay reachable only from the gateway/internal network; a
+client that can call them directly could forge those headers.
 
 The shared service token proves possession of one secret. It does not identify
 S3 individually and is not mTLS.

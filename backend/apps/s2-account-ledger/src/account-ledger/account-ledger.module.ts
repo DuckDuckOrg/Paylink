@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@paylink/platform';
 import { AccountBlockService } from './account-block-service.service';
 import { AccountsWalletController } from './accounts-wallet.controller';
 import { AccountsWalletService } from './accounts-wallet.service';
@@ -6,11 +7,26 @@ import { BalanceProjectionRebuilder } from './balance-projection-rebuilder.servi
 import { CustomerService } from './customer-service.service';
 import { InternalAccountBlockController } from './internal-account-block.controller';
 import { InternalRefundsController } from './internal-refunds.controller';
+import { IdentityProvisioningPort } from './ports/identity-provisioning.port';
+import { S2OutboxEventRepository } from './ports/outbox-event.repository';
+import { RegistrationAttemptRepository } from './ports/registration-attempt.repository';
+import { S2AuditRepository } from './ports/registration-audit.repository';
+import { RegistrationDataRepository } from './ports/registration-data.port';
+import { RegistrationUnitOfWork } from './ports/registration-unit-of-work.port';
+import { RegistrationKeyCryptoService } from './registration-key-crypto.service';
+import { RegistrationKeyService } from './registration-key.service';
+import { FakeIdentityProvisioningAdapter } from './registration-provisioning.adapter';
+import { RegistrationService } from './registration.service';
 import {
   AccountBlockRepository,
   PrismaAccountBlockRepository,
 } from './repositories/account-block.repository';
 import { CustomerRepository, PrismaCustomerRepository } from './repositories/customer.repository';
+import { PrismaS2OutboxEventRepository } from './repositories/prisma-outbox-event.repository';
+import { PrismaRegistrationAttemptRepository } from './repositories/prisma-registration-attempt.repository';
+import { PrismaRegistrationAuditRepository } from './repositories/prisma-registration-audit.repository';
+import { PrismaRegistrationDataRepository } from './repositories/prisma-registration-data.repository';
+import { PrismaRegistrationUnitOfWork } from './repositories/prisma-registration-unit-of-work';
 import {
   PrismaWalletBalanceProjectionRepository,
   WalletBalanceProjectionRepository,
@@ -18,11 +34,22 @@ import {
 import { PrismaWalletRepository, WalletRepository } from './repositories/wallet.repository';
 import { RefundEligibilityPolicy } from './refund-eligibility-policy.service';
 import { RefundService } from './refund-service.service';
+import { StepUpModule } from './step-up/step-up.module';
 import { TopUpService } from './top-up-service.service';
 import { UpgradeTierPolicy } from './upgrade-tier-policy.service';
+import { UpgradeTierService } from './upgrade-tier.service';
 import { WalletService } from './wallet-service.service';
 
+function requiredSetting(config: ConfigService, key: string): string {
+  const value = config.get<string>(key);
+  if (!value) {
+    throw new Error(`${key} is required for S2 registration`);
+  }
+  return value;
+}
+
 @Module({
+  imports: [StepUpModule],
   controllers: [
     AccountsWalletController,
     InternalRefundsController,
@@ -40,6 +67,40 @@ import { WalletService } from './wallet-service.service';
     PrismaWalletBalanceProjectionRepository,
     { provide: AccountBlockRepository, useClass: PrismaAccountBlockRepository },
     PrismaAccountBlockRepository,
+    { provide: RegistrationAttemptRepository, useClass: PrismaRegistrationAttemptRepository },
+    { provide: RegistrationDataRepository, useClass: PrismaRegistrationDataRepository },
+    { provide: RegistrationUnitOfWork, useClass: PrismaRegistrationUnitOfWork },
+    { provide: S2AuditRepository, useClass: PrismaRegistrationAuditRepository },
+    { provide: S2OutboxEventRepository, useClass: PrismaS2OutboxEventRepository },
+    { provide: IdentityProvisioningPort, useClass: FakeIdentityProvisioningAdapter },
+    {
+      provide: RegistrationKeyService,
+      useFactory: (config: ConfigService) =>
+        new RegistrationKeyService(
+          config.get<string>('S2_REGISTRATION_HMAC_KID') ?? 'k1',
+          Buffer.from(requiredSetting(config, 'S2_REGISTRATION_HMAC_SECRET'), 'utf8'),
+        ),
+      inject: [ConfigService],
+    },
+    {
+      provide: RegistrationKeyCryptoService,
+      useFactory: (config: ConfigService) => {
+        // Current key first; older keys stay until every attempt row expires.
+        const secrets = (
+          config.get<string>('S2_REGISTRATION_KEY_ENCRYPTION_SECRETS') ??
+          requiredSetting(config, 'S2_REGISTRATION_KEY_ENCRYPTION_SECRET')
+        )
+          .split(',')
+          .map((secret) => secret.trim())
+          .filter(Boolean);
+        return new RegistrationKeyCryptoService(
+          secrets.map(RegistrationKeyCryptoService.keyFromSecret),
+        );
+      },
+      inject: [ConfigService],
+    },
+    RegistrationService,
+    UpgradeTierService,
     AccountsWalletService,
     CustomerService,
     WalletService,

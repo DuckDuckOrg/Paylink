@@ -1721,6 +1721,7 @@ components:
           REFUND_REJECT,
           ACCOUNT_BLOCK,
           ACCOUNT_UNBLOCK,
+          CUSTOMER_VERIFY,
           FEE_RULE_CREATE,
           PROMOTION_CREATE,
           PROMOTION_UPDATE,

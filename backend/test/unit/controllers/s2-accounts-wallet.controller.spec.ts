@@ -4,6 +4,7 @@ import request from 'supertest';
 import { AppModule } from '../../../apps/s2-account-ledger/src/app.module';
 import { PrismaService } from '../../../apps/s2-account-ledger/src/database/prisma.service';
 import { AccountsWalletService } from '../../../apps/s2-account-ledger/src/account-ledger/accounts-wallet.service';
+import { StepUpVerificationPort } from '../../../apps/s2-account-ledger/src/account-ledger/step-up/step-up-verification.port';
 import { buildServiceHarness } from '../../harness';
 
 const UUID = '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11';
@@ -12,6 +13,7 @@ const notImpl = (msg: string) => new NotImplementedException(msg);
 describe('F3 - AccountsWalletController', () => {
   let app: import('@nestjs/common').INestApplication;
   let svc: Record<string, jest.Mock>;
+  const stepUp = { verify: jest.fn(async () => undefined) };
 
   beforeAll(async () => {
     process.env.SERVICE_VERSION = 'test';
@@ -43,28 +45,32 @@ describe('F3 - AccountsWalletController', () => {
     const built = await buildServiceHarness({
       module: AppModule,
       prismaClass: PrismaService,
-      overrides: [{ token: AccountsWalletService, value: svc }],
+      overrides: [
+        { token: AccountsWalletService, value: svc },
+        { token: StepUpVerificationPort, value: stepUp },
+      ],
     });
     app = built.app;
+  });
+  beforeEach(() => {
+    jest.clearAllMocks();
   });
   afterAll(async () => {
     await app.close();
   });
 
-  it('POST /customers returns 501 stub problem+json', async () => {
+  it('POST /customers delegates to service', async () => {
+    svc.registerCustomer.mockResolvedValueOnce({ customerId: UUID, phone: '01000000000' });
     const res = await request(app.getHttpServer()).post('/api/v1/customers').send({
       fullName: 'A B',
       nationalId: '12345678901234',
       phone: '01000000000',
       password: 'password1',
     });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'customers.register',
-      instance: '/api/v1/customers',
-    });
+    expect(res.status).toBe(201);
+    expect(svc.registerCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({ phone: '01000000000' }),
+    );
   });
   it('POST /customers rejects invalid body', async () => {
     const res = await request(app.getHttpServer())
@@ -73,21 +79,53 @@ describe('F3 - AccountsWalletController', () => {
     expect(res.status).toBe(400);
   });
 
-  it('POST /customers/:customerId/verification returns 501 stub problem+json', async () => {
+  it('POST /customers/:customerId/verification delegates verified actor context', async () => {
+    svc.upgradeTier.mockResolvedValueOnce({ customerId: UUID, verificationTier: 'VERIFIED' });
     const res = await request(app.getHttpServer())
       .post(`/api/v1/customers/${UUID}/verification`)
+      .set({
+        'x-step-up-token': 'su_token',
+        'x-actor-id': UUID,
+        'x-session-id': 'session-1',
+      })
       .send({ nationalId: '12345678901234', evidence: 'id-photo-ref' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'customers.upgradeTier',
-      instance: `/api/v1/customers/${UUID}/verification`,
+    expect(res.status).toBe(200);
+    expect(stepUp.verify).toHaveBeenCalledWith({
+      token: 'su_token',
+      action: 'CUSTOMER_VERIFY',
+      actorId: UUID,
+      sessionId: 'session-1',
     });
+    expect(svc.upgradeTier).toHaveBeenCalledWith(
+      UUID,
+      expect.objectContaining({ evidence: 'id-photo-ref' }),
+      UUID,
+    );
+  });
+  it('POST /customers/:customerId/verification rejects a missing step-up token', async () => {
+    const res = await request(app.getHttpServer())
+      .post(`/api/v1/customers/${UUID}/verification`)
+      .set({ 'x-actor-id': UUID, 'x-session-id': 'session-1' })
+      .send({ nationalId: '12345678901234', evidence: 'id-photo-ref' });
+    expect(res.status).toBe(401);
+    expect(svc.upgradeTier).not.toHaveBeenCalled();
+  });
+  it('POST /customers/:customerId/verification rejects missing actor context', async () => {
+    const res = await request(app.getHttpServer())
+      .post(`/api/v1/customers/${UUID}/verification`)
+      .set({ 'x-step-up-token': 'su_token', 'x-session-id': 'session-1' })
+      .send({ nationalId: '12345678901234', evidence: 'id-photo-ref' });
+    expect(res.status).toBe(403);
+    expect(svc.upgradeTier).not.toHaveBeenCalled();
   });
   it('POST /customers/:customerId/verification rejects invalid body', async () => {
     const res = await request(app.getHttpServer())
       .post(`/api/v1/customers/${UUID}/verification`)
+      .set({
+        'x-step-up-token': 'su_token',
+        'x-actor-id': UUID,
+        'x-session-id': 'session-1',
+      })
       .send({ nationalId: '1' });
     expect(res.status).toBe(400);
   });
