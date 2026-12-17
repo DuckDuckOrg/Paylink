@@ -686,7 +686,8 @@ AGENT |o--o{ ACCOUNT_BLOCK : "subject of"
 PAYMENT |o--o{ ACCOUNT_BLOCK : "triggers"
 STAFF_USER |o--o{ ACCOUNT_BLOCK : "blocks / unblocks"
 STAFF_USER ||--o{ STAFF_ROLE_CHANGE : "append-only role history"
-AUDIT_RECORD |o--o{ STAFF_ROLE_CHANGE : "ROLE_CHANGED in same transaction"
+STAFF_USER ||--o{ STAFF_ROLE_CHANGE : "changed by"
+AUDIT_RECORD ||--o| STAFF_ROLE_CHANGE : "ROLE_CHANGED in same transaction"
 
 ' Wallets and ledger
 WALLET |o--|| LEDGER_ACCOUNT : "posted to"

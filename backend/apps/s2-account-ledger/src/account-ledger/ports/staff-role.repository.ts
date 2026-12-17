@@ -10,8 +10,8 @@ export interface ChangeStaffRoleInput {
 }
 
 /**
- * The only writable role port in S2. Implementations must use the scoped
- * Postgres role and the definer function; no application role writes `role`.
+ * The only writable role port in S2. Implementations must call the definer
+ * function; no application role writes `role` directly.
  */
 export abstract class StaffRoleRepository {
   abstract changeRole(input: ChangeStaffRoleInput): Promise<{ changeId: string }>;

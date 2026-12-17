@@ -183,7 +183,7 @@ model StaffRoleChange {
   newRole          StaffRole @map("new_role")
   changedByStaffId String    @map("changed_by_staff_id") @db.Uuid
   reason           String    @db.VarChar(255)
-  occurredAt       DateTime  @map("occurred_at")
+  occurredAt       DateTime  @default(now()) @map("occurred_at")
   retentionUntil   DateTime  @map("retention_until")
   auditId          String    @map("audit_id") @db.Uuid
 

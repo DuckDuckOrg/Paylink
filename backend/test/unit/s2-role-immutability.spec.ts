@@ -38,14 +38,8 @@ function fakeDatabase(options: { failAfterAudit?: boolean } = {}) {
   let projection = 'SUPPORT';
 
   const tx = {
-    $executeRaw: jest.fn(async (strings: TemplateStringsArray) => {
-      if (!strings.join('').includes('SET LOCAL ROLE "paylink_s2_role_writer"')) {
-        throw new Error('role change must run on the scoped database role');
-      }
-      return 0;
-    }),
     $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      if (!strings.join('').includes('apply_staff_role_change')) {
+      if (!strings.join('').includes('"s2_account"."apply_staff_role_change"')) {
         throw new Error('role change must run through the definer function');
       }
       const [staffId, newRole, changedByStaffId, actorLabel, reason] = values as [
@@ -136,17 +130,19 @@ describe('S2-ROLE-01 - immutable staff role assignment', () => {
     expect(sql).toContain('REVOKE ALL ON "s2_account"."staff_user" FROM paylink_s2_app');
     expect(sql).toContain('GRANT SELECT ("role") ON "s2_account"."staff_user" TO paylink_s2_app');
     expect(sql).not.toMatch(/GRANT\s+(UPDATE|DELETE)[^;]*paylink_s2_app/i);
+    expect(sql).not.toMatch(/GRANT\s+paylink_s2_role_writer\s+TO\s+paylink_s2_app/i);
+    expect(sql).toMatch(/REVOKE ALL ON FUNCTION[\s\S]*?FROM PUBLIC/);
+    expect(sql).toContain("current_user <> 'paylink_s2_role_writer'");
     expect(sql).toContain('BEFORE UPDATE OF "role" OR DELETE ON "s2_account"."staff_user"');
     expect(sql).toContain('BEFORE UPDATE OR DELETE ON "s2_account"."staff_role_change"');
   });
 
-  it('S2-ROLE-01 - appends history and updates the projection on the scoped role', async () => {
+  it('S2-ROLE-01 - appends history and updates the projection through the definer function', async () => {
     const db = fakeDatabase();
     const repository = new PrismaStaffRoleRepository(db.prisma as never);
 
     await expect(repository.changeRole(change)).resolves.toEqual({ changeId: 'change-1' });
 
-    expect(db.tx.$executeRaw).toHaveBeenCalledTimes(1);
     expect(db.tx.staffUser.update).not.toHaveBeenCalled();
     expect(db.history).toHaveLength(1);
     expect(db.history[0]).toMatchObject({

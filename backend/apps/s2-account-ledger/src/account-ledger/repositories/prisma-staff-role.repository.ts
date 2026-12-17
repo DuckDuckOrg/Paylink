@@ -5,8 +5,9 @@ import type { StaffRoleChange } from '../entities/staff-role-change.entity';
 import { ChangeStaffRoleInput, StaffRoleRepository } from '../ports/staff-role.repository';
 
 /**
- * Uses the S2 definer function on a scoped role. The application never issues
- * `UPDATE ... SET role` or `DELETE` for a staff record.
+ * Uses the S2 definer function. The application never issues
+ * `UPDATE ... SET role` or `DELETE` for a staff record; the function owner
+ * performs the write.
  */
 @Injectable()
 export class PrismaStaffRoleRepository extends StaffRoleRepository {
@@ -16,9 +17,8 @@ export class PrismaStaffRoleRepository extends StaffRoleRepository {
 
   changeRole(input: ChangeStaffRoleInput): Promise<{ changeId: string }> {
     return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SET LOCAL ROLE "paylink_s2_role_writer"`;
       const rows = await tx.$queryRaw<Array<{ change_id: string }>>`
-        SELECT "apply_staff_role_change"(
+        SELECT "s2_account"."apply_staff_role_change"(
           ${input.staffId}::uuid,
           ${input.newRole}::"s2_account"."StaffRole",
           ${input.changedByStaffId}::uuid,

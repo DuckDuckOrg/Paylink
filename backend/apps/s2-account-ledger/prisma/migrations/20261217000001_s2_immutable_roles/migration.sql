@@ -2,11 +2,20 @@
 -- The application role cannot update the role column or delete staff rows;
 -- the scoped writer acts only through the definer function below.
 
-CREATE ROLE paylink_s2_app NOLOGIN;
-CREATE ROLE paylink_s2_role_writer NOLOGIN;
+-- Roles are cluster-wide, so replaying this migration (shadow database, fresh
+-- test database) must not fail on roles created by an earlier run.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'paylink_s2_app') THEN
+        CREATE ROLE paylink_s2_app NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'paylink_s2_role_writer') THEN
+        CREATE ROLE paylink_s2_role_writer NOLOGIN;
+    END IF;
+END
+$$;
 
 GRANT USAGE ON SCHEMA "s2_account" TO paylink_s2_app, paylink_s2_role_writer;
-GRANT paylink_s2_role_writer TO paylink_s2_app;
 
 CREATE TABLE "s2_account"."staff_role_change" (
     "change_id" UUID NOT NULL,
@@ -63,7 +72,7 @@ BEGIN
     END IF;
 
     IF NEW."role" IS DISTINCT FROM OLD."role"
-       AND current_setting('s2_account.role_change', true) IS DISTINCT FROM '1' THEN
+       AND current_user <> 'paylink_s2_role_writer' THEN
         RAISE EXCEPTION 'role is immutable; use s2_account.apply_staff_role_change'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
@@ -129,11 +138,9 @@ BEGIN
         p_changed_by_staff_id, p_reason, v_now, v_now + INTERVAL '7 years', v_audit_id
     );
 
-    PERFORM set_config('s2_account.role_change', '1', true);
     UPDATE "s2_account"."staff_user"
     SET "role" = p_new_role
     WHERE "staff_id" = p_staff_id;
-    PERFORM set_config('s2_account.role_change', '', true);
 
     RETURN v_change_id;
 END;
@@ -150,6 +157,9 @@ GRANT SELECT ("staff_id", "email", "full_name", "account_status", "created_at")
     ON "s2_account"."staff_user" TO paylink_s2_app;
 GRANT SELECT ("role") ON "s2_account"."staff_user" TO paylink_s2_app;
 GRANT SELECT ON "s2_account"."staff_role_change" TO paylink_s2_app;
+REVOKE ALL ON FUNCTION "s2_account"."apply_staff_role_change"(
+    UUID, "s2_account"."StaffRole", UUID, VARCHAR(80), VARCHAR(255)
+) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "s2_account"."apply_staff_role_change"(
     UUID, "s2_account"."StaffRole", UUID, VARCHAR(80), VARCHAR(255)
 ) TO paylink_s2_app;
