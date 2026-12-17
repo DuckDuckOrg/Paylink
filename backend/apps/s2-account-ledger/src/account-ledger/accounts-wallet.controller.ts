@@ -71,20 +71,25 @@ export class AccountsWalletController {
   }
 
   @Post('accounts/:accountId/block')
-  @HttpCode(200)
+  @RequireStepUp('ACCOUNT_BLOCK')
   blockAccount(
-    @Param('accountId') accountId: string,
+    @Param('accountId', new ParseUUIDPipe()) accountId: string,
     @Body() body: BlockAccountRequestDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Headers() headers: HeaderMap,
   ): Promise<unknown> {
-    return this.accounts.blockAccount(accountId, body);
+    return this.accounts.blockAccount(accountId, body, idempotencyKey, actorFromHeaders(headers));
   }
 
   @Post('accounts/:accountId/unblock')
   @HttpCode(200)
+  @RequireStepUp('ACCOUNT_UNBLOCK')
   unblockAccount(
-    @Param('accountId') accountId: string,
+    @Param('accountId', new ParseUUIDPipe()) accountId: string,
     @Body() body: UnblockAccountRequestDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Headers() headers: HeaderMap,
   ): Promise<unknown> {
-    return this.accounts.unblockAccount(accountId, body);
+    return this.accounts.unblockAccount(accountId, body, idempotencyKey, actorFromHeaders(headers));
   }
 }

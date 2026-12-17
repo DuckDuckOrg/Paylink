@@ -186,28 +186,66 @@ describe('F3 - AccountsWalletController', () => {
     expect(res.status).toBe(400);
   });
 
-  it('POST /accounts/:accountId/block returns 501 stub problem+json', async () => {
+  const supportHeaders = {
+    'x-step-up-token': 'su_token',
+    'x-actor-id': UUID,
+    'x-actor-type': 'STAFF',
+    'x-actor-roles': 'SUPPORT',
+    'x-session-id': 'session-1',
+  };
+
+  it('POST /accounts/:accountId/block delegates with step-up and idempotency', async () => {
+    svc.blockAccount.mockResolvedValueOnce({ blockId: UUID, active: true });
     const res = await request(app.getHttpServer())
       .post(`/api/v1/accounts/${UUID}/block`)
+      .set({ ...supportHeaders, 'idempotency-key': 'key-1' })
       .send({ subjectType: 'CUSTOMER', reasonCode: 'FRAUD', reasonText: 'fraud suspected' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'accounts.block',
-      instance: `/api/v1/accounts/${UUID}/block`,
+    expect(res.status).toBe(201);
+    expect(stepUp.verify).toHaveBeenCalledWith({
+      token: 'su_token',
+      action: 'ACCOUNT_BLOCK',
+      actorId: UUID,
+      sessionId: 'session-1',
     });
+    expect(svc.blockAccount).toHaveBeenCalledWith(
+      UUID,
+      expect.objectContaining({
+        subjectType: 'CUSTOMER',
+        reasonCode: 'FRAUD',
+        reasonText: 'fraud suspected',
+      }),
+      'key-1',
+      expect.objectContaining({ actorId: UUID, actorType: 'STAFF' }),
+    );
   });
-  it('POST /accounts/:accountId/unblock returns 501 stub problem+json', async () => {
+
+  it('POST /accounts/:accountId/block requires a step-up token', async () => {
+    const res = await request(app.getHttpServer())
+      .post(`/api/v1/accounts/${UUID}/block`)
+      .set({ 'x-actor-id': UUID, 'x-session-id': 'session-1' })
+      .send({ subjectType: 'CUSTOMER', reasonCode: 'FRAUD', reasonText: 'fraud suspected' });
+    expect(res.status).toBe(401);
+    expect(svc.blockAccount).not.toHaveBeenCalled();
+  });
+
+  it('POST /accounts/:accountId/unblock delegates with step-up and idempotency', async () => {
+    svc.unblockAccount.mockResolvedValueOnce({ blockId: UUID, active: false });
     const res = await request(app.getHttpServer())
       .post(`/api/v1/accounts/${UUID}/unblock`)
+      .set({ ...supportHeaders, 'idempotency-key': 'key-2' })
       .send({ reasonText: 'issue resolved' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'accounts.unblock',
-      instance: `/api/v1/accounts/${UUID}/unblock`,
+    expect(res.status).toBe(200);
+    expect(stepUp.verify).toHaveBeenCalledWith({
+      token: 'su_token',
+      action: 'ACCOUNT_UNBLOCK',
+      actorId: UUID,
+      sessionId: 'session-1',
     });
+    expect(svc.unblockAccount).toHaveBeenCalledWith(
+      UUID,
+      expect.objectContaining({ reasonText: 'issue resolved' }),
+      'key-2',
+      expect.objectContaining({ actorId: UUID, actorType: 'STAFF' }),
+    );
   });
 });

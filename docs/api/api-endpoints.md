@@ -462,7 +462,7 @@ FR-21. Support only, with reason and optional expiry.
 }
 ```
 
-`201` with `blockId`, `active`, `blockedUntil`. Durable in PostgreSQL (`s2_account`). Revokes active sessions. Errors: `400`, `403`, `404`, `409` (already blocked), `401 STEP_UP_REQUIRED`.
+`201` with `blockId`, `active`, `blockedUntil`. Durable in PostgreSQL (`s2_account`); payment checks read the block state. Errors: `400`, `403`, `404`, `409` (already blocked), `401 STEP_UP_REQUIRED`.
 
 #### 14. `POST /accounts/{accountId}/unblock`
 
@@ -1083,9 +1083,12 @@ FR-26. Query: `businessDate`, `billerId`, `status`, `limit`, `cursor`.
       "generatedAt": "2026-12-04T02:00:00Z"
     }
   ],
-  "nextCursor": null
+  "nextCursor": null,
+  "total": 1
 }
 ```
+
+`total` is the number of runs matching the filters before the cursor is applied. It stays the same on later pages.
 
 #### 40. `GET /reconciliation/reports/{runId}`
 
@@ -1106,9 +1109,12 @@ FR-26. Query: `runId`, `status`, `type`, `paymentRef`, `limit`, `cursor`.
       "detectedAt": "2026-12-04T02:00:00Z"
     }
   ],
-  "nextCursor": null
+  "nextCursor": null,
+  "total": 1
 }
 ```
+
+`total` is the number of discrepancies matching the filters before the cursor is applied. `paymentRef` is `null` when the discrepancy has no matching PayLink payment reference.
 
 Types: `MISSING`, `AMOUNT_MISMATCH`, `STATUS_MISMATCH`, `STALE_SUCCESS`, `LATE_CAPTURE`. A stale success after a released Failed payment always becomes a discrepancy, never a settlement. This endpoint is read-only; resolution is recorded by support through the audit trail.
 
@@ -1130,6 +1136,8 @@ FR-28. Query: `date` (required, Cairo business day), `billerId` (optional).
 {
   "businessDate": "2026-12-03",
   "billerId": null,
+  "asOf": "2026-12-03T18:00:05.000Z",
+  "lagSeconds": 5,
   "paymentCount": 1240,
   "paymentAmountEgp": "184230.50",
   "feeEgp": "3102.75",
@@ -1139,7 +1147,7 @@ FR-28. Query: `date` (required, Cairo business day), `billerId` (optional).
 }
 ```
 
-Read-only aggregate. Errors: `400` (bad date), `403`.
+Read-only aggregate. `asOf` is the newest projection write time for the selected records and `lagSeconds` is that projection's ingestion delay; both are `null` on an empty day. Payment metrics come from `COMPLETED` projection snapshots and failure metrics from `FAILED`/`REJECTED` ones. Errors: `400` (bad date), `403`.
 
 ---
 

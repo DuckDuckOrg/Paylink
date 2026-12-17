@@ -100,10 +100,10 @@ Rules:
 - Parameters: path:accountId, header:X-Step-Up-Token, header:Idempotency-Key
 - Success: `201` - Account blocked.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: SUPPORT actor only, from trusted gateway headers; `subjectType` is CUSTOMER or AGENT and the account must exist; step-up action `ACCOUNT_BLOCK` is verified before the handler; `Idempotency-Key` is required; account status becomes BLOCKED in the same local transaction as the block row and audit record. Session revocation is a cross-service follow-up, not part of this slice.
+- Side effects / transaction: one S2 local transaction: claim the scoped idempotency row, create AccountBlock + AuditRecord (`ACCOUNT_BLOCK`) and set the customer/agent status BLOCKED, then complete the idempotency row with the 201 view. There is no external call.
+- Idempotency: scoped by `(STAFF actor, endpoint, key)` for 7 years. Same key and payload replays the stored view; same key with a different payload is 409; an already-active block on a first attempt is 409 (no CONFLICT row stored).
+- Example: `POST /api/v1/accounts/{accountId}/block` with `X-Step-Up-Token`, `Idempotency-Key` and `{"subjectType":"CUSTOMER","reasonCode":"FRAUD_REVIEW","reasonText":"Customer reported unauthorized activity.","blockedUntil":"2026-12-05T18:00:00Z"}` returns 201 `{"blockId":"...","active":true,"blockedUntil":"2026-12-05T18:00:00.000Z"}`.
 
 ## S2-WALLET-07 - unblockAccount
 
@@ -115,10 +115,10 @@ Rules:
 - Parameters: path:accountId, header:X-Step-Up-Token, header:Idempotency-Key
 - Success: `200` - Account unblocked.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: SUPPORT actor only, from trusted gateway headers; step-up action `ACCOUNT_UNBLOCK` is verified; `Idempotency-Key` required; the account id is resolved to CUSTOMER then AGENT; 404 when the account or its block history is absent; with no active block the last block is returned inactive (idempotent).
+- Side effects / transaction: one S2 local transaction: claim idempotency, deactivate the active AccountBlock, write AuditRecord (`ACCOUNT_UNBLOCK`), restore owner status ACTIVE only when no active block remains, complete idempotency with the 200 view.
+- Idempotency: same scoped key rules as S2-WALLET-06. A repeated unblock after success replays the stored view.
+- Example: `POST /api/v1/accounts/{accountId}/unblock` with `X-Step-Up-Token`, `Idempotency-Key` and `{"reasonText":"Review completed, no fraud found."}` returns 200 `{"blockId":"...","active":false,"blockedUntil":null}`.
 
 ## S2-AUDIT-01 - searchAuditRecords
 
@@ -159,7 +159,7 @@ Rules:
 | S2-WALLET-03 | FR-3, FR-5   | getWalletBalance   | backend/test/unit/s2-wallet-read.spec.ts | implemented |
 | S2-WALLET-04 | FR-3         | getWalletHistory    | backend/test/unit/s2-wallet-read.spec.ts | implemented |
 | S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | backend/test/unit/s2-topup.spec.ts        | implemented |
-| S2-WALLET-06 | FR-21, FR-25 | blockAccount       | -                                         | stub        |
-| S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | -                                         | stub        |
+| S2-WALLET-06 | FR-21, FR-25 | blockAccount       | backend/test/unit/s2-account-block-routes.spec.ts | implemented |
+| S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | backend/test/unit/s2-account-block-routes.spec.ts | implemented |
 | S2-AUDIT-01  | FR-25        | searchAuditRecords | -                                         | stub        |
 | S2-AUDIT-02  | FR-25        | getAuditRecord     | -                                         | stub        |
