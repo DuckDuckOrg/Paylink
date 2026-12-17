@@ -56,7 +56,7 @@ class FakeRepository extends OtpNotificationRepository {
   terminal = true;
   readonly sent: OtpClaim[] = [];
   readonly failed: Array<{ claim: OtpClaim; errorCode: string }> = [];
-  readonly skipped: Array<{ eventId: string; reason: string }> = [];
+  readonly skipped: Array<{ eventId: string; reason: string; ownerId?: string }> = [];
   readonly deadLetters: Array<{
     consumer: string;
     topic: string;
@@ -64,9 +64,17 @@ class FakeRepository extends OtpNotificationRepository {
     reason: string;
   }> = [];
   readonly begins: string[] = [];
+  readonly owners: Array<string | undefined> = [];
 
-  async begin(eventId: string): Promise<OtpClaimResult> {
+  async begin(
+    eventId: string,
+    _consumer?: string,
+    _channel?: string,
+    _maxAttempts?: number,
+    ownerId?: string,
+  ): Promise<OtpClaimResult> {
     this.begins.push(eventId);
+    this.owners.push(ownerId);
     if (this.beginResult.state === 'attempt') {
       this.beginResult.claim.eventId = eventId;
     }
@@ -87,8 +95,9 @@ class FakeRepository extends OtpNotificationRepository {
     _consumer: string,
     _channel: string,
     reason: string,
+    ownerId?: string,
   ): Promise<void> {
-    this.skipped.push({ eventId, reason });
+    this.skipped.push({ eventId, reason, ownerId });
   }
 
   async recordDeadLetter(input: {
@@ -180,6 +189,7 @@ describe('S6 OTP notification consumer', () => {
       idempotencyKey: `${event.eventId}:SMS`,
     });
     expect(repository.sent).toHaveLength(1);
+    expect(repository.owners).toEqual([event.actorId]);
   });
 
   it('deduplicates a redelivered event by event id', async () => {
@@ -197,7 +207,9 @@ describe('S6 OTP notification consumer', () => {
     await consumer.deliver(message(event));
 
     expect(gateway.sent).toEqual([]);
-    expect(repository.skipped).toEqual([{ eventId: event.eventId, reason: 'EXPIRED' }]);
+    expect(repository.skipped).toEqual([
+      { eventId: event.eventId, reason: 'EXPIRED', ownerId: event.actorId },
+    ]);
   });
 
   it('rejects an unsupported schema version without throwing', async () => {

@@ -116,6 +116,7 @@ export class FakeReconciliationRunRepository extends ReconciliationRunRepository
   readonly rows: ReconciliationRun[] = [];
   readonly settlements = new Map<string, SettlementRecord>();
   readonly discrepancyCounts = new Map<string, number>();
+  readonly audits: Array<{ action: string; entityId: string; reason: string }> = [];
   lastQuery?: ReconciliationRunQuery;
   lastCount?: ReconciliationRunFilter;
 
@@ -203,6 +204,39 @@ export class FakeReconciliationRunRepository extends ReconciliationRunRepository
       completedAt: null,
     } as ReconciliationRun;
     this.rows.push(run);
+    return run;
+  }
+
+  async startWithAudit(
+    data: Prisma.ReconciliationRunCreateInput,
+    reason: string,
+  ): Promise<ReconciliationRun> {
+    const run = await this.create(data);
+    this.audits.push({
+      action: 'RECONCILIATION_RUN_STARTED',
+      entityId: run.runId,
+      reason,
+    });
+    return run;
+  }
+
+  async finishWithAudit(
+    runId: string,
+    status: 'COMPLETED' | 'FAILED',
+    reason: string,
+  ): Promise<ReconciliationRun> {
+    const run = this.rows.find((row) => row.runId === runId);
+    if (!run) throw new Error(`run ${runId} not found`);
+    if (run.status === 'RUNNING') {
+      run.status = status;
+      run.completedAt = new Date();
+      this.audits.push({
+        action:
+          status === 'COMPLETED' ? 'RECONCILIATION_RUN_COMPLETED' : 'RECONCILIATION_RUN_FAILED',
+        entityId: runId,
+        reason,
+      });
+    }
     return run;
   }
 

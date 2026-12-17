@@ -475,6 +475,7 @@ describeDb('S7 reconciliation reads on Postgres', () => {
       content,
     };
     let settlementRecordId: string | undefined;
+    let runId: string | undefined;
 
     try {
       await prisma.reconProjection.createMany({
@@ -520,7 +521,23 @@ describeDb('S7 reconciliation reads on Postgres', () => {
       expect(await lines.countByRecord(settlementRecordId)).toBe(2);
 
       const run = await engine.reconcile(businessDate, billerId);
+      runId = run.runId;
       expect(run.status).toBe('COMPLETED');
+      const audits = await prisma.auditRecord.findMany({
+        where: { entityId: run.runId },
+        orderBy: { occurredAt: 'asc' },
+      });
+      expect(audits.map((audit) => audit.action)).toEqual([
+        'RECONCILIATION_RUN_STARTED',
+        'RECONCILIATION_RUN_COMPLETED',
+      ]);
+      expect(audits[0]).toMatchObject({
+        actorType: 'SYSTEM',
+        entityType: 'ReconciliationRun',
+      });
+      expect(audits[0].retentionUntil.getUTCFullYear()).toBe(
+        audits[0].occurredAt.getUTCFullYear() + 7,
+      );
       const found = await prisma.reconciliationDiscrepancy.findMany({
         where: { runId: run.runId },
       });
@@ -534,6 +551,7 @@ describeDb('S7 reconciliation reads on Postgres', () => {
       const again = await engine.reconcile(businessDate, billerId);
       expect(again.runId).toBe(run.runId);
       expect(await prisma.reconciliationRun.count({ where: { billerId } })).toBe(1);
+      expect(await prisma.auditRecord.count({ where: { entityId: run.runId } })).toBe(2);
 
       const reimported = await importer.importFile(file);
       expect(reimported.created).toBe(false);
@@ -541,6 +559,9 @@ describeDb('S7 reconciliation reads on Postgres', () => {
     } finally {
       if (settlementRecordId) {
         await prisma.settlementLine.deleteMany({ where: { settlementRecordId } });
+      }
+      if (runId) {
+        await prisma.auditRecord.deleteMany({ where: { entityId: runId } });
       }
       await prisma.reconciliationDiscrepancy.deleteMany({ where: { billerId } });
       await prisma.reconciliationRun.deleteMany({ where: { billerId } });

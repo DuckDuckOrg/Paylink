@@ -125,7 +125,7 @@ Rules:
 
 ## S6 notification
 
-- [ ] **S6-1 `feat(s6): implement notification list and detail`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/30))
+- [x] **S6-1 `feat(s6): implement notification list and detail`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/30))
   - SPEC `S6-NOTIFY-01`, `S6-NOTIFY-02`. Done when deliveries are redacted
     and paginated.
 

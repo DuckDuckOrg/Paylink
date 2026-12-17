@@ -45,7 +45,8 @@ describeDb('S6 OTP notification ledger on Postgres', () => {
 
   it('claims one attempt, then records SENT plus the processed event', async () => {
     const id = eventId();
-    const first = await repository.begin(id, OTP_CONSUMER, 'SMS', 4);
+    const ownerId = randomUUID();
+    const first = await repository.begin(id, OTP_CONSUMER, 'SMS', 4, ownerId);
     expect(first.state).toBe('attempt');
     if (first.state !== 'attempt') return;
 
@@ -55,6 +56,7 @@ describeDb('S6 OTP notification ledger on Postgres', () => {
       where: { notificationId: first.claim.notificationId },
     });
     expect(task.status).toBe('SENT');
+    expect(task.ownerId).toBe(ownerId);
     expect(task.deliveredAt).toEqual(expect.any(Date));
     expect(
       await prisma.processedEvent.findUnique({
@@ -67,14 +69,17 @@ describeDb('S6 OTP notification ledger on Postgres', () => {
       }),
     ).toBe(1);
 
-    await expect(repository.begin(id, OTP_CONSUMER, 'SMS', 4)).resolves.toEqual({ state: 'done' });
+    await expect(repository.begin(id, OTP_CONSUMER, 'SMS', 4, ownerId)).resolves.toEqual({
+      state: 'done',
+    });
   });
 
   it('lets exactly one concurrent worker claim an event', async () => {
     const id = eventId();
+    const ownerId = randomUUID();
     const results = await Promise.all([
-      repository.begin(id, OTP_CONSUMER, 'SMS', 4),
-      repository.begin(id, OTP_CONSUMER, 'SMS', 4),
+      repository.begin(id, OTP_CONSUMER, 'SMS', 4, ownerId),
+      repository.begin(id, OTP_CONSUMER, 'SMS', 4, ownerId),
     ]);
 
     expect(results.filter((result) => result.state === 'attempt')).toHaveLength(1);
@@ -86,14 +91,15 @@ describeDb('S6 OTP notification ledger on Postgres', () => {
 
   it('reaches a terminal UNDELIVERED state after the attempt budget', async () => {
     const id = eventId();
-    const claim = await repository.begin(id, OTP_CONSUMER, 'SMS', 1);
+    const ownerId = randomUUID();
+    const claim = await repository.begin(id, OTP_CONSUMER, 'SMS', 1, ownerId);
     expect(claim.state).toBe('attempt');
     if (claim.state !== 'attempt') return;
     await expect(repository.markFailed(claim.claim, 'PROVIDER_ERROR')).resolves.toEqual({
       terminal: true,
     });
 
-    await expect(repository.begin(id, OTP_CONSUMER, 'SMS', 1)).resolves.toEqual({
+    await expect(repository.begin(id, OTP_CONSUMER, 'SMS', 1, ownerId)).resolves.toEqual({
       state: 'done',
     });
     const task = await prisma.notificationTask.findUniqueOrThrow({
@@ -119,12 +125,14 @@ describeDb('S6 OTP notification ledger on Postgres', () => {
 
   it('records an expired event as skipped without a send', async () => {
     const id = eventId();
-    await repository.markSkipped(id, OTP_CONSUMER, 'SMS', 'EXPIRED');
+    const ownerId = randomUUID();
+    await repository.markSkipped(id, OTP_CONSUMER, 'SMS', 'EXPIRED', ownerId);
 
     const task = await prisma.notificationTask.findUniqueOrThrow({
       where: { dedupKey: `otp:${id}:SMS` },
     });
     expect(task.status).toBe('UNDELIVERED');
+    expect(task.ownerId).toBe(ownerId);
     expect(
       await prisma.processedEvent.findUnique({
         where: { eventId_consumer: { eventId: id, consumer: OTP_CONSUMER } },
