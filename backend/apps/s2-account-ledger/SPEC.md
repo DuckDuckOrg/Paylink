@@ -169,15 +169,14 @@ Rules:
 
 ## Traceability
 
-| SPEC id      | FR           | operationId        | Test file                                                                                             | Status      |
-| ------------ | ------------ | ------------------ | ----------------------------------------------------------------------------------------------------- | ----------- |
-| S2-WALLET-01 | FR-1         | registerCustomer   | backend/test/unit/s2-registration.spec.ts                                                             | implemented |
-| S2-WALLET-02 | FR-2         | upgradeTier        | backend/test/unit/s2-registration.spec.ts                                                             | implemented |
-| S2-WALLET-03 | FR-3, FR-5   | getWalletBalance   | backend/test/unit/s2-wallet-read.spec.ts                                                              | implemented |
-| S2-WALLET-04 | FR-3         | getWalletHistory   | backend/test/unit/s2-wallet-read.spec.ts                                                              | implemented |
-| S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | backend/test/unit/s2-topup.spec.ts                                                                    | implemented |
-| S2-WALLET-06 | FR-21, FR-25 | blockAccount       | backend/test/unit/s2-account-block-routes.spec.ts                                                     | implemented |
-| S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | backend/test/unit/s2-account-block-routes.spec.ts                                                     | implemented |
-| S2-AUDIT-01  | FR-25        | searchAuditRecords | backend/test/unit/s2-audit-trail.spec.ts                                                              | implemented |
-| S2-AUDIT-02  | FR-25        | getAuditRecord     | backend/test/unit/s2-audit-trail.spec.ts                                                              | implemented |
-| S2-ROLE-01   | FR-29        | -                  | backend/test/unit/s2-role-immutability.spec.ts, backend/test/integration/s2-role-immutability.spec.ts | implemented |
+| SPEC id      | FR           | operationId        | Test file                                         | Status      |
+| ------------ | ------------ | ------------------ | ------------------------------------------------- | ----------- |
+| S2-WALLET-01 | FR-1         | registerCustomer   | backend/test/unit/s2-registration.spec.ts         | implemented |
+| S2-WALLET-02 | FR-2         | upgradeTier        | backend/test/unit/s2-registration.spec.ts         | implemented |
+| S2-WALLET-03 | FR-3, FR-5   | getWalletBalance   | backend/test/unit/s2-wallet-read.spec.ts          | implemented |
+| S2-WALLET-04 | FR-3         | getWalletHistory   | backend/test/unit/s2-wallet-read.spec.ts          | implemented |
+| S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | backend/test/unit/s2-topup.spec.ts                | implemented |
+| S2-WALLET-06 | FR-21, FR-25 | blockAccount       | backend/test/unit/s2-account-block-routes.spec.ts | implemented |
+| S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | backend/test/unit/s2-account-block-routes.spec.ts | implemented |
+| S2-AUDIT-01  | FR-25        | searchAuditRecords | backend/test/unit/s2-audit-trail.spec.ts          | implemented |
+| S2-AUDIT-02  | FR-25        | getAuditRecord     | backend/test/unit/s2-audit-trail.spec.ts          | implemented |
