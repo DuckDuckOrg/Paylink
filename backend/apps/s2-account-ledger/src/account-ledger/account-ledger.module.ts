@@ -17,6 +17,7 @@ import { RegistrationAttemptRepository } from './ports/registration-attempt.repo
 import { S2AuditRepository } from './ports/registration-audit.repository';
 import { RegistrationDataRepository } from './ports/registration-data.port';
 import { RegistrationUnitOfWork } from './ports/registration-unit-of-work.port';
+import { StaffRoleRepository } from './ports/staff-role.repository';
 import { TopUpRepository } from './ports/top-up.repository';
 import { RegistrationKeyCryptoService } from './registration-key-crypto.service';
 import { RegistrationKeyService } from './registration-key.service';
@@ -34,6 +35,7 @@ import { PrismaRegistrationAttemptRepository } from './repositories/prisma-regis
 import { PrismaRegistrationAuditRepository } from './repositories/prisma-registration-audit.repository';
 import { PrismaRegistrationDataRepository } from './repositories/prisma-registration-data.repository';
 import { PrismaRegistrationUnitOfWork } from './repositories/prisma-registration-unit-of-work';
+import { PrismaStaffRoleRepository } from './repositories/prisma-staff-role.repository';
 import { PrismaTopUpRepository } from './repositories/prisma-top-up.repository';
 import {
   PrismaWalletBalanceProjectionRepository,
@@ -75,6 +77,8 @@ function requiredSetting(config: ConfigService, key: string): string {
     PrismaWalletBalanceProjectionRepository,
     { provide: AccountBlockRepository, useClass: PrismaAccountBlockRepository },
     PrismaAccountBlockRepository,
+    { provide: StaffRoleRepository, useClass: PrismaStaffRoleRepository },
+    PrismaStaffRoleRepository,
     { provide: RegistrationAttemptRepository, useClass: PrismaRegistrationAttemptRepository },
     { provide: RegistrationDataRepository, useClass: PrismaRegistrationDataRepository },
     { provide: RegistrationUnitOfWork, useClass: PrismaRegistrationUnitOfWork },
@@ -128,6 +132,7 @@ function requiredSetting(config: ConfigService, key: string): string {
     WalletRepository,
     WalletBalanceProjectionRepository,
     AccountBlockRepository,
+    StaffRoleRepository,
   ],
 })
 export class AccountLedgerModule {}

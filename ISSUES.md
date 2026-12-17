@@ -34,11 +34,12 @@ Rules:
   - testing module plus one spec per controller.
     Done when all 44 routes have at least two tests.
     Tests: harness spec booting each service.
-- [ ] **F4 `feat(db): immutable role records with scoped database roles`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/10))
+- [x] **F4 `feat(db): immutable role records with scoped database roles`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/10))
   - scoped Postgres roles, column privileges or trigger, append-only history,
     audit in the same transaction.
     Done when an update attempt fails and history shows the change.
     Tests: update rejected, history appended, audit written atomically.
+    SPEC S2-ROLE-01.
 - [ ] **F5 `feat(platform): cross-service HTTP adapters`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/11))
   - timeout, bounded retry, circuit breaker; fakes in tests.
     Done when S3→S4→S2 runs against a fake server.

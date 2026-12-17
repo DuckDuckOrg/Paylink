@@ -60,6 +60,16 @@ this order, first match wins: `.env.<NODE_ENV>.local`, `.env.local`,
 `backend/apps/<service>` therefore picks up both its own and the backend file.
 Portainer is optional and off by default: `docker compose --profile tools up -d portainer`.
 
+### S2 database roles
+
+The S2 role migration creates `paylink_s2_app` and `paylink_s2_role_writer`
+(both `NOLOGIN`). A deployed S2 connection must be a login role that is a member
+of `paylink_s2_app`; it must not own S2 tables and must not be a member of
+`paylink_s2_role_writer`. The migration job needs `CREATEROLE` (or superuser) the
+first time the roles are created. Compose keeps the shared `paylink` superuser
+URL for local work, so the grant boundary is only enforced when deployment uses
+the scoped login.
+
 ## Build and run one service
 
 Each service Dockerfile has the targets `build`, `production-deps`, `runtime`,
