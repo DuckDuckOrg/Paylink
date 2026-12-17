@@ -4,6 +4,7 @@ import request from 'supertest';
 import { AppModule } from '../../../apps/s3-payment-orchestration/src/app.module';
 import { PrismaService } from '../../../apps/s3-payment-orchestration/src/database/prisma.service';
 import { FeesCommissionsService } from '../../../apps/s3-payment-orchestration/src/fees-commissions/fees-commissions.service';
+import { StepUpVerificationPort } from '../../../apps/s3-payment-orchestration/src/step-up/step-up-verification.port';
 import { buildServiceHarness } from '../../harness';
 
 const FEE_RULE = {
@@ -20,6 +21,11 @@ const PROMO = {
   feeOverrideEgp: '10.00',
 };
 const notImpl = (msg: string) => new NotImplementedException(msg);
+const STEP_UP_HEADERS = {
+  'x-step-up-token': 'su_test',
+  'x-actor-id': '00000000-0000-4000-8000-000000000001',
+  'x-session-id': '00000000-0000-4000-8000-000000000002',
+};
 
 describe('F3 - FeesCommissionsController', () => {
   let app: import('@nestjs/common').INestApplication;
@@ -49,7 +55,13 @@ describe('F3 - FeesCommissionsController', () => {
     const built = await buildServiceHarness({
       module: AppModule,
       prismaClass: PrismaService,
-      overrides: [{ token: FeesCommissionsService, value: svc }],
+      overrides: [
+        { token: FeesCommissionsService, value: svc },
+        {
+          token: StepUpVerificationPort,
+          value: { verify: jest.fn(async () => undefined) },
+        },
+      ],
     });
     app = built.app;
   });
@@ -79,13 +91,17 @@ describe('F3 - FeesCommissionsController', () => {
   });
 
   it('POST /admin/fee-rules returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).post('/api/v1/admin/fee-rules').send(FEE_RULE);
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/admin/fee-rules')
+      .set(STEP_UP_HEADERS)
+      .send(FEE_RULE);
     expect(res.status).toBe(501);
     expect(res.body).toMatchObject({ status: 501, code: 'NOT_IMPLEMENTED', detail: 'fees.create' });
   });
   it('POST /admin/fee-rules rejects invalid body', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/admin/fee-rules')
+      .set(STEP_UP_HEADERS)
       .send({ serviceType: 'ELECTRICITY' });
     expect(res.status).toBe(400);
   });
@@ -108,7 +124,10 @@ describe('F3 - FeesCommissionsController', () => {
   });
 
   it('POST /admin/promotions returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).post('/api/v1/admin/promotions').send(PROMO);
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/admin/promotions')
+      .set(STEP_UP_HEADERS)
+      .send(PROMO);
     expect(res.status).toBe(501);
     expect(res.body).toMatchObject({
       status: 501,
@@ -119,6 +138,7 @@ describe('F3 - FeesCommissionsController', () => {
   it('POST /admin/promotions rejects invalid body', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/admin/promotions')
+      .set(STEP_UP_HEADERS)
       .send({ code: 'X' });
     expect(res.status).toBe(400);
   });
@@ -126,6 +146,7 @@ describe('F3 - FeesCommissionsController', () => {
   it('PATCH /admin/promotions/:promotionId returns 501 stub problem+json', async () => {
     const res = await request(app.getHttpServer())
       .patch('/api/v1/admin/promotions/p1')
+      .set(STEP_UP_HEADERS)
       .send({ status: 'DISABLED' });
     expect(res.status).toBe(501);
     expect(res.body).toMatchObject({
@@ -139,6 +160,7 @@ describe('F3 - FeesCommissionsController', () => {
     svc.updatePromotion.mockResolvedValueOnce({ id: 'p1' });
     const res = await request(app.getHttpServer())
       .patch('/api/v1/admin/promotions/p1')
+      .set(STEP_UP_HEADERS)
       .send({ status: 'DISABLED' });
     expect(res.status).toBe(200);
     expect(svc.updatePromotion).toHaveBeenCalledWith(
