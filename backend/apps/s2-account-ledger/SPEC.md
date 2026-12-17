@@ -130,10 +130,10 @@ Rules:
 - Parameters: query:actorType, query:actorId, query:action, query:entityType, query:entityId, query:paymentRef, query:from, query:to, query:limit, query:cursor
 - Success: `200` - Paginated audit records.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: SUPPORT or AUDITOR role only; read-only and append-only (no create/update/delete route); newest first by `occurred_at` then `audit_id`; `from`/`to` filter `occurred_at` and `from > to` is 400; opaque cursor is base64url of the last `auditId`; invalid cursor is 400; limit 1..100 (default 25); PII is redacted on output (Egyptian phone, 14-digit national ID, card PAN to last4, email) in reason, actor label and reference fields. Rows stay immutable; redaction is a view.
+- Side effects / transaction: read-only.
+- Idempotency: safe GET.
+- Example: `GET /api/v1/audit-records?action=ACCOUNT_BLOCK&limit=25` returns `{"items":[{"auditId":"...","actorType":"STAFF","actorLabel":"support:mona","action":"ACCOUNT_BLOCK","entityType":"AccountBlock","entityId":"...","paymentRef":null,"reason":"Customer reported unauthorized activity.","occurredAt":"2026-12-04T18:06:00.000Z"}],"nextCursor":null}`.
 
 ## S2-AUDIT-02 - getAuditRecord
 
@@ -145,10 +145,10 @@ Rules:
 - Parameters: path:auditId
 - Success: `200` - Audit record.
 - Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: SUPPORT or AUDITOR role only; 404 when absent; same redaction as S2-AUDIT-01; immutable read-only record.
+- Side effects / transaction: read-only.
+- Idempotency: safe GET.
+- Example: `GET /api/v1/audit-records/{auditId}` returns one redacted AuditRecord.
 
 ## Traceability
 
@@ -161,5 +161,5 @@ Rules:
 | S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | backend/test/unit/s2-topup.spec.ts        | implemented |
 | S2-WALLET-06 | FR-21, FR-25 | blockAccount       | backend/test/unit/s2-account-block-routes.spec.ts | implemented |
 | S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | backend/test/unit/s2-account-block-routes.spec.ts | implemented |
-| S2-AUDIT-01  | FR-25        | searchAuditRecords | -                                         | stub        |
-| S2-AUDIT-02  | FR-25        | getAuditRecord     | -                                         | stub        |
+| S2-AUDIT-01  | FR-25        | searchAuditRecords | backend/test/unit/s2-audit-trail.spec.ts | implemented |
+| S2-AUDIT-02  | FR-25        | getAuditRecord     | backend/test/unit/s2-audit-trail.spec.ts | implemented |
