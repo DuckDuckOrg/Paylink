@@ -54,10 +54,10 @@ Rules:
 - Parameters: path:walletId
 - Success: `200` - Wallet balance.
 - Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: caller owns the wallet (CUSTOMER by `customer_id`, AGENT by `agent_id`) or is SUPPORT; wallet existence is checked before ownership (404 vs 403); money is returned as two-place decimal strings; available and held come from `wallet_balance_projection`, which is a rebuildable cache over immutable ledger lines and active holds.
+- Side effects / transaction: read-only. If the projection row is missing it is rebuilt from ledger lines (principal credits minus debits) and active `fund_hold` rows, then saved.
+- Idempotency: safe GET; no financial effect.
+- Example: `GET /api/v1/wallets/{walletId}` returns `{"walletId":"...","walletType":"CUSTOMER_WALLET","currency":"EGP","status":"ACTIVE","availableEgp":"1480.00","heldEgp":"250.00","sourcePosition":"91823","rebuiltAt":"2026-12-04T18:00:00.000Z"}`.
 
 ## S2-WALLET-04 - getWalletHistory
 
@@ -69,10 +69,10 @@ Rules:
 - Parameters: path:walletId, query:from, query:to, query:type, query:limit, query:cursor
 - Success: `200` - Paginated ledger lines.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: same ownership rule as S2-WALLET-03; items are the wallet ledger account's lines, newest first by `occurred_at` then `line_id`; `from`/`to` filter `occurred_at`, `type` filters the transaction type, `from > to` is 400; cursor is opaque base64url of `(occurred_at, line_id)` and an invalid cursor is 400; limit is 1..100 (default 25).
+- Side effects / transaction: read-only.
+- Idempotency: safe GET; the cursor is stable for an unchanged ledger.
+- Example: `{"items":[{"ledgerLineId":"...","transactionType":"HOLD","direction":"DEBIT","effect":"HOLD","amountEgp":"250.00","paymentRef":"PL-2026-000123","occurredAt":"2026-12-04T17:59:00.000Z"}],"nextCursor":null}`.
 
 ## S2-WALLET-05 - topUpWallet
 
@@ -84,10 +84,11 @@ Rules:
 - Parameters: path:walletId, header:Idempotency-Key
 - Success: `201` - Top-up posted.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity; `502` BadGateway
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: `Idempotency-Key` is required; actor is CUSTOMER or AGENT from the trusted gateway headers; `amountEgp` is a positive two-place decimal string; CARD requires `card` and forbids `customerId`, AGENT_CASH requires `customerId` and forbids `card`; CARD is for the customer owning the wallet, AGENT_CASH is for an agent and the target wallet must belong to `customerId`; the agent float wallet and ledger account must already exist; card token is never stored or audited (last4 only); no hold/settle/release or refund-credit logic is involved.
+- Side effects / transaction: CARD follows `Tx C-A -> external gateway -> Tx C-B`. Tx C-A claims the idempotency row and prechecks wallet/owner state. The gateway call runs with no DB transaction and always uses the same deterministic `chargeKey` for the key. Tx C-B locks idempotency, wallet, ledger account and projection, then atomically writes the TOPUP `ledger_transaction` plus two balanced `ledger_line` rows, the `top_up` row, the projection update, audit and outbox, and completes the idempotency row with the 201 view. Definitive DECLINED uses short Tx C-D: lock/recheck idempotency, store the 422 snapshot and complete, with no financial write. AGENT_CASH is one local transaction: claim, lock the agent float and target wallet, check float funds and account states, post the same double-entry records (debit agent float, credit customer wallet), update both projections, audit, outbox and idempotency completion together.
+- State rules: FROZEN wallet or BLOCKED owner before the charge is `422 ACCOUNT_BLOCKED` and the card is not charged. After an AUTHORIZED capture, a BLOCKED owner is still credited and the audit records it; a FROZEN wallet is not auto-credited, the idempotency row stays `IN_FLIGHT`, and exactly one audit+outbox notice is written. Recovery is by retrying the same key and payload after unfreeze (the gateway returns the authorized status); operations may also replay it. No background worker is added.
+- Idempotency: scoped by `(actorType, actorId, endpoint, key)` with a 7-year `retention_until`. Same key and payload replays the stored status/snapshot without a second charge or credit; same key with a different payload is `409` and never reaches the gateway. `UNKNOWN`, `PENDING` and non-terminal `NOT_FOUND` are inconclusive: `502`, no credit, claim kept `IN_FLIGHT`. `NOT_FOUND` is reissued only outside a DB transaction, only with the same `chargeKey`, and only because the gateway contract declares it terminal; a stored 201 is never overwritten. Autonomous reissue without the card token is impossible: a client retry must supply the original token, which the gateway binds to the key.
+- Example: `POST /api/v1/wallets/{walletId}/top-ups` with `Idempotency-Key` and `{"source":"CARD","amountEgp":"500.00","card":{"token":"tok_...","last4":"4242"}}` returns 201 `{"topUpId":"...","amountEgp":"500.00","source":"CARD","ledgerTransactionId":"...","createdAt":"..."}`.
 
 ## S2-WALLET-06 - blockAccount
 
@@ -99,10 +100,10 @@ Rules:
 - Parameters: path:accountId, header:X-Step-Up-Token, header:Idempotency-Key
 - Success: `201` - Account blocked.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: SUPPORT actor only, from trusted gateway headers; `subjectType` is CUSTOMER or AGENT and the account must exist; step-up action `ACCOUNT_BLOCK` is verified before the handler; `Idempotency-Key` is required; account status becomes BLOCKED in the same local transaction as the block row and audit record. Session revocation is a cross-service follow-up, not part of this slice.
+- Side effects / transaction: one S2 local transaction: claim the scoped idempotency row, create AccountBlock + AuditRecord (`ACCOUNT_BLOCK`) and set the customer/agent status BLOCKED, then complete the idempotency row with the 201 view. There is no external call.
+- Idempotency: scoped by `(STAFF actor, endpoint, key)` for 7 years. Same key and payload replays the stored view; same key with a different payload is 409; an already-active block on a first attempt is 409 (no CONFLICT row stored).
+- Example: `POST /api/v1/accounts/{accountId}/block` with `X-Step-Up-Token`, `Idempotency-Key` and `{"subjectType":"CUSTOMER","reasonCode":"FRAUD_REVIEW","reasonText":"Customer reported unauthorized activity.","blockedUntil":"2026-12-05T18:00:00Z"}` returns 201 `{"blockId":"...","active":true,"blockedUntil":"2026-12-05T18:00:00.000Z"}`.
 
 ## S2-WALLET-07 - unblockAccount
 
@@ -114,10 +115,10 @@ Rules:
 - Parameters: path:accountId, header:X-Step-Up-Token, header:Idempotency-Key
 - Success: `200` - Account unblocked.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: SUPPORT actor only, from trusted gateway headers; step-up action `ACCOUNT_UNBLOCK` is verified; `Idempotency-Key` required; the account id is resolved to CUSTOMER then AGENT; 404 when the account or its block history is absent; with no active block the last block is returned inactive (idempotent).
+- Side effects / transaction: one S2 local transaction: claim idempotency, deactivate the active AccountBlock, write AuditRecord (`ACCOUNT_UNBLOCK`), restore owner status ACTIVE only when no active block remains, complete idempotency with the 200 view.
+- Idempotency: same scoped key rules as S2-WALLET-06. A repeated unblock after success replays the stored view.
+- Example: `POST /api/v1/accounts/{accountId}/unblock` with `X-Step-Up-Token`, `Idempotency-Key` and `{"reasonText":"Review completed, no fraud found."}` returns 200 `{"blockId":"...","active":false,"blockedUntil":null}`.
 
 ## S2-AUDIT-01 - searchAuditRecords
 
@@ -129,10 +130,10 @@ Rules:
 - Parameters: query:actorType, query:actorId, query:action, query:entityType, query:entityId, query:paymentRef, query:from, query:to, query:limit, query:cursor
 - Success: `200` - Paginated audit records.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: SUPPORT or AUDITOR role only; read-only and append-only (no create/update/delete route); newest first by `occurred_at` then `audit_id`; `from`/`to` filter `occurred_at` and `from > to` is 400; opaque cursor is base64url of the last `auditId`; invalid cursor is 400; limit 1..100 (default 25); PII is redacted on output (Egyptian phone, 14-digit national ID, card PAN to last4, email) in reason, actor label and reference fields. Rows stay immutable; redaction is a view. At-rest rationale: audit rows are seven-year compliance evidence, kept immutable and protected by database encryption at rest plus role-gated access; no API response returns them unredacted.
+- Side effects / transaction: read-only.
+- Idempotency: safe GET.
+- Example: `GET /api/v1/audit-records?action=ACCOUNT_BLOCK&limit=25` returns `{"items":[{"auditId":"...","actorType":"STAFF","actorLabel":"support:mona","action":"ACCOUNT_BLOCK","entityType":"AccountBlock","entityId":"...","paymentRef":null,"reason":"Customer reported unauthorized activity.","occurredAt":"2026-12-04T18:06:00.000Z"}],"nextCursor":null}`.
 
 ## S2-AUDIT-02 - getAuditRecord
 
@@ -143,11 +144,11 @@ Rules:
 - Request: none
 - Parameters: path:auditId
 - Success: `200` - Audit record.
-- Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound
+- Invariants: SUPPORT or AUDITOR role only; 404 when absent; same redaction as S2-AUDIT-01; immutable read-only record.
+- Side effects / transaction: read-only.
+- Idempotency: safe GET.
+- Example: `GET /api/v1/audit-records/{auditId}` returns one redacted AuditRecord.
 
 ## S2-ROLE-01 - immutable staff role assignment
 
@@ -172,11 +173,11 @@ Rules:
 | ------------ | ------------ | ------------------ | ----------------------------------------------------------------------------------------------------- | ----------- |
 | S2-WALLET-01 | FR-1         | registerCustomer   | backend/test/unit/s2-registration.spec.ts                                                             | implemented |
 | S2-WALLET-02 | FR-2         | upgradeTier        | backend/test/unit/s2-registration.spec.ts                                                             | implemented |
-| S2-WALLET-03 | FR-3, FR-5   | getWalletBalance   | -                                                                                                     | stub        |
-| S2-WALLET-04 | FR-3         | getWalletHistory   | -                                                                                                     | stub        |
-| S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | -                                                                                                     | stub        |
-| S2-WALLET-06 | FR-21, FR-25 | blockAccount       | -                                                                                                     | stub        |
-| S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | -                                                                                                     | stub        |
-| S2-AUDIT-01  | FR-25        | searchAuditRecords | -                                                                                                     | stub        |
-| S2-AUDIT-02  | FR-25        | getAuditRecord     | -                                                                                                     | stub        |
+| S2-WALLET-03 | FR-3, FR-5   | getWalletBalance   | backend/test/unit/s2-wallet-read.spec.ts                                                              | implemented |
+| S2-WALLET-04 | FR-3         | getWalletHistory   | backend/test/unit/s2-wallet-read.spec.ts                                                              | implemented |
+| S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | backend/test/unit/s2-topup.spec.ts                                                                    | implemented |
+| S2-WALLET-06 | FR-21, FR-25 | blockAccount       | backend/test/unit/s2-account-block-routes.spec.ts                                                     | implemented |
+| S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | backend/test/unit/s2-account-block-routes.spec.ts                                                     | implemented |
+| S2-AUDIT-01  | FR-25        | searchAuditRecords | backend/test/unit/s2-audit-trail.spec.ts                                                              | implemented |
+| S2-AUDIT-02  | FR-25        | getAuditRecord     | backend/test/unit/s2-audit-trail.spec.ts                                                              | implemented |
 | S2-ROLE-01   | FR-29        | -                  | backend/test/unit/s2-role-immutability.spec.ts, backend/test/integration/s2-role-immutability.spec.ts | implemented |

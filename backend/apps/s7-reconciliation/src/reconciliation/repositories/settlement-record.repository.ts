@@ -10,6 +10,12 @@ export abstract class SettlementRecordRepository {
     billerId: string,
     businessDate: Date,
   ): Promise<SettlementRecord | null>;
+  abstract findByFile(
+    billerId: string,
+    businessDate: Date,
+    fileName: string,
+  ): Promise<SettlementRecord | null>;
+  abstract findPendingForDate(businessDate: Date): Promise<SettlementRecord[]>;
   abstract findMany(args?: Prisma.SettlementRecordFindManyArgs): Promise<SettlementRecord[]>;
   abstract create(data: Prisma.SettlementRecordCreateInput): Promise<SettlementRecord>;
 }
@@ -39,6 +45,27 @@ export class PrismaSettlementRecordRepository extends SettlementRecordRepository
       orderBy: { importedAt: 'desc' },
     });
   }
+  findByFile(
+    billerId: string,
+    businessDate: Date,
+    fileName: string,
+  ): Promise<SettlementRecord | null> {
+    return this.prisma.settlementRecord.findUnique({
+      where: { billerId_businessDate_fileName: { billerId, businessDate, fileName } },
+    });
+  }
+
+  findPendingForDate(businessDate: Date): Promise<SettlementRecord[]> {
+    return this.prisma.settlementRecord.findMany({
+      where: {
+        businessDate,
+        reconciliationRun: null,
+        status: { in: ['IMPORTED', 'PROCESSED'] },
+      },
+      orderBy: { importedAt: 'asc' },
+    });
+  }
+
   findMany(args?: Prisma.SettlementRecordFindManyArgs): Promise<SettlementRecord[]> {
     return this.prisma.settlementRecord.findMany(args);
   }

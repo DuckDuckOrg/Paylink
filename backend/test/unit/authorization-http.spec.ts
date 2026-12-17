@@ -173,7 +173,7 @@ describe('F2 - S1-RBAC-01 unauthenticated HTTP is 401 problem+json', () => {
     const response = await request(app.getHttpServer()).post('/api/v1/auth/login').send({});
 
     expect(response.status).toBe(400);
-    expect(response.body.code).toBe('VALIDATION_FAILED');
+    expect(response.body.code).toBe('VALIDATION_ERROR');
     expect(sessions.seen).toEqual([]);
   });
 
@@ -181,7 +181,7 @@ describe('F2 - S1-RBAC-01 unauthenticated HTTP is 401 problem+json', () => {
     const response = await request(app.getHttpServer()).post('/api/v1/auth/otp/verify').send({});
 
     expect(response.status).toBe(400);
-    expect(response.body.code).toBe('VALIDATION_FAILED');
+    expect(response.body.code).toBe('VALIDATION_ERROR');
     expect(sessions.seen).toEqual([]);
   });
 
@@ -189,7 +189,7 @@ describe('F2 - S1-RBAC-01 unauthenticated HTTP is 401 problem+json', () => {
     const response = await request(app.getHttpServer()).post('/api/v1/auth/token/refresh').send({});
 
     expect(response.status).toBe(400);
-    expect(response.body.code).toBe('VALIDATION_FAILED');
+    expect(response.body.code).toBe('VALIDATION_ERROR');
     expect(sessions.seen).toEqual([]);
   });
 
@@ -206,7 +206,7 @@ describe('F2 - S1-RBAC-01 unauthenticated HTTP is 401 problem+json', () => {
 
     // DTO validation runs because the guard admitted the HMAC-authenticated route.
     expect(response.status).toBe(400);
-    expect(response.body.code).toBe('VALIDATION_FAILED');
+    expect(response.body.code).toBe('VALIDATION_ERROR');
     expect(sessions.seen).toEqual([]);
   });
 });

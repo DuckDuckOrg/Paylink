@@ -22,6 +22,8 @@ x-app-env: &app-env
   S5_URL: http://s5-biller-integration:3000
   S6_URL: http://s6-notification:3000
   S7_URL: http://s7-reconciliation:3000
+  # Shared secret for S1's internal step-up verifier: S1 verifies it, S2/S3/S4 call it.
+  INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
   # Movable refund route ownership; the non-owner answers 503.
 
 x-healthcheck: &healthcheck

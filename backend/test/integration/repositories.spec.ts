@@ -9,6 +9,12 @@ import { PrismaService as S3Prisma } from '../../apps/s3-payment-orchestration/s
 import { PrismaOutboxEventRepository } from '../../apps/s3-payment-orchestration/src/outbox/repositories/outbox-event.repository';
 import { PrismaService as S4Prisma } from '../../apps/s4-fraud-risk/src/database/prisma.service';
 import { PrismaLimitRuleRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/limit-rule.repository';
+import { PrismaIdempotencyRecordRepository as S4IdempotencyRecordRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/idempotency-record.repository';
+import { PrismaAuditRecordRepository as S4AuditRecordRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/audit-record.repository';
+import { PrismaFraudUnitOfWork } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/fraud-unit-of-work';
+import { LimitConfigService } from '../../apps/s4-fraud-risk/src/fraud-checks/limit-config-service.service';
+import type { ActorContext } from '../../apps/s4-fraud-risk/src/fraud-checks/ports/actor-context.port';
+import type { CreateLimitRuleRequestDto } from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
 import { PrismaService as S5Prisma } from '../../apps/s5-biller-integration/src/database/prisma.service';
 import { PrismaBillerRepository } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller.repository';
 import { PrismaService as S6Prisma } from '../../apps/s6-notification/src/database/prisma.service';
@@ -30,6 +36,10 @@ import { PrismaBillerEventRepository } from '../../apps/s5-biller-integration/sr
 import { PrismaReconciliationRunRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/reconciliation-run.repository';
 import { PrismaReconciliationDiscrepancyRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/reconciliation-discrepancy.repository';
 import { PrismaPaymentAnalyticsRepository } from '../../apps/s7-reconciliation/src/admin-analytics/repositories/payment-analytics.repository';
+import {
+  PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+  PAYMENT_ANALYTICS_EVENT_TYPE,
+} from '../../apps/s7-reconciliation/src/admin-analytics/domain/payment-analytics-projection';
 
 /**
  * F1 acceptance: one real round-trip per service against a migrated Postgres.
@@ -700,6 +710,164 @@ describeDb('repository diagram ports on Postgres', () => {
     }
   });
 
+  it('S4-FRAUD-02 - persists a versioned rule and findEffective sees it', async () => {
+    const prisma = new S4Prisma(config);
+    const repository = new PrismaLimitRuleRepository(prisma);
+    const createdByStaffId = randomUUID();
+    const version = 100_000 + Number(String(Date.now()).slice(-6));
+
+    try {
+      await repository.create({
+        verificationTier: 'BASIC',
+        version,
+        minPaymentEgp: '5.00',
+        maxPaymentEgp: '8000.00',
+        singlePaymentCapEgp: '3000.00',
+        dailyAllowanceEgp: '5000.00',
+        effectiveFrom: new Date('2040-01-01T00:00:00.000Z'),
+        createdByStaffId,
+      });
+
+      await expect(repository.findMaxVersion('BASIC')).resolves.toBeGreaterThanOrEqual(version);
+      await expect(
+        repository.findEffective('BASIC', new Date('2040-01-02T00:00:00.000Z')),
+      ).resolves.toMatchObject({ version, createdByStaffId });
+    } finally {
+      await prisma.limitRule.deleteMany({ where: { version } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S4-FRAUD-01 - lists effective rules by tier and effectiveAt with a stable cursor', async () => {
+    const prisma = new S4Prisma(config);
+    const repository = new PrismaLimitRuleRepository(prisma);
+    const createdByStaffId = randomUUID();
+    const base = 200_000 + Number(String(Date.now()).slice(-6));
+    const versions = [base, base + 1, base + 2];
+
+    try {
+      for (const [index, version] of versions.entries()) {
+        await repository.create({
+          verificationTier: 'VERIFIED',
+          version,
+          minPaymentEgp: '5.00',
+          maxPaymentEgp: '9000.00',
+          singlePaymentCapEgp: '4000.00',
+          dailyAllowanceEgp: '30000.00',
+          effectiveFrom: new Date(`2040-0${index + 1}-01T00:00:00.000Z`),
+          createdByStaffId,
+        });
+      }
+
+      const first = await repository.findPage({
+        verificationTier: 'VERIFIED',
+        effectiveAt: new Date('2040-02-15T00:00:00.000Z'),
+        take: 2,
+      });
+      expect(first.map((rule) => rule.version)).toEqual([base + 1, base]);
+
+      const second = await repository.findPage({
+        verificationTier: 'VERIFIED',
+        effectiveAt: new Date('2040-02-15T00:00:00.000Z'),
+        after: {
+          effectiveFrom: first[1].effectiveFrom,
+          version: first[1].version,
+          limitRuleId: first[1].limitRuleId,
+        },
+        take: 2,
+      });
+      expect(second.map((rule) => rule.version)).toEqual([]);
+    } finally {
+      await prisma.limitRule.deleteMany({ where: { version: { in: versions } } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S4-FRAUD-02 - claims once and completes in the owning schema', async () => {
+    const prisma = new S4Prisma(config);
+    const repository = new S4IdempotencyRecordRepository(prisma);
+    const actorId = randomUUID();
+    // The documented maximum is 128 characters; the column must store it.
+    const idempotencyKey = `it-${unique()}`.padEnd(128, 'k');
+    const input = {
+      actorType: 'STAFF' as const,
+      actorId,
+      endpoint: 'POST /admin/limit-rules',
+      idempotencyKey,
+      payloadHash: 'a'.repeat(64),
+      startedAt: new Date(),
+      retentionUntil: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+    };
+
+    try {
+      expect(idempotencyKey).toHaveLength(128);
+      const first = await repository.claim(input);
+      expect(first.claimed).toBe(true);
+      expect(first.record.idempotencyKey).toHaveLength(128);
+
+      const duplicate = await repository.claim({ ...input, payloadHash: 'b'.repeat(64) });
+      expect(duplicate.claimed).toBe(false);
+      expect(duplicate.payloadHashMatches).toBe(false);
+
+      await repository.complete({
+        ...first.record,
+        status: 'COMPLETED',
+        responseStatus: 201,
+        responseSnapshot: { limitRuleId: randomUUID() },
+        completedAt: new Date(),
+      });
+
+      await expect(
+        repository.find('STAFF', actorId, input.endpoint, idempotencyKey),
+      ).resolves.toMatchObject({ status: 'COMPLETED', responseStatus: 201 });
+    } finally {
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S4-FRAUD-02 - concurrent creates serialize to distinct versions on Postgres', async () => {
+    const prisma = new S4Prisma(config);
+    const limits = new LimitConfigService(
+      new PrismaLimitRuleRepository(prisma),
+      new S4AuditRecordRepository(prisma),
+      new S4IdempotencyRecordRepository(prisma),
+      new PrismaFraudUnitOfWork(prisma),
+    );
+    const actor: ActorContext = {
+      actorId: randomUUID(),
+      actorType: 'STAFF',
+      sessionId: randomUUID(),
+      roles: ['ADMIN'],
+    };
+    const request: CreateLimitRuleRequestDto = {
+      verificationTier: 'BASIC',
+      minPaymentEgp: '5.00',
+      maxPaymentEgp: '1000.00',
+      singlePaymentCapEgp: '500.00',
+      dailyAllowanceEgp: '5000.00',
+      effectiveFrom: '2042-01-01T00:00:00.000Z',
+      effectiveTo: null,
+    };
+
+    try {
+      // Both transactions read the same max version; the unique
+      // (verificationTier, version) constraint makes one retry and recompute.
+      const created = await Promise.all([
+        limits.createVersion(request, actor),
+        limits.createVersion(request, actor),
+      ]);
+      expect(new Set(created.map((rule) => rule.version)).size).toBe(2);
+      await expect(
+        prisma.limitRule.count({ where: { createdByStaffId: actor.actorId } }),
+      ).resolves.toBe(2);
+    } finally {
+      await prisma.auditRecord.deleteMany({ where: { actorId: actor.actorId } });
+      await prisma.limitRule.deleteMany({ where: { createdByStaffId: actor.actorId } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('S5-CATALOG-01 - listCatalog returns enabled billers with nested services/fields and pagination', async () => {
     const prisma = new S5Prisma(config);
     const billers = new PrismaBillerRepository(prisma);
@@ -709,7 +877,6 @@ describeDb('repository diagram ports on Postgres', () => {
     const codes = [`A${suffix}`, `B${suffix}`, `C${suffix}`];
 
     try {
-      const created = [] as Array<{ billerId: string; code: string }>;
       for (const [index, code] of codes.entries()) {
         const biller = await billers.create({
           code,
@@ -720,7 +887,6 @@ describeDb('repository diagram ports on Postgres', () => {
           settlementCycle: 'REAL_TIME',
           enabled: index !== 2,
         });
-        created.push({ billerId: biller.billerId, code });
         const service = await services.create({
           biller: { connect: { billerId: biller.billerId } },
           code: `SVC${index}`,
@@ -743,27 +909,36 @@ describeDb('repository diagram ports on Postgres', () => {
         });
       }
 
-      const firstPage = await billers.listCatalog({ includeDisabled: false, limit: 1 });
-      const firstOurs = firstPage.filter((row) => codes.includes(row.code));
-      expect(firstOurs).toHaveLength(1);
-      expect(firstOurs[0].code).toBe(codes[0]);
-      expect(firstOurs[0].services[0].inputFields.map((field) => field.fieldName)).toEqual([
-        'first',
-        'second',
-      ]);
-
-      const secondPage = await billers.listCatalog({
-        includeDisabled: false,
-        limit: 1,
-        cursor: firstOurs[0].billerId,
+      // Ordering is by billerId, a random UUID, so expectations come from the ids, not creation order.
+      const createdRows = await billers.findMany({
+        where: { code: { in: codes } },
+        orderBy: { billerId: 'asc' },
       });
-      const secondOurs = secondPage.filter((row) => codes.includes(row.code));
-      expect(secondOurs).toHaveLength(1);
-      expect(secondOurs[0].code).toBe(codes[1]);
+      const ours = createdRows.map((row) => row.billerId);
+      const enabledOurs = createdRows.filter((row) => row.enabled).map((row) => row.billerId);
+      expect(ours).toHaveLength(3);
+      expect(enabledOurs).toHaveLength(2);
 
-      const withDisabled = await billers.listCatalog({ includeDisabled: true, limit: 10 });
-      const ours = withDisabled.filter((row) => codes.includes(row.code));
-      expect(ours.map((row) => row.code).sort()).toEqual([...codes].sort());
+      const catalog = await billers.listCatalog({ includeDisabled: true, limit: 1_000 });
+      const catalogOurs = catalog.filter((row) => codes.includes(row.code));
+      expect(catalogOurs.map((row) => row.billerId)).toEqual(ours);
+      for (const row of catalogOurs) {
+        expect(row.services[0].inputFields.map((field) => field.fieldName)).toEqual([
+          'first',
+          'second',
+        ]);
+      }
+
+      const enabledCatalog = await billers.listCatalog({ includeDisabled: false, limit: 1_000 });
+      expect(
+        enabledCatalog.filter((row) => codes.includes(row.code)).map((row) => row.billerId),
+      ).toEqual(enabledOurs);
+
+      // The repository returns take: limit + 1 so the service can detect the next page.
+      const page = await billers.listCatalog({ includeDisabled: true, limit: 1, cursor: ours[0] });
+      expect(page).toHaveLength(2);
+      expect(page.every((row) => row.billerId > ours[0])).toBe(true);
+      expect(page[0].billerId < page[1].billerId).toBe(true);
     } finally {
       await prisma.serviceInputField.deleteMany({
         where: { service: { biller: { code: { in: codes } } } },
@@ -1087,10 +1262,10 @@ describeDb('repository diagram ports on Postgres', () => {
       await prisma.reconProjection.createMany({
         data: [
           {
-            aggregateType: 'Payment',
+            aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
             aggregateId: `${prefix}-1`,
             eventId: randomUUID(),
-            eventType: 'payment.completed',
+            eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
             payload: {
               billerId,
               state: 'COMPLETED',
@@ -1103,10 +1278,10 @@ describeDb('repository diagram ports on Postgres', () => {
             asOf: occurredAt,
           },
           {
-            aggregateType: 'Payment',
+            aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
             aggregateId: `${prefix}-2`,
             eventId: randomUUID(),
-            eventType: 'payment.completed',
+            eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
             payload: {
               billerId,
               state: 'COMPLETED',
@@ -1119,10 +1294,10 @@ describeDb('repository diagram ports on Postgres', () => {
             asOf: occurredAt,
           },
           {
-            aggregateType: 'Payment',
+            aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
             aggregateId: `${prefix}-3`,
             eventId: randomUUID(),
-            eventType: 'payment.completed',
+            eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
             payload: {
               billerId: otherBillerId,
               state: 'COMPLETED',
@@ -1137,12 +1312,18 @@ describeDb('repository diagram ports on Postgres', () => {
         ],
       });
 
-      const rows = await repository.aggregateDaily(occurredAt, billerId);
+      const { rows, asOf, lagSeconds } = await repository.aggregateDaily(
+        new Date('2026-12-13T00:00:00.000Z'),
+        new Date('2026-12-14T00:00:00.000Z'),
+        billerId,
+      );
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ billerId, state: 'COMPLETED', paymentCount: 3 });
       expect(rows[0].paymentAmountEgp.amount).toBe('15.00');
       expect(rows[0].feeEgp.amount).toBe('0.75');
       expect(rows[0].commissionEgp.amount).toBe('0.30');
+      expect(asOf).toEqual(occurredAt);
+      expect(lagSeconds).toBe(0);
     } finally {
       await prisma.reconProjection.deleteMany({ where: { aggregateId: { startsWith: prefix } } });
       await prisma.$disconnect();

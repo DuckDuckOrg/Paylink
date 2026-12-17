@@ -1,14 +1,16 @@
 import { PaginationQueryDto } from '@paylink/platform';
-import { IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsUUID, Matches } from 'class-validator';
 import {
   DISCREPANCY_STATUSES,
   DISCREPANCY_TYPES,
   RECONCILIATION_RUN_STATUSES,
 } from '@paylink/platform';
 
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
 export class ReconciliationReportsQueryDto extends PaginationQueryDto {
   @IsOptional()
-  @IsString()
+  @Matches(DATE_ONLY)
   businessDate?: string;
 
   @IsOptional()
@@ -39,7 +41,7 @@ export class DiscrepanciesQueryDto extends PaginationQueryDto {
 }
 
 export class DailyTotalsQueryDto {
-  @IsString()
+  @Matches(DATE_ONLY)
   date!: string;
 
   @IsOptional()

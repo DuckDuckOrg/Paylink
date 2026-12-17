@@ -29,6 +29,8 @@ package "S7 :: Admin Analytics" {
     class DailyTotals <<value object>> {
       +businessDate: LocalDate
       +billerId: UUID
+      +asOf: Instant
+      +lagSeconds: Int
       +paymentCount: Int
       +paymentAmountEgp: Money
       +feeEgp: Money
@@ -45,6 +47,8 @@ package "S7 :: Admin Analytics" {
     class DailyTotalsView <<value object>> {
       +businessDate: LocalDate
       +billerId: UUID
+      +asOf: Instant
+      +lagSeconds: Int
       +paymentCount: Int
       +paymentAmountEgp: Money
       +feeEgp: Money
@@ -62,6 +66,12 @@ package "S7 :: Admin Analytics" {
       +commissionEgp: Money
     }
 
+    class DailyPaymentAnalytics <<value object>> {
+      +rows: List<PaymentAnalyticsRow>
+      +asOf: Instant
+      +lagSeconds: Int
+    }
+
     class Money <<value object>> {
       +amount: Decimal
       +currency: String
@@ -71,22 +81,22 @@ package "S7 :: Admin Analytics" {
 
   package "Ports" {
     interface PaymentAnalyticsRepository <<port>> {
-      +aggregateDaily(date: LocalDate, billerId: UUID): Promise<List<PaymentAnalyticsRow>>
+      +aggregateDaily(from: Instant, to: Instant, billerId: UUID): Promise<DailyPaymentAnalytics>
     }
   }
 
   package "Persistence" {
     class PrismaPaymentAnalyticsRepository <<repository>> {
       -prisma: PrismaService
-      +aggregateDaily(date: LocalDate, billerId: UUID): Promise<List<PaymentAnalyticsRow>>
+      +aggregateDaily(from: Instant, to: Instant, billerId: UUID): Promise<DailyPaymentAnalytics>
     }
   }
 }
 
 package "External Collaborators" {
   class PrismaService <<external>>
-  class "PostgreSQL (s3_payment, read-only)" as CoreDatabase <<external>> {
-    +readPayments(date: LocalDate, billerId: UUID): List<PaymentAnalyticsRow>
+  class "ReconProjection (s7_recon, read-only)" as CoreDatabase <<external>> {
+    +readProjection(from: Instant, to: Instant, billerId: UUID): List<PaymentAnalyticsRow>
   }
 
   class Admin <<external>> {
@@ -110,15 +120,17 @@ AdminAnalyticsController ..> Auditor
 DailyTotals *-- Money
 DailyTotalsView *-- Money
 PaymentAnalyticsRow *-- Money
+DailyPaymentAnalytics *-- PaymentAnalyticsRow
 
 note right of AdminAnalyticsService
   FR-28 / requirements 2.1
-  Daily totals are read-only aggregates from the
-  s3_payment: payments, fees earned, commissions (read-only)
-  paid and failures per biller. The operating day is
-  the Egypt local calendar day (Africa/Cairo).
-  Admin and auditor can read totals; support cannot
-  change them. No money movement happens here.
+  Daily totals are read-only aggregates from S7's own
+  event-fed ReconProjection (s7_recon): payments, fees
+  earned, commissions paid and failures per biller, with
+  asOf and projection lag. The operating day is the Egypt
+  local calendar day (Africa/Cairo). Admin and auditor can
+  read totals; support cannot change them. No money
+  movement happens here.
   API tag: "S7 Admin Analytics" — docs/api/api-endpoints.md
 end note
 

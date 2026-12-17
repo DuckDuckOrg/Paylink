@@ -37,7 +37,8 @@ note as SchemaOwnership
                                          BILLER_EVENT, BATCH_FILE, BATCH_ITEM
   s6_notification s6-notification        OUTBOX_EVENT, NOTIFICATION_TASK,
                                          NOTIFICATION_DELIVERY
-  s7_recon        s7-reconciliation      SETTLEMENT_RECORD, RECONCILIATION_RUN,
+  s7_recon        s7-reconciliation      SETTLEMENT_RECORD, SETTLEMENT_LINE,
+                                         RECONCILIATION_RUN,
                                          RECONCILIATION_DISCREPANCY
   Each schema has one owning Prisma schema and migration history.
   Each service also owns operational tables: OUTBOX_EVENT, IDEMPOTENCY_RECORD,
@@ -583,6 +584,18 @@ entity "Settlement Record" as SETTLEMENT_RECORD {
   status : ENUM(IMPORTED,PROCESSED,REJECTED)
 }
 
+entity "Settlement Line" as SETTLEMENT_LINE {
+  * settlement_line_id : UUID <<PK>>
+  --
+  settlement_record_id : UUID <<FK>>
+  line_no : INTEGER
+  payment_ref : VARCHAR(40) <<FK>>
+  biller_reference : VARCHAR(80)
+  amount_egp : DECIMAL(14,2)
+  status : VARCHAR(40)
+  outcome : ENUM(SUCCESS,FAILED,PENDING,UNKNOWN)
+}
+
 entity "Reconciliation Run" as RECONCILIATION_RUN {
   * run_id : UUID <<PK>>
   --
@@ -768,6 +781,7 @@ REFUND_REQUEST |o--o| REFUND_RECORD : "fulfilled by"
 LEDGER_TRANSACTION |o--o| REFUND_RECORD : "posted as"
 AUDIT_RECORD |o--o{ REFUND_RECORD : "authorizes"
 BILLER ||--o{ SETTLEMENT_RECORD : "statement"
+SETTLEMENT_RECORD ||--o{ SETTLEMENT_LINE : "contains"
 SETTLEMENT_RECORD ||--o| RECONCILIATION_RUN : "reconciled by"
 BILLER ||--o{ RECONCILIATION_RUN : "runs"
 STAFF_USER |o--o{ RECONCILIATION_RUN : "starts"
@@ -976,10 +990,14 @@ note as IntegrityAndIndexes
     IDX(requested_by_customer_id,requested_at)
   REFUND_RECORD: UQ(payment_ref,refund_type), IDX(refund_request_id)
   SETTLEMENT_RECORD: UQ(biller_id,business_date,file_name), IDX(status)
+  SETTLEMENT_LINE: UQ(settlement_record_id,line_no),
+    IDX(settlement_record_id)
   RECONCILIATION_RUN: UQ(biller_id,business_date,run_no),
-    UQ(settlement_record_id)
+    UQ(settlement_record_id), IDX(started_at,run_id)
   RECONCILIATION_DISCREPANCY: IDX(run_id,status),
-    IDX(settlement_record_id), UQ(payment_ref,discrepancy_type,run_id)
+    IDX(settlement_record_id), UQ(payment_ref,discrepancy_type,run_id),
+    IDX(detected_at,discrepancy_id),
+    IDX(run_id,detected_at,discrepancy_id), BRIN(detected_at)
   DAILY_ALLOWANCE: PK(customer_id,business_date), IDX(limit_rule_id)
   OUTBOX_EVENT: UQ(sequence_no), IDX(status,sequence_no),
     IDX(status,occurred_at), IDX(payment_ref)

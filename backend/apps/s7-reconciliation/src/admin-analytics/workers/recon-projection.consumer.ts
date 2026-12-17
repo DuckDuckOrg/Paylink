@@ -7,6 +7,18 @@ import { ConsumedMessage, MessageConsumerPort } from '../../messaging/message-br
 const CONSUMER = 's7-reconciliation';
 
 /**
+ * Biller ids are canonical lowercase UUIDs. A producer that writes uppercase
+ * would otherwise be invisible to the JSON path filter on read.
+ */
+const canonicalPayload = (value: Prisma.InputJsonValue): Prisma.InputJsonValue => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return value;
+  }
+  const billerId = value['billerId'];
+  return typeof billerId === 'string' ? { ...value, billerId: billerId.toLowerCase() } : value;
+};
+
+/**
  * Builds S7's own read model from the payment topic. A redelivered event is
  * skipped by the `(eventId, consumer)` claim inside the append transaction, so
  * the projection never counts a payment twice.
@@ -50,7 +62,7 @@ export class ReconProjectionConsumer implements OnApplicationBootstrap, OnModule
         aggregateId: message.headers.aggregateId ?? message.key,
         eventId,
         eventType: message.headers.eventType ?? 'payment.event',
-        payload: (message.value ?? {}) as Prisma.InputJsonValue,
+        payload: canonicalPayload((message.value ?? {}) as Prisma.InputJsonValue),
         occurredAt: Number.isNaN(occurredAt.getTime()) ? new Date() : occurredAt,
         asOf: new Date(),
       },

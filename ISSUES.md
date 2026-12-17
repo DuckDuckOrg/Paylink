@@ -111,7 +111,7 @@ Rules:
 
 ## S4 fraud & risk
 
-- [ ] **S4-1 `feat(s4): implement limit rule admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/27))
+- [x] **S4-1 `feat(s4): implement limit rule admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/27))
   - SPEC `S4-FRAUD-01`, `S4-FRAUD-02`. Done when a new rule applies to the
     next check without restart.
 
@@ -132,10 +132,10 @@ Rules:
 
 ## S7 reconciliation
 
-- [ ] **S7-1 `feat(s7): implement reconciliation reports and discrepancies`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/31))
+- [x] **S7-1 `feat(s7): implement reconciliation reports and discrepancies`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/31))
   - SPEC `S7-RECON-01`, `S7-RECON-02`, `S7-RECON-03`. Done when filters match the OpenAPI
     parameters.
-- [ ] **S7-2 `feat(s7): implement daily totals analytics`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/32))
+- [x] **S7-2 `feat(s7): implement daily totals analytics`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/32))
   - SPEC `S7-ANALYTICS-01`. Done when the Cairo business-day boundary is
     applied.
 

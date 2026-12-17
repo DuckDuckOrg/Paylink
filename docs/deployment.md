@@ -31,27 +31,27 @@ inside the network use `http://s2-account-ledger:3000` …
 
 ## Environment
 
-| Variable                                          | Required          | Meaning                                                                                                                   |
-| ------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                                    | yes               | `postgresql://user:pass@host:5432/db`; each service's Prisma schema binds its models to its own schema                    |
-| `REDIS_URL`                                       | yes in production | `redis://redis:6379`                                                                                                      |
-| `KAFKA_BROKERS`                                   | yes               | Comma-separated brokers; default `localhost:9092`.                                                                        |
-| `KAFKA_CLIENT_ID`                                 | no                | Defaults to the service name.                                                                                             |
-| `KAFKA_TOPIC_*`                                   | no                | Topic contract defaults live in platform config.                                                                          |
-| `SERVICE_NAME`                                    | recommended       | `s1-access-security` … `s7-reconciliation`                                                                                |
-| `PORT`                                            | no                | Defaults to `3000`.                                                                                                       |
-| `NODE_ENV`                                        | yes               | `production` in images.                                                                                                   |
-| `BETTER_AUTH_SECRET`                              | yes               | At least 32 characters.                                                                                                   |
-| `BETTER_AUTH_URL`                                 | yes for S1        | Public base URL of S1.                                                                                                    |
-| `ARCJET_KEY`                                      | no                | When empty, Arcjet is not loaded.                                                                                         |
-| `ARCJET_MODE`                                     | no                | `DRY_RUN` (default) or `LIVE`.                                                                                            |
-| `S1_URL` … `S7_URL`                               | S1 only           | Service addresses used by the health board and gateway. S1 refuses localhost defaults when `NODE_ENV=production`.         |
-| `EVENTS_CONSUMER_ENABLED`, `OUTBOX_RELAY_ENABLED` | no                | `true` by default. Set `false` for module-wiring tests or one-off jobs so no background loop hits the broker or database. |
-| `OUTBOX_POLL_INTERVAL_MS`                         | no                | Relay tick, default `1000`, minimum `100`.                                                                                |
-| `OUTBOX_BATCH_SIZE`                               | no                | Events claimed per tick, default `50`, range `1..500`.                                                                    |
-| `OUTBOX_MAX_ATTEMPTS`                             | no                | Publish attempts before terminal `FAILED`, default `5`, range `1..100`.                                                   |
-| `OUTBOX_LEASE_MS`                                 | no                | Claim lease before stale recovery, default `30000`, minimum `1000`.                                                       |
-| `INTERNAL_SERVICE_TOKEN`                          | S1 and S3         | Shared secret for `POST /api/v1/internal/auth/step-up/verify`; S1 rejects requests when absent or wrong.                  |
+| Variable                                          | Required          | Meaning                                                                                                                                    |
+| ------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`                                    | yes               | `postgresql://user:pass@host:5432/db`; each service's Prisma schema binds its models to its own schema                                     |
+| `REDIS_URL`                                       | yes in production | `redis://redis:6379`                                                                                                                       |
+| `KAFKA_BROKERS`                                   | yes               | Comma-separated brokers; default `localhost:9092`.                                                                                         |
+| `KAFKA_CLIENT_ID`                                 | no                | Defaults to the service name.                                                                                                              |
+| `KAFKA_TOPIC_*`                                   | no                | Topic contract defaults live in platform config.                                                                                           |
+| `SERVICE_NAME`                                    | recommended       | `s1-access-security` … `s7-reconciliation`                                                                                                 |
+| `PORT`                                            | no                | Defaults to `3000`.                                                                                                                        |
+| `NODE_ENV`                                        | yes               | `production` in images.                                                                                                                    |
+| `BETTER_AUTH_SECRET`                              | yes               | At least 32 characters.                                                                                                                    |
+| `BETTER_AUTH_URL`                                 | yes for S1        | Public base URL of S1.                                                                                                                     |
+| `ARCJET_KEY`                                      | no                | When empty, Arcjet is not loaded.                                                                                                          |
+| `ARCJET_MODE`                                     | no                | `DRY_RUN` (default) or `LIVE`.                                                                                                             |
+| `S1_URL` … `S7_URL`                               | S1 only           | Service addresses used by the health board and gateway. S1 refuses localhost defaults when `NODE_ENV=production`.                          |
+| `EVENTS_CONSUMER_ENABLED`, `OUTBOX_RELAY_ENABLED` | no                | `true` by default. Set `false` for module-wiring tests or one-off jobs so no background loop hits the broker or database.                  |
+| `OUTBOX_POLL_INTERVAL_MS`                         | no                | Relay tick, default `1000`, minimum `100`.                                                                                                 |
+| `OUTBOX_BATCH_SIZE`                               | no                | Events claimed per tick, default `50`, range `1..500`.                                                                                     |
+| `OUTBOX_MAX_ATTEMPTS`                             | no                | Publish attempts before terminal `FAILED`, default `5`, range `1..100`.                                                                    |
+| `OUTBOX_LEASE_MS`                                 | no                | Claim lease before stale recovery, default `30000`, minimum `1000`.                                                                        |
+| `INTERNAL_SERVICE_TOKEN`                          | S1, S2, S3 and S4 | Shared secret for `POST /api/v1/internal/auth/step-up/verify`; S1 verifies it and rejects requests when absent or wrong, S2/S3/S4 call it. |
 
 Copy `docker/.env.example` to `docker/.env` and change every secret. Never bake
 secrets into an image. When a service runs outside Compose, load `.env` files in
