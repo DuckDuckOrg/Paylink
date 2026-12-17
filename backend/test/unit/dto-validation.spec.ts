@@ -3,7 +3,10 @@ import { validate } from 'class-validator';
 import { LoginRequestDto } from '../../apps/s1-access-security/src/auth-rbac/dto/auth.dto';
 import { TopUpNetCallbackDto } from '../../apps/s1-access-security/src/webhook-ingress/dto/webhook.dto';
 import { TopUpRequestDto } from '../../apps/s2-account-ledger/src/account-ledger/dto/accounts-wallet.dto';
-import { PayRequestDto } from '../../apps/s3-payment-orchestration/src/payments/dto/payments.dto';
+import {
+  PaymentSearchQueryDto,
+  PayRequestDto,
+} from '../../apps/s3-payment-orchestration/src/payments/dto/payments.dto';
 import {
   CreateLimitRuleRequestDto,
   LimitRulesQueryDto,
@@ -92,6 +95,28 @@ describe('request DTO validation', () => {
         settlementCycle: 'REAL_TIME',
         services: [],
       },
+      1,
+    ],
+    [
+      'S3 payment search accepts the documented query',
+      PaymentSearchQueryDto,
+      {
+        state: 'COMPLETED',
+        from: '2026-12-01T00:00:00.000Z',
+        to: '2026-12-05T00:00:00.000Z',
+        limit: 25,
+        cursor: 'abc',
+      },
+      0,
+    ],
+    ['S3 payment search rejects limit 0', PaymentSearchQueryDto, { limit: 0 }, 1],
+    ['S3 payment search rejects limit 101', PaymentSearchQueryDto, { limit: 101 }, 1],
+    ['S3 payment search rejects an unknown state', PaymentSearchQueryDto, { state: 'LOST' }, 1],
+    ['S3 payment search rejects a malformed from date', PaymentSearchQueryDto, { from: 'soon' }, 1],
+    [
+      'S3 payment search rejects an over-long cursor',
+      PaymentSearchQueryDto,
+      { cursor: 'c'.repeat(513) },
       1,
     ],
     ['S6 notifications reject an unknown status', NotificationsQueryDto, { status: 'LOST' }, 1],

@@ -18,9 +18,15 @@ const headers = (actorType: string, actorId = ACTOR_ID) => ({
   'x-actor-roles': actorType === 'AGENT' ? 'AGENT' : 'CUSTOMER',
 });
 
-describe('S3-PAY-03 - owning-service actor policy', () => {
+describe('S3 - owning-service actor policy', () => {
   let app: INestApplication;
-  let payments: { inquireBill: jest.Mock; payBill: jest.Mock };
+  let payments: {
+    inquireBill: jest.Mock;
+    payBill: jest.Mock;
+    searchPayments: jest.Mock;
+    getPayment: jest.Mock;
+    getPaymentHistory: jest.Mock;
+  };
 
   beforeAll(async () => {
     process.env.SERVICE_VERSION = 'test';
@@ -29,6 +35,9 @@ describe('S3-PAY-03 - owning-service actor policy', () => {
     payments = {
       inquireBill: jest.fn(async () => ({ quoteId: QUOTE_ID })),
       payBill: jest.fn(async () => ({ paymentRef: 'PL-1', state: 'COMPLETED' })),
+      searchPayments: jest.fn(async () => ({ items: [], nextCursor: null })),
+      getPayment: jest.fn(async () => ({ paymentRef: 'PL-1' })),
+      getPaymentHistory: jest.fn(async () => ({ paymentRef: 'PL-1', items: [] })),
     };
     const built = await buildServiceHarness({
       module: AppModule,
@@ -51,6 +60,9 @@ describe('S3-PAY-03 - owning-service actor policy', () => {
   beforeEach(() => {
     payments.inquireBill.mockClear();
     payments.payBill.mockClear();
+    payments.searchPayments.mockClear();
+    payments.getPayment.mockClear();
+    payments.getPaymentHistory.mockClear();
   });
 
   it('S3-PAY-01 - rejects an inquiry without gateway actor context with 403', async () => {
@@ -121,5 +133,44 @@ describe('S3-PAY-03 - owning-service actor policy', () => {
 
     expect(response.status).toBe(403);
     expect(payments.payBill).not.toHaveBeenCalled();
+  });
+
+  it('S3-PAY-02 - GET /payments without actor context is 403', async () => {
+    const response = await request(app.getHttpServer()).get('/api/v1/payments');
+
+    expect(response.status).toBe(403);
+    expect(payments.searchPayments).not.toHaveBeenCalled();
+  });
+
+  it('S3-PAY-02 - GET /payments allows CUSTOMER, AGENT and STAFF', async () => {
+    for (const actorType of ['CUSTOMER', 'AGENT', 'STAFF']) {
+      const response = await request(app.getHttpServer())
+        .get('/api/v1/payments')
+        .set(headers(actorType));
+
+      expect(response.status).toBe(200);
+    }
+    expect(payments.searchPayments).toHaveBeenCalledTimes(3);
+  });
+
+  it('S3-PAY-04 - GET /payments/:ref rejects SYSTEM with 403', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/payments/PL-1')
+      .set(headers('SYSTEM'));
+
+    expect(response.status).toBe(403);
+    expect(payments.getPayment).not.toHaveBeenCalled();
+  });
+
+  it('S3-PAY-05 - GET /payments/:ref/history passes the actor to the service unchanged', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/payments/PL-1/history')
+      .set(headers('AGENT'));
+
+    expect(response.status).toBe(200);
+    expect(payments.getPaymentHistory).toHaveBeenCalledWith(
+      'PL-1',
+      expect.objectContaining({ actorId: ACTOR_ID, actorType: 'AGENT', sessionId: SESSION_ID }),
+    );
   });
 });

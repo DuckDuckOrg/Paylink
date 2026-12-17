@@ -27,6 +27,8 @@ import { PrismaWalletBalanceProjectionRepository } from '../../apps/s2-account-l
 import { PrismaPaymentRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment.repository';
 import { PrismaPaymentRetryRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment-retry.repository';
 import { PrismaPaymentStateHistoryRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment-state-history.repository';
+import { PrismaRefundRequestRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-request.repository';
+import { PrismaRefundRecordRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-record.repository';
 import { PrismaIdempotencyRecordRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/idempotency-record.repository';
 import { PrismaFeeRuleRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/fee-rule.repository';
 import { PrismaPromotionRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/promotion.repository';
@@ -375,7 +377,7 @@ describeDb('repository diagram ports on Postgres', () => {
     }
   });
 
-  it('S3-PAY-02 - search filters by biller and cursor', async () => {
+  it('S3-PAY-02 - search filters by biller and keyset position', async () => {
     const prisma = new S3Prisma(config);
     const repository = new PrismaPaymentRepository(prisma);
     const billerId = randomUUID();
@@ -413,7 +415,7 @@ describeDb('repository diagram ports on Postgres', () => {
 
       const next = await repository.search({
         billerId,
-        cursor: page[0].paymentRef,
+        after: { createdAt: page[0].createdAt, paymentRef: page[0].paymentRef },
         limit: 1,
       });
       expect(next).toHaveLength(1);
@@ -423,6 +425,202 @@ describeDb('repository diagram ports on Postgres', () => {
       });
     } finally {
       await prisma.payment.deleteMany({ where: { billerId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S3-PAY-02 - equal createdAt rows page by paymentRef without repeats', async () => {
+    const prisma = new S3Prisma(config);
+    const repository = new PrismaPaymentRepository(prisma);
+    const billerId = randomUUID();
+    const customerId = randomUUID();
+    const createdAt = new Date('2026-12-04T08:00:00.000Z');
+    const base = {
+      customerId,
+      walletId: randomUUID(),
+      billerId,
+      serviceId: randomUUID(),
+      amountEgp: '10.00',
+      feeEgp: '1.00',
+      totalEgp: '11.00',
+      currency: 'EGP',
+      actorType: 'CUSTOMER' as const,
+      actorId: customerId,
+      state: 'INITIATED' as const,
+      createdAt,
+    };
+    const refs = [`PL-${unique()}-A`, `PL-${unique()}-B`, `PL-${unique()}-C`].sort().reverse();
+
+    try {
+      for (const paymentRef of refs) {
+        await repository.create({ ...base, paymentRef });
+      }
+
+      const first = await repository.search({ billerId, limit: 2 });
+      expect(first.map((row) => row.paymentRef)).toEqual(refs.slice(0, 2));
+
+      const second = await repository.search({
+        billerId,
+        after: {
+          createdAt: first[1].createdAt,
+          paymentRef: first[1].paymentRef,
+        },
+        limit: 2,
+      });
+      expect(second.map((row) => row.paymentRef)).toEqual(refs.slice(2));
+
+      const all = [...first, ...second].map((row) => row.paymentRef);
+      expect(new Set(all).size).toBe(3);
+    } finally {
+      await prisma.payment.deleteMany({ where: { billerId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S3-PAY-02 - a date range is from-inclusive and to-exclusive', async () => {
+    const prisma = new S3Prisma(config);
+    const repository = new PrismaPaymentRepository(prisma);
+    const billerId = randomUUID();
+    const customerId = randomUUID();
+    const base = {
+      customerId,
+      walletId: randomUUID(),
+      billerId,
+      serviceId: randomUUID(),
+      amountEgp: '10.00',
+      feeEgp: '1.00',
+      totalEgp: '11.00',
+      currency: 'EGP',
+      actorType: 'CUSTOMER' as const,
+      actorId: customerId,
+      state: 'INITIATED' as const,
+    };
+    const t0 = new Date('2026-12-01T00:00:00.000Z');
+    const t1 = new Date('2026-12-02T00:00:00.000Z');
+    const t2 = new Date('2026-12-03T00:00:00.000Z');
+    const inside = `PL-${unique()}`;
+
+    try {
+      await repository.create({ ...base, paymentRef: `PL-${unique()}`, createdAt: t0 });
+      await repository.create({ ...base, paymentRef: inside, createdAt: t1 });
+      await repository.create({ ...base, paymentRef: `PL-${unique()}`, createdAt: t2 });
+
+      const rows = await repository.search({ billerId, from: t1, to: t2 });
+      expect(rows.map((row) => row.paymentRef)).toEqual([inside]);
+    } finally {
+      await prisma.payment.deleteMany({ where: { billerId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S3-PAY-02 - an owner scope is ANDed with a conflicting customerId filter', async () => {
+    const prisma = new S3Prisma(config);
+    const repository = new PrismaPaymentRepository(prisma);
+    const billerId = randomUUID();
+    const owner = randomUUID();
+    const other = randomUUID();
+    const base = {
+      walletId: randomUUID(),
+      billerId,
+      serviceId: randomUUID(),
+      amountEgp: '10.00',
+      feeEgp: '1.00',
+      totalEgp: '11.00',
+      currency: 'EGP',
+      actorType: 'CUSTOMER' as const,
+      state: 'INITIATED' as const,
+    };
+    const ownRef = `PL-${unique()}`;
+    const otherRef = `PL-${unique()}`;
+
+    try {
+      await repository.create({
+        ...base,
+        paymentRef: ownRef,
+        customerId: owner,
+        actorId: owner,
+      });
+      await repository.create({
+        ...base,
+        paymentRef: otherRef,
+        customerId: other,
+        actorId: other,
+      });
+
+      const scoped = await repository.search({
+        billerId,
+        ownerActor: { actorType: 'CUSTOMER', actorId: owner },
+      });
+      expect(scoped.map((row) => row.paymentRef)).toEqual([ownRef]);
+
+      const conflicting = await repository.search({
+        billerId,
+        customerId: other,
+        ownerActor: { actorType: 'CUSTOMER', actorId: owner },
+      });
+      expect(conflicting).toEqual([]);
+    } finally {
+      await prisma.payment.deleteMany({ where: { billerId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S3-PAY-04 - refund requests and posted hold releases round-trip by paymentRef', async () => {
+    const prisma = new S3Prisma(config);
+    const payments = new PrismaPaymentRepository(prisma);
+    const requests = new PrismaRefundRequestRepository(prisma);
+    const records = new PrismaRefundRecordRepository(prisma);
+    const customerId = randomUUID();
+    const paymentRef = `PL-${unique()}`;
+
+    try {
+      await payments.create({
+        paymentRef,
+        customerId,
+        walletId: randomUUID(),
+        billerId: randomUUID(),
+        serviceId: randomUUID(),
+        amountEgp: '10.00',
+        feeEgp: '1.00',
+        totalEgp: '11.00',
+        currency: 'EGP',
+        state: 'COMPLETED',
+        actorType: 'CUSTOMER',
+        actorId: customerId,
+      });
+      const request = await prisma.refundRequest.create({
+        data: {
+          paymentRef,
+          requestedByCustomerId: customerId,
+          priorState: 'COMPLETED',
+          refundDeadline: new Date('2027-01-16T00:00:00Z'),
+          reason: 'duplicate',
+          status: 'REQUESTED',
+          requestedAt: new Date('2026-12-16T00:00:00Z'),
+        },
+      });
+      await prisma.refundRecord.create({
+        data: {
+          paymentRef,
+          refundType: 'HOLD_RELEASE',
+          principalEgp: '10.00',
+          feeEgp: '1.00',
+          commissionEgp: '0.00',
+          status: 'POSTED',
+          reason: 'hold released',
+        },
+      });
+
+      await expect(requests.findByPayment(paymentRef)).resolves.toEqual([
+        expect.objectContaining({ refundRequestId: request.refundRequestId, status: 'REQUESTED' }),
+      ]);
+      await expect(records.findByPayment(paymentRef)).resolves.toEqual([
+        expect.objectContaining({ refundType: 'HOLD_RELEASE', status: 'POSTED' }),
+      ]);
+    } finally {
+      await prisma.refundRecord.deleteMany({ where: { paymentRef } });
+      await prisma.refundRequest.deleteMany({ where: { paymentRef } });
+      await prisma.payment.deleteMany({ where: { paymentRef } });
       await prisma.$disconnect();
     }
   });
@@ -524,8 +722,40 @@ describeDb('repository diagram ports on Postgres', () => {
         occurredAt: now(),
       });
 
+      const tieAt = new Date(now().getTime() + 1_000);
+      const tieA = randomUUID();
+      const tieB = randomUUID();
+      await history.append({
+        historyId: tieB,
+        paymentRef,
+        fromState: 'SENTTOBILLER',
+        toState: 'COMPLETED',
+        transitionEvent: 'SUCCESS_CONFIRMED',
+        expectedStateVersion: 2,
+        actorType: 'SYSTEM',
+        actorId,
+        occurredAt: tieAt,
+      });
+      await history.append({
+        historyId: tieA,
+        paymentRef,
+        fromState: 'SENTTOBILLER',
+        toState: 'UNKNOWN',
+        transitionEvent: 'TIMEOUT',
+        expectedStateVersion: 2,
+        actorType: 'SYSTEM',
+        actorId,
+        occurredAt: tieAt,
+      });
+
       const rows = await history.findByPayment(paymentRef);
-      expect(rows.map((row) => row.toState)).toEqual(['FUNDSHELD', 'SENTTOBILLER']);
+      expect(rows.map((row) => row.toState)).toEqual([
+        'FUNDSHELD',
+        'SENTTOBILLER',
+        ...([tieA, tieB].sort()[0] === tieA ? ['UNKNOWN', 'COMPLETED'] : ['COMPLETED', 'UNKNOWN']),
+      ]);
+      expect(rows[0].fromState).toBeNull();
+      expect(rows.slice(2).map((row) => row.historyId)).toEqual([tieA, tieB].sort());
     } finally {
       await prisma.paymentStateHistory.deleteMany({ where: { paymentRef } });
       await prisma.payment.deleteMany({ where: { paymentRef } });

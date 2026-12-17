@@ -36,10 +36,10 @@ Rules:
 - Parameters: query:paymentRef, query:customerId, query:agentId, query:billerId, query:state, query:from, query:to, query:limit, query:cursor
 - Success: `200` - Paginated payments.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: `limit` is 1-100 (default 25); rows are ordered by `createdAt DESC, paymentRef DESC`; `nextCursor` is null on the last page. A CUSTOMER sees only payments where `customerId` is the actor, an AGENT only where `agentId` is the actor, and SUPPORT may search all. A query filter narrows but never widens that scope. `from` is inclusive and `to` is exclusive; `from > to` is `400`. `cursor` is opaque, scoped to this endpoint and expires after 24 hours.
+- Side effects / transaction: read-only; no payment, history, audit or outbox row is written.
+- Idempotency: safe and idempotent; no `Idempotency-Key` is required or stored.
+- Example: `GET /api/v1/payments?state=UNKNOWN&limit=2` -> `{"items":[{"paymentRef":"PL-2026-000123","state":"UNKNOWN","amountEgp":"250.00","feeEgp":"2.50","totalEgp":"252.50","createdAt":"2026-12-04T18:01:00Z"}],"nextCursor":null}`.
 
 ## S3-PAY-03 - payBill
 
@@ -66,10 +66,10 @@ Rules:
 - Parameters: path:paymentRef
 - Success: `200` - Payment detail.
 - Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: the owning CUSTOMER (`customerId`) or AGENT (`agentId`), or SUPPORT, may read; a missing reference is `404` and an existing payment the actor may not read is `403`. `closed` is derived, never stored: Completed is closed when `now > refundDeadline` and no refund request is open; Failed is closed when its hold release is posted; Rejected and Refunded are closed; every other state is not. `refundRequest` is the open request if one exists, otherwise the latest by `requestedAt`; `history` is the complete history ordered by `occurredAt`.
+- Side effects / transaction: read-only; no row is written.
+- Idempotency: safe and idempotent; no key.
+- Example: `GET /api/v1/payments/PL-2026-000123` -> the `PaymentView` fields plus `"closed": false`, `"refundRequest": null` and `"history": [{"fromState": null, "toState": "INITIATED", "transitionEvent": "PAYMENT_ACCEPTED", "occurredAt": "2026-12-04T18:01:00Z"}]`.
 
 ## S3-PAY-05 - getPaymentHistory
 
@@ -81,10 +81,10 @@ Rules:
 - Parameters: path:paymentRef
 - Success: `200` - State history.
 - Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: the owning CUSTOMER (`customerId`) or AGENT (`agentId`), or SUPPORT, may read; a missing reference is `404` and an existing payment the actor may not read is `403`. Items are all history rows ordered by `occurredAt ASC, historyId ASC`; the initial row keeps `fromState: null`; every row carries the CAS `expectedStateVersion`.
+- Side effects / transaction: read-only; no row is written.
+- Idempotency: safe and idempotent; no key.
+- Example: `GET /api/v1/payments/PL-2026-000123/history` -> `{"paymentRef":"PL-2026-000123","items":[{"historyId":"6f1a...","fromState":null,"toState":"INITIATED","transitionEvent":"PAYMENT_ACCEPTED","expectedStateVersion":0,"actorType":"CUSTOMER","actorId":"...","reason":null,"occurredAt":"2026-12-04T18:01:00Z"}]}`.
 
 ## S3-REF-01 - requestRefund
 
@@ -232,10 +232,10 @@ Rules:
 | SPEC id       | FR                                      | operationId           | Test file | Status |
 | ------------- | --------------------------------------- | --------------------- | --------- | ------ |
 | S3-PAY-01     | FR-8, FR-16                             | inquireBill           | backend/test/unit/s3-pay-inquiry.spec.ts | implemented |
-| S3-PAY-02     | FR-20                                   | searchPayments        | -         | stub   |
+| S3-PAY-02     | FR-20                                   | searchPayments        | backend/test/unit/s3-payment-search.spec.ts | implemented |
 | S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | backend/test/unit/s3-pay-bill.spec.ts    | implemented |
-| S3-PAY-04     | FR-20                                   | getPayment            | -         | stub   |
-| S3-PAY-05     | FR-11, FR-20                            | getPaymentHistory     | -         | stub   |
+| S3-PAY-04     | FR-20                                   | getPayment            | backend/test/unit/s3-payment-detail.spec.ts | implemented |
+| S3-PAY-05     | FR-11, FR-20                            | getPaymentHistory     | backend/test/unit/s3-payment-history.spec.ts | implemented |
 | S3-REF-01     | FR-10, FR-27                            | requestRefund         | -         | stub   |
 | S3-REF-02     | FR-10, FR-25, FR-27                     | approveRefund         | -         | stub   |
 | S3-UNKNOWN-01 | FR-13, FR-26                            | resolveUnknownPayment | -         | stub   |

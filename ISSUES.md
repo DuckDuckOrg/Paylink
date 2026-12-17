@@ -96,7 +96,7 @@ Rules:
 - [ ] **S3-1 `feat(s3): implement bill inquiry and payment creation`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/22))
   - SPEC `S3-PAY-01`, `S3-PAY-03`. Done when a retry returns the stored
     response with no double debit.
-- [ ] **S3-2 `feat(s3): implement payment search, detail and history`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/23))
+- [x] **S3-2 `feat(s3): implement payment search, detail and history`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/23))
   - SPEC `S3-PAY-02`, `S3-PAY-04`, `S3-PAY-05`. Done when an actor sees only
     payments it may see.
 - [ ] **S3-3 `feat(s3): implement fee rule and promotion admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/24))

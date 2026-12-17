@@ -56,26 +56,49 @@ export class PrismaPaymentRepository extends PaymentRepository {
 
   search(filter: PaymentSearchFilter): Promise<Payment[]> {
     const where: Prisma.PaymentWhereInput = {
-      ...(filter.paymentRef ? { paymentRef: filter.paymentRef } : {}),
-      ...(filter.customerId ? { customerId: filter.customerId } : {}),
-      ...(filter.agentId ? { agentId: filter.agentId } : {}),
-      ...(filter.billerId ? { billerId: filter.billerId } : {}),
-      ...(filter.state ? { state: filter.state } : {}),
-      ...(filter.from || filter.to
-        ? {
-            createdAt: {
-              ...(filter.from ? { gte: filter.from } : {}),
-              ...(filter.to ? { lt: filter.to } : {}),
-            },
-          }
-        : {}),
+      AND: [
+        {
+          ...(filter.paymentRef ? { paymentRef: filter.paymentRef } : {}),
+          ...(filter.customerId ? { customerId: filter.customerId } : {}),
+          ...(filter.agentId ? { agentId: filter.agentId } : {}),
+          ...(filter.billerId ? { billerId: filter.billerId } : {}),
+          ...(filter.state ? { state: filter.state } : {}),
+          ...(filter.from || filter.to
+            ? {
+                createdAt: {
+                  ...(filter.from ? { gte: filter.from } : {}),
+                  ...(filter.to ? { lt: filter.to } : {}),
+                },
+              }
+            : {}),
+        },
+        ...(filter.ownerActor
+          ? [
+              filter.ownerActor.actorType === 'CUSTOMER'
+                ? { customerId: filter.ownerActor.actorId }
+                : { agentId: filter.ownerActor.actorId },
+            ]
+          : []),
+        ...(filter.after
+          ? [
+              {
+                OR: [
+                  { createdAt: { lt: filter.after.createdAt } },
+                  {
+                    createdAt: filter.after.createdAt,
+                    paymentRef: { lt: filter.after.paymentRef },
+                  },
+                ],
+              },
+            ]
+          : []),
+      ],
     };
 
     return this.prisma.payment.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
-      take: filter.limit ?? 50,
-      ...(filter.cursor ? { cursor: { paymentRef: filter.cursor }, skip: 1 } : {}),
+      orderBy: [{ createdAt: 'desc' }, { paymentRef: 'desc' }],
+      take: filter.limit ?? 25,
     });
   }
 

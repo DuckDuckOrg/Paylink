@@ -24,6 +24,7 @@ import type { IdempotencyClaim } from '../../apps/s3-payment-orchestration/src/p
 import type { IdempotencyResponse } from '../../apps/s3-payment-orchestration/src/payments/domain/idempotency-response';
 import type { IdempotencyRecord } from '../../apps/s3-payment-orchestration/src/payments/entities/idempotency-record.entity';
 import type { Payment } from '../../apps/s3-payment-orchestration/src/payments/entities/payment.entity';
+import type { PaymentSearchFilter } from '../../apps/s3-payment-orchestration/src/payments/dto/payment-search.filter';
 import type { PaymentRetry } from '../../apps/s3-payment-orchestration/src/payments/entities/payment-retry.entity';
 import type { PaymentStateHistory } from '../../apps/s3-payment-orchestration/src/payments/entities/payment-state-history.entity';
 import { IdempotencyStore } from '../../apps/s3-payment-orchestration/src/payments/idempotency-store.service';
@@ -33,6 +34,8 @@ import { PaymentReferenceGenerator } from '../../apps/s3-payment-orchestration/s
 import { PaymentStateMachine } from '../../apps/s3-payment-orchestration/src/payments/payment-state-machine.service';
 import { PaymentTransactionManager } from '../../apps/s3-payment-orchestration/src/payments/payment-transaction-manager.service';
 import { PaymentsService } from '../../apps/s3-payment-orchestration/src/payments/payments.service';
+import { PaymentSearchService } from '../../apps/s3-payment-orchestration/src/payments/payment-search-service.service';
+import { PaymentClosedPolicy } from '../../apps/s3-payment-orchestration/src/payments/payment-closed-policy.service';
 import {
   AuditPort,
   type AuditEntry,
@@ -69,6 +72,9 @@ import { PaymentRepository } from '../../apps/s3-payment-orchestration/src/payme
 import { PaymentRetryRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment-retry.repository';
 import { PaymentStateHistoryRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment-state-history.repository';
 import { RefundRecordRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-record.repository';
+import { RefundRequestRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-request.repository';
+import type { RefundRecord } from '../../apps/s3-payment-orchestration/src/payments/entities/refund-record.entity';
+import type { RefundRequest } from '../../apps/s3-payment-orchestration/src/payments/entities/refund-request.entity';
 import { RetryPolicy } from '../../apps/s3-payment-orchestration/src/payments/retry-policy.service';
 import { SagaCoordinator } from '../../apps/s3-payment-orchestration/src/payments/saga-coordinator.service';
 import {
@@ -342,8 +348,41 @@ export class MemoryIdempotencyRecordRepository extends IdempotencyRecordReposito
 
 // --------------------------------------------------------------- payments
 
+let paymentSequence = 0;
+
+export function paymentRow(overrides: Partial<Payment> & Record<string, unknown> = {}): Payment {
+  const row = {
+    paymentRef: `PL-2026-${String(++paymentSequence).padStart(6, '0')}`,
+    customerId: uuid(1),
+    agentId: null,
+    walletId: uuid(20),
+    quoteId: null,
+    billerId: uuid(10),
+    serviceId: uuid(11),
+    amountEgp: dec('100.00'),
+    feeEgp: dec('2.50'),
+    totalEgp: dec('102.50'),
+    currency: 'EGP',
+    state: 'INITIATED',
+    stateVersion: 0,
+    actorType: 'CUSTOMER',
+    actorId: uuid(1),
+    rejectionReason: null,
+    createdAt: new Date('2026-12-04T08:00:00Z'),
+    updatedAt: new Date('2026-12-04T08:00:00Z'),
+    completedAt: null,
+    refundDeadline: null,
+    ...overrides,
+  } as any;
+  for (const field of ['amountEgp', 'feeEgp', 'totalEgp']) {
+    if (typeof row[field] === 'string') row[field] = dec(row[field]);
+  }
+  return row as Payment;
+}
+
 export class MemoryPaymentRepository extends PaymentRepository {
   readonly rows = new Map<string, Payment>();
+  readonly searchFilters: PaymentSearchFilter[] = [];
 
   async create(data: any): Promise<Payment> {
     const row = {
@@ -377,8 +416,39 @@ export class MemoryPaymentRepository extends PaymentRepository {
   async findDueForRetry() {
     return [...this.rows.values()];
   }
-  async search() {
-    return [...this.rows.values()];
+  async search(filter: PaymentSearchFilter = {}) {
+    this.searchFilters.push(filter);
+    let rows = [...this.rows.values()];
+    if (filter.paymentRef) rows = rows.filter((row) => row.paymentRef === filter.paymentRef);
+    if (filter.customerId) rows = rows.filter((row) => row.customerId === filter.customerId);
+    if (filter.agentId) rows = rows.filter((row) => row.agentId === filter.agentId);
+    if (filter.billerId) rows = rows.filter((row) => row.billerId === filter.billerId);
+    if (filter.state) rows = rows.filter((row) => row.state === filter.state);
+    if (filter.from) rows = rows.filter((row) => row.createdAt >= filter.from!);
+    if (filter.to) rows = rows.filter((row) => row.createdAt < filter.to!);
+    if (filter.ownerActor) {
+      const owner = filter.ownerActor;
+      rows = rows.filter((row) =>
+        owner.actorType === 'CUSTOMER'
+          ? row.customerId === owner.actorId
+          : row.agentId === owner.actorId,
+      );
+    }
+    if (filter.after) {
+      const after = filter.after;
+      rows = rows.filter(
+        (row) =>
+          row.createdAt < after.createdAt ||
+          (row.createdAt.getTime() === after.createdAt.getTime() &&
+            row.paymentRef < after.paymentRef),
+      );
+    }
+    rows.sort(
+      (a, b) =>
+        b.createdAt.getTime() - a.createdAt.getTime() ||
+        (a.paymentRef < b.paymentRef ? 1 : a.paymentRef > b.paymentRef ? -1 : 0),
+    );
+    return rows.slice(0, filter.limit ?? 25);
   }
   async findById(id: string) {
     return this.rows.get(id) ?? null;
@@ -401,6 +471,26 @@ export class MemoryPaymentRepository extends PaymentRepository {
   }
 }
 
+let historySequence = 0;
+
+export function historyRow(
+  overrides: Partial<PaymentStateHistory> & Record<string, unknown> = {},
+): PaymentStateHistory {
+  return {
+    historyId: uuid(50_000 + ++historySequence),
+    paymentRef: 'PL-2026-000001',
+    fromState: null,
+    toState: 'INITIATED',
+    transitionEvent: 'PAYMENT_ACCEPTED',
+    expectedStateVersion: 0,
+    actorType: 'CUSTOMER',
+    actorId: uuid(1),
+    reason: null,
+    occurredAt: new Date('2026-12-04T08:00:00Z'),
+    ...overrides,
+  } as PaymentStateHistory;
+}
+
 export class MemoryPaymentStateHistoryRepository extends PaymentStateHistoryRepository {
   readonly rows: PaymentStateHistory[] = [];
   async append(history: any) {
@@ -409,7 +499,13 @@ export class MemoryPaymentStateHistoryRepository extends PaymentStateHistoryRepo
     return row;
   }
   async findByPayment(paymentRef: string) {
-    return this.rows.filter((row) => row.paymentRef === paymentRef);
+    return this.rows
+      .filter((row) => row.paymentRef === paymentRef)
+      .sort(
+        (a, b) =>
+          a.occurredAt.getTime() - b.occurredAt.getTime() ||
+          (a.historyId < b.historyId ? -1 : a.historyId > b.historyId ? 1 : 0),
+      );
   }
   async findById(id: string) {
     return this.rows.find((row) => row.historyId === id) ?? null;
@@ -451,12 +547,76 @@ export class MemoryPaymentRetryRepository extends PaymentRetryRepository {
   }
 }
 
+let refundRecordSequence = 0;
+
+export function refundRecordRow(
+  overrides: Partial<RefundRecord> & Record<string, unknown> = {},
+): RefundRecord {
+  const row = {
+    refundId: uuid(70_000 + ++refundRecordSequence),
+    paymentRef: 'PL-2026-000001',
+    refundRequestId: null,
+    refundType: 'HOLD_RELEASE',
+    principalEgp: dec('100.00'),
+    feeEgp: dec('2.50'),
+    commissionEgp: dec('0.00'),
+    status: 'POSTED',
+    ledgerTransactionId: null,
+    auditId: null,
+    reason: null,
+    createdAt: new Date('2026-12-04T08:00:00Z'),
+    ...overrides,
+  } as any;
+  for (const field of ['principalEgp', 'feeEgp', 'commissionEgp']) {
+    if (typeof row[field] === 'string') row[field] = dec(row[field]);
+  }
+  return row as RefundRecord;
+}
+
 export class MemoryRefundRecordRepository extends RefundRecordRepository {
   readonly rows: any[] = [];
   async create(data: any) {
     const row = { refundId: uuid(7000 + this.rows.length), ...data };
     this.rows.push(row);
     return row;
+  }
+  async findByPayment(paymentRef: string) {
+    return this.rows.filter((row) => row.paymentRef === paymentRef);
+  }
+}
+
+let refundRequestSequence = 0;
+
+export function refundRequestRow(
+  overrides: Partial<RefundRequest> & Record<string, unknown> = {},
+): RefundRequest {
+  return {
+    refundRequestId: uuid(60_000 + ++refundRequestSequence),
+    paymentRef: 'PL-2026-000001',
+    requestedByCustomerId: uuid(1),
+    priorState: 'COMPLETED',
+    refundDeadline: new Date('2027-01-01T00:00:00Z'),
+    reason: 'duplicate',
+    status: 'REQUESTED',
+    approvalId: null,
+    decisionId: null,
+    approvedByStaffId: null,
+    auditId: null,
+    requestedAt: new Date('2026-12-10T00:00:00Z'),
+    decidedAt: null,
+    attempts: 0,
+    nextAttemptAt: null,
+    lastError: null,
+    ...overrides,
+  } as RefundRequest;
+}
+
+export class MemoryRefundRequestRepository extends RefundRequestRepository {
+  readonly rows: RefundRequest[] = [];
+  async findByPayment(paymentRef: string) {
+    return this.rows
+      .filter((row) => row.paymentRef === paymentRef)
+      .sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime());
   }
 }
 
@@ -734,6 +894,7 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
   const history = new MemoryPaymentStateHistoryRepository();
   const retries = new MemoryPaymentRetryRepository();
   const refunds = new MemoryRefundRecordRepository();
+  const refundRequests = new MemoryRefundRequestRepository();
   const audit = new MemoryAuditPort();
   const outbox = new MemoryOutboxPort();
   const unitOfWork = new MemoryUnitOfWork();
@@ -773,6 +934,13 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     new CommissionCalculator(),
   );
 
+  const search = new PaymentSearchService(
+    payments,
+    history,
+    refundRequests,
+    refunds,
+    new PaymentClosedPolicy(),
+  );
   const service = new PaymentsService(
     quoteRows,
     payments,
@@ -792,10 +960,12 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     ledger,
     wallets,
     refunds,
+    search,
   );
 
   return {
     service,
+    search,
     quoteRows,
     feeRules,
     promotions,
@@ -806,6 +976,7 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     history,
     retries,
     refunds,
+    refundRequests,
     audit,
     outbox,
     unitOfWork,

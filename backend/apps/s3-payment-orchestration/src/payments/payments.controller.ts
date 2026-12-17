@@ -14,6 +14,9 @@ import type { Response } from 'express';
 import { AllowedActorTypes } from './actor-types.decorator';
 import { CurrentActor } from './current-actor.decorator';
 import { PaymentActorGuard } from './payment-actor.guard';
+import type { PaymentDetail } from './domain/payment-detail';
+import type { PaymentHistoryView } from './domain/payment-history-view';
+import type { PaymentPage } from './domain/payment-page';
 import { PaymentsService, type PaymentView } from './payments.service';
 import { RequireStepUp } from '../step-up/require-step-up.decorator';
 import type { ActorContext } from './ports/actor-context.port';
@@ -58,18 +61,33 @@ export class PaymentsController {
   }
 
   @Get('payments')
-  searchPayments(@Query() query: PaymentSearchQueryDto): Promise<unknown> {
-    return this.payments.searchPayments(query);
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT', 'STAFF')
+  searchPayments(
+    @Query() query: PaymentSearchQueryDto,
+    @CurrentActor() actor: ActorContext,
+  ): Promise<PaymentPage> {
+    return this.payments.searchPayments(query, actor);
   }
 
   @Get('payments/:paymentRef')
-  getPayment(@Param('paymentRef') paymentRef: string): Promise<unknown> {
-    return this.payments.getPayment(paymentRef);
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT', 'STAFF')
+  getPayment(
+    @Param('paymentRef') paymentRef: string,
+    @CurrentActor() actor: ActorContext,
+  ): Promise<PaymentDetail> {
+    return this.payments.getPayment(paymentRef, actor);
   }
 
   @Get('payments/:paymentRef/history')
-  getPaymentHistory(@Param('paymentRef') paymentRef: string): Promise<unknown> {
-    return this.payments.getPaymentHistory(paymentRef);
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT', 'STAFF')
+  getPaymentHistory(
+    @Param('paymentRef') paymentRef: string,
+    @CurrentActor() actor: ActorContext,
+  ): Promise<PaymentHistoryView> {
+    return this.payments.getPaymentHistory(paymentRef, actor);
   }
 
   @Post('payments/:paymentRef/refunds')

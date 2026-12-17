@@ -118,57 +118,77 @@ describe('F3 - PaymentsController', () => {
     expect(res.status).toBe(400);
   });
 
-  it('GET /payments returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/payments');
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.search',
-      instance: '/api/v1/payments',
+  it('GET /payments returns 200 with items and nextCursor', async () => {
+    svc.searchPayments.mockResolvedValueOnce({
+      items: [{ paymentRef: 'PL-1' }],
+      nextCursor: 'next',
     });
+    const res = await request(app.getHttpServer()).get('/api/v1/payments').set(ACTOR_HEADERS);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ items: [{ paymentRef: 'PL-1' }], nextCursor: 'next' });
   });
   it('GET /payments delegates query', async () => {
     svc.searchPayments.mockResolvedValueOnce({ items: [] });
-    const res = await request(app.getHttpServer()).get('/api/v1/payments?state=COMPLETED');
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/payments?state=COMPLETED')
+      .set(ACTOR_HEADERS);
     expect(res.status).toBe(200);
     expect(svc.searchPayments).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'COMPLETED' }),
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'] }),
     );
   });
 
-  it('GET /payments/:paymentRef returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1');
-    expect(res.status).toBe(501);
+  it('GET /payments/:paymentRef returns 200 with the detail', async () => {
+    svc.getPayment.mockResolvedValueOnce({
+      paymentRef: 'p1',
+      closed: false,
+      refundRequest: null,
+      history: [],
+    });
+    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1').set(ACTOR_HEADERS);
+    expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.get',
-      instance: '/api/v1/payments/p1',
+      paymentRef: 'p1',
+      closed: false,
+      refundRequest: null,
+      history: [],
     });
   });
   it('GET /payments/:paymentRef delegates paymentRef', async () => {
     svc.getPayment.mockResolvedValueOnce({ paymentRef: 'p1' });
-    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1');
+    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1').set(ACTOR_HEADERS);
     expect(res.status).toBe(200);
-    expect(svc.getPayment).toHaveBeenCalledWith('p1');
+    expect(svc.getPayment).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'] }),
+    );
   });
 
-  it('GET /payments/:paymentRef/history returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1/history');
-    expect(res.status).toBe(501);
+  it('GET /payments/:paymentRef/history returns 200 with items', async () => {
+    svc.getPaymentHistory.mockResolvedValueOnce({
+      paymentRef: 'p1',
+      items: [{ historyId: 'h1', fromState: null, toState: 'INITIATED' }],
+    });
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/payments/p1/history')
+      .set(ACTOR_HEADERS);
+    expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.history',
-      instance: '/api/v1/payments/p1/history',
+      paymentRef: 'p1',
+      items: [{ historyId: 'h1', fromState: null, toState: 'INITIATED' }],
     });
   });
   it('GET /payments/:paymentRef/history delegates paymentRef', async () => {
     svc.getPaymentHistory.mockResolvedValueOnce([]);
-    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1/history');
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/payments/p1/history')
+      .set(ACTOR_HEADERS);
     expect(res.status).toBe(200);
-    expect(svc.getPaymentHistory).toHaveBeenCalledWith('p1');
+    expect(svc.getPaymentHistory).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'] }),
+    );
   });
 
   it('POST /payments/:paymentRef/refunds returns 501 stub problem+json', async () => {

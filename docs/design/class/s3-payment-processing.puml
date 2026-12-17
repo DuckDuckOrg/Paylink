@@ -17,7 +17,7 @@ package "S3 :: Payment Processing" {
       +inquire(billerId: UUID, serviceId: UUID, fields: List<FieldValue>): Promise<QuoteView>
       +pay(command: PayCommand, idempotencyKey: String): Promise<PaymentView>
       +getPayment(paymentRef: String, actor: AuthPrincipal): Promise<PaymentDetail>
-      +searchPayments(filter: PaymentSearchFilter): Promise<PaymentPage>
+      +searchPayments(query: PaymentSearchQueryDto, actor: AuthPrincipal): Promise<PaymentPage>
       +getHistory(paymentRef: String, actor: AuthPrincipal): Promise<PaymentHistoryView>
       +applyResult(command: ApplyResultCommand): Promise<PaymentView>
       +requestRefund(paymentRef: String, command: RefundRequestCommand, idempotencyKey: String): Promise<RefundRequestView>
@@ -33,7 +33,6 @@ package "S3 :: Payment Processing" {
       -references: PaymentReferenceGenerator
       -transactions: PaymentTransactionManager
       -search: PaymentSearchService
-      -closed: PaymentClosedPolicy
       -payments: PaymentRepository
       -quotes: QuoteRepository
       -daily: DailyAllowanceRepository
@@ -46,8 +45,9 @@ package "S3 :: Payment Processing" {
       -audit: AuditPort
       +inquire(billerId: UUID, serviceId: UUID, fields: List<FieldValue>): Promise<Quote>
       +pay(command: PayCommand, idempotencyKey: String): Promise<Payment>
-      +getPayment(paymentRef: String): Promise<PaymentDetail>
-      +searchPayments(filter: PaymentSearchFilter): Promise<PaymentPage>
+      +getPayment(paymentRef: String, actor: AuthPrincipal): Promise<PaymentDetail>
+      +searchPayments(query: PaymentSearchQueryDto, actor: AuthPrincipal): Promise<PaymentPage>
+      +getHistory(paymentRef: String, actor: AuthPrincipal): Promise<PaymentHistoryView>
       +applyResult(command: ApplyResultCommand): Promise<Payment>
     }
 
@@ -79,13 +79,17 @@ package "S3 :: Payment Processing" {
 
     class PaymentSearchService <<service>> {
       -payments: PaymentRepository
-      +search(filter: PaymentSearchFilter): Promise<PaymentPage>
-      +getDetail(paymentRef: String): Promise<PaymentDetail>
-      +getHistory(paymentRef: String): Promise<PaymentHistoryView>
+      -history: PaymentStateHistoryRepository
+      -refundRequests: RefundRequestRepository
+      -refundRecords: RefundRecordRepository
+      -closed: PaymentClosedPolicy
+      +search(query: PaymentSearchQueryDto, actor: AuthPrincipal): Promise<PaymentPage>
+      +getDetail(paymentRef: String, actor: AuthPrincipal): Promise<PaymentDetail>
+      +getHistory(paymentRef: String, actor: AuthPrincipal): Promise<PaymentHistoryView>
     }
 
     class PaymentClosedPolicy <<service>> {
-      +isClosed(payment: Payment, now: Instant): Boolean
+      +isClosed(payment: Payment, now: Instant, facts: ClosureFacts): Boolean
     }
 
     class DailyAllowanceService <<service>> {
@@ -123,11 +127,11 @@ package "S3 :: Payment Processing" {
     class PaymentStateHistory <<entity>> {
       +historyId: UUID
       +paymentRef: String
-      +fromState: PaymentState
+      +fromState: PaymentState?
       +toState: PaymentState
       +transitionEvent: PaymentEvent
       +expectedStateVersion: Int
-      +actorType: PaymentActorType
+      +actorType: ActorType
       +actorId: UUID
       +reason: String
       +occurredAt: Instant
@@ -268,7 +272,7 @@ package "S3 :: Payment Processing" {
       +value: String
     }
 
-    class PaymentSearchFilter <<dto>> {
+    class PaymentSearchQueryDto <<dto>> {
       +paymentRef: String
       +customerId: UUID
       +agentId: UUID
@@ -278,6 +282,34 @@ package "S3 :: Payment Processing" {
       +to: Instant
       +cursor: String
       +limit: Int
+    }
+
+    class PaymentSearchFilter <<dto>> {
+      +paymentRef: String
+      +customerId: UUID
+      +agentId: UUID
+      +billerId: UUID
+      +state: PaymentState
+      +from: Instant
+      +to: Instant
+      +after: PaymentCursorPosition
+      +ownerActor: OwnerScope
+      +limit: Int
+    }
+
+    class PaymentCursorPosition <<value object>> {
+      +createdAt: Instant
+      +paymentRef: String
+    }
+
+    class OwnerScope <<value object>> {
+      +actorType: ActorType
+      +actorId: UUID
+    }
+
+    class ClosureFacts <<value object>> {
+      +hasOpenRefundRequest: Boolean
+      +holdReleasePosted: Boolean
     }
 
     class PaymentPage <<value object>> {
@@ -295,15 +327,26 @@ package "S3 :: Payment Processing" {
     }
 
     class PaymentDetail <<value object>> {
-      +payment: Payment
-      +history: List<PaymentStateHistory>
-      +refundRequest: RefundRequestView
       +closed: Boolean
+      +refundRequest: RefundRequestView
+      +history: List<PaymentStateHistoryView>
+    }
+
+    class PaymentStateHistoryView <<value object>> {
+      +historyId: UUID
+      +fromState: PaymentState?
+      +toState: PaymentState
+      +transitionEvent: PaymentEvent
+      +expectedStateVersion: Int
+      +actorType: ActorType
+      +actorId: UUID
+      +reason: String
+      +occurredAt: Instant
     }
 
     class PaymentHistoryView <<value object>> {
       +paymentRef: String
-      +items: List<PaymentStateHistory>
+      +items: List<PaymentStateHistoryView>
     }
 
     class QuoteView <<value object>> {
@@ -439,6 +482,15 @@ package "S3 :: Payment Processing" {
       +findByPayment(paymentRef: String): Promise<List<PaymentStateHistory>>
     }
 
+    interface RefundRequestRepository <<port>> {
+      +findByPayment(paymentRef: String): Promise<List<RefundRequest>>
+    }
+
+    interface RefundRecordRepository <<port>> {
+      +create(record: RefundRecord): Promise<RefundRecord>
+      +findByPayment(paymentRef: String): Promise<List<RefundRecord>>
+    }
+
     interface PaymentRetryRepository <<port>> {
       +save(retry: PaymentRetry): Promise<PaymentRetry>
       +findDue(now: Instant): Promise<List<PaymentRetry>>
@@ -568,7 +620,6 @@ PaymentProcessingService --> IdempotencyStore
 PaymentProcessingService --> PaymentReferenceGenerator
 PaymentProcessingService --> PaymentTransactionManager
 PaymentProcessingService --> PaymentSearchService
-PaymentProcessingService --> PaymentClosedPolicy
 PaymentProcessingService --> DailyAllowanceService
 PaymentProcessingService --> PaymentRepository
 PaymentProcessingService --> QuoteRepository
@@ -586,6 +637,17 @@ PaymentTransactionManager --> DailyAllowanceRepository
 PaymentTransactionManager --> OutboxPort
 PaymentTransactionManager --> AuditPort
 PaymentSearchService --> PaymentRepository
+PaymentSearchService --> PaymentStateHistoryRepository
+PaymentSearchService --> RefundRequestRepository
+PaymentSearchService --> RefundRecordRepository
+PaymentSearchService --> PaymentClosedPolicy
+PaymentClosedPolicy ..> ClosureFacts
+PaymentSearchQueryDto ..> PaymentSearchFilter
+PaymentSearchFilter --> PaymentCursorPosition
+PaymentSearchFilter --> OwnerScope
+PaymentView <|-- PaymentDetail
+PaymentDetail *-- PaymentStateHistoryView
+PaymentHistoryView *-- PaymentStateHistoryView
 IdempotencyStore --> IdempotencyRecordRepository
 DailyAllowanceService --> DailyAllowanceRepository
 

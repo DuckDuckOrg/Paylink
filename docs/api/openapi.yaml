@@ -1921,7 +1921,10 @@ components:
         refundRequestId: { type: string, format: uuid }
         paymentRef: { type: string }
         status: { $ref: "#/components/schemas/RefundRequestStatus" }
-        priorState: { $ref: "#/components/schemas/PaymentState" }
+        priorState:
+          oneOf:
+            - $ref: "#/components/schemas/PaymentState"
+            - type: "null"
         refundDeadline: { type: string, format: date-time }
         requestedAt: { type: string, format: date-time }
         decidedAt:
@@ -2081,7 +2084,10 @@ components:
         ]
       properties:
         historyId: { type: string, format: uuid }
-        fromState: { $ref: "#/components/schemas/PaymentState" }
+        fromState:
+          oneOf:
+            - $ref: "#/components/schemas/PaymentState"
+            - type: "null"
         toState: { $ref: "#/components/schemas/PaymentState" }
         transitionEvent: { $ref: "#/components/schemas/PaymentEvent" }
         expectedStateVersion: { type: integer, minimum: 0 }

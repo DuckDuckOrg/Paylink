@@ -12,6 +12,12 @@ import {
 } from '@nestjs/common';
 import { Money } from '@paylink/platform';
 import type { IdempotencyRecord, Payment, PaymentActorType, Quote } from '@prisma/client';
+import type { PaymentDetail } from './domain/payment-detail';
+import type { PaymentHistoryView } from './domain/payment-history-view';
+import type { PaymentPage } from './domain/payment-page';
+import { toPaymentView, type PaymentView } from './domain/payment-view';
+import type { PaymentSearchQueryDto } from './dto/payments.dto';
+import { PaymentSearchService } from './payment-search-service.service';
 import { AgentCommissionRepository } from '../fees-commissions/repositories/agent-commission.repository';
 import { QuoteRepository } from '../fees-commissions/repositories/quote.repository';
 import { FeesCommissionsPort } from '../fees-commissions/ports/fees-commissions-port.port';
@@ -52,27 +58,7 @@ export interface QuoteView {
   expiresAt: string;
 }
 
-export interface PaymentView {
-  paymentRef: string;
-  customerId: string;
-  agentId: string | null;
-  walletId: string;
-  billerId: string;
-  serviceId: string;
-  amountEgp: string;
-  feeEgp: string;
-  totalEgp: string;
-  state: Payment['state'];
-  stateVersion: number;
-  actorType: PaymentActorType;
-  actorId: string;
-  rejectionReason: string | null;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-  refundDeadline: string | null;
-  nextAction: string | null;
-}
+export type { PaymentView } from './domain/payment-view';
 
 class HoldRefusedError extends Error {}
 
@@ -109,6 +95,7 @@ export class PaymentsService {
     private readonly ledger: LedgerPort,
     private readonly wallets: WalletLookupPort,
     private readonly refunds: RefundRecordRepository,
+    private readonly search: PaymentSearchService,
   ) {}
 
   private now(): Date {
@@ -574,14 +561,14 @@ export class PaymentsService {
           record,
           {
             status: 201,
-            body: { ...this.toPaymentView(updated) },
+            body: { ...toPaymentView(updated) },
             paymentRef: updated.paymentRef,
           },
           transaction,
         );
       },
     });
-    return this.toPaymentView(completed);
+    return toPaymentView(completed);
   }
 
   private async failAfterRefusal(
@@ -611,14 +598,14 @@ export class PaymentsService {
           record,
           {
             status: 201,
-            body: { ...this.toPaymentView(updated) },
+            body: { ...toPaymentView(updated) },
             paymentRef: updated.paymentRef,
           },
           transaction,
         );
       },
     });
-    return this.toPaymentView(failed);
+    return toPaymentView(failed);
   }
 
   private async abortBeforeDispatch(
@@ -643,14 +630,14 @@ export class PaymentsService {
           record,
           {
             status: 201,
-            body: { ...this.toPaymentView(updated) },
+            body: { ...toPaymentView(updated) },
             paymentRef: updated.paymentRef,
           },
           transaction,
         );
       },
     });
-    return this.toPaymentView(failed);
+    return toPaymentView(failed);
   }
 
   private async markUnknown(
@@ -685,14 +672,14 @@ export class PaymentsService {
           record,
           {
             status: 201,
-            body: { ...this.toPaymentView(updated) },
+            body: { ...toPaymentView(updated) },
             paymentRef: updated.paymentRef,
           },
           transaction,
         );
       },
     });
-    return this.toPaymentView(unknown);
+    return toPaymentView(unknown);
   }
 
   private async markPendingBatch(
@@ -726,14 +713,14 @@ export class PaymentsService {
           record,
           {
             status: 201,
-            body: { ...this.toPaymentView(updated) },
+            body: { ...toPaymentView(updated) },
             paymentRef: updated.paymentRef,
           },
           transaction,
         );
       },
     });
-    return this.toPaymentView(pending);
+    return toPaymentView(pending);
   }
 
   private async reject(
@@ -783,7 +770,7 @@ export class PaymentsService {
       throw new UnprocessableEntityException(body);
     }
 
-    const view = this.toPaymentView(payment);
+    const view = toPaymentView(payment);
     await this.idempotency.complete(record, {
       status: 201,
       body: { ...view },
@@ -1044,37 +1031,6 @@ export class PaymentsService {
     };
   }
 
-  private toPaymentView(payment: Payment): PaymentView {
-    return {
-      paymentRef: payment.paymentRef,
-      customerId: payment.customerId,
-      agentId: payment.agentId,
-      walletId: payment.walletId,
-      billerId: payment.billerId,
-      serviceId: payment.serviceId,
-      amountEgp: payment.amountEgp.toFixed(2),
-      feeEgp: payment.feeEgp.toFixed(2),
-      totalEgp: payment.totalEgp.toFixed(2),
-      state: payment.state,
-      stateVersion: payment.stateVersion,
-      actorType: payment.actorType,
-      actorId: payment.actorId,
-      rejectionReason: payment.rejectionReason,
-      createdAt: payment.createdAt.toISOString(),
-      updatedAt: payment.updatedAt.toISOString(),
-      completedAt: payment.completedAt?.toISOString() ?? null,
-      refundDeadline: payment.refundDeadline?.toISOString() ?? null,
-      nextAction:
-        payment.state === 'UNKNOWN'
-          ? 'Awaiting biller confirmation; funds remain held.'
-          : payment.state === 'PENDINGBATCH'
-            ? 'Queued for the NetCo batch; funds remain held.'
-            : payment.state === 'SENTTOBILLER'
-              ? 'Awaiting settlement.'
-              : null,
-    };
-  }
-
   private replay(record: IdempotencyRecord): PaymentView {
     const status = record.responseStatus ?? 500;
     const snapshot = record.responseSnapshot;
@@ -1100,16 +1056,16 @@ export class PaymentsService {
 
   // ------------------------------------------------------- untouched routes
 
-  async searchPayments(_query: unknown): Promise<never> {
-    throw new NotImplementedException('payments.search');
+  searchPayments(query: PaymentSearchQueryDto, actor: ActorContext): Promise<PaymentPage> {
+    return this.search.search(query, actor);
   }
 
-  async getPayment(_paymentRef: string): Promise<never> {
-    throw new NotImplementedException('payments.get');
+  getPayment(paymentRef: string, actor: ActorContext): Promise<PaymentDetail> {
+    return this.search.getDetail(paymentRef, actor);
   }
 
-  async getPaymentHistory(_paymentRef: string): Promise<never> {
-    throw new NotImplementedException('payments.history');
+  getPaymentHistory(paymentRef: string, actor: ActorContext): Promise<PaymentHistoryView> {
+    return this.search.getHistory(paymentRef, actor);
   }
 
   async resolveUnknownPayment(_paymentRef: string, _request: unknown): Promise<never> {

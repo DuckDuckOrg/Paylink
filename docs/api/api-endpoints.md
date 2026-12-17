@@ -686,9 +686,15 @@ FR-20.
   "history": [
     {
       "fromState": null,
-      "toState": "FUNDSHELD",
+      "toState": "INITIATED",
       "transitionEvent": "PAYMENT_ACCEPTED",
       "occurredAt": "2026-12-04T18:01:00Z"
+    },
+    {
+      "fromState": "INITIATED",
+      "toState": "FUNDSHELD",
+      "transitionEvent": "CHECKS_PASSED",
+      "occurredAt": "2026-12-04T18:01:03Z"
     },
     {
       "fromState": "FUNDSHELD",
@@ -724,6 +730,17 @@ FR-20, FR-11.
 {
   "paymentRef": "PL-2026-000123",
   "items": [
+    {
+      "historyId": "…",
+      "fromState": null,
+      "toState": "INITIATED",
+      "transitionEvent": "PAYMENT_ACCEPTED",
+      "expectedStateVersion": 0,
+      "actorType": "CUSTOMER",
+      "actorId": "…",
+      "reason": null,
+      "occurredAt": "2026-12-04T18:01:00Z"
+    },
     {
       "historyId": "…",
       "fromState": "SENTTOBILLER",

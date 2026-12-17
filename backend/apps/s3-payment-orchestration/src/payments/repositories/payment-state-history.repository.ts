@@ -32,7 +32,7 @@ export class PrismaPaymentStateHistoryRepository extends PaymentStateHistoryRepo
   findByPayment(paymentRef: string): Promise<PaymentStateHistory[]> {
     return this.prisma.paymentStateHistory.findMany({
       where: { paymentRef },
-      orderBy: { occurredAt: 'asc' },
+      orderBy: [{ occurredAt: 'asc' }, { historyId: 'asc' }],
     });
   }
 

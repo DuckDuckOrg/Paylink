@@ -13,6 +13,7 @@ export abstract class RefundRecordRepository {
     data: Prisma.RefundRecordUncheckedCreateInput,
     transaction?: PaymentTransaction,
   ): Promise<RefundRecord>;
+  abstract findByPayment(paymentRef: string): Promise<RefundRecord[]>;
 }
 
 @Injectable()
@@ -26,5 +27,12 @@ export class PrismaRefundRecordRepository extends RefundRecordRepository {
     transaction?: PaymentTransaction,
   ): Promise<RefundRecord> {
     return clientFor(this.prisma, transaction).refundRecord.create({ data });
+  }
+
+  findByPayment(paymentRef: string): Promise<RefundRecord[]> {
+    return this.prisma.refundRecord.findMany({
+      where: { paymentRef },
+      orderBy: [{ createdAt: 'asc' }, { refundId: 'asc' }],
+    });
   }
 }

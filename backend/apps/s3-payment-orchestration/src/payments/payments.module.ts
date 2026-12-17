@@ -58,6 +58,10 @@ import {
   RefundRecordRepository,
 } from './repositories/refund-record.repository';
 import {
+  PrismaRefundRequestRepository,
+  RefundRequestRepository,
+} from './repositories/refund-request.repository';
+import {
   PrismaRefundRecoveryRepository,
   RefundRecoveryRepository,
 } from './repositories/refund-recovery.repository';
@@ -95,6 +99,8 @@ import { PrismaAuditRecordRepository } from './repositories/audit-record.reposit
     PrismaRefundRecoveryRepository,
     { provide: RefundRecordRepository, useClass: PrismaRefundRecordRepository },
     PrismaRefundRecordRepository,
+    { provide: RefundRequestRepository, useClass: PrismaRefundRequestRepository },
+    PrismaRefundRequestRepository,
     { provide: SagaRepository, useClass: PrismaSagaRepository },
     PrismaSagaRepository,
     { provide: PaymentUnitOfWork, useClass: PrismaPaymentUnitOfWork },

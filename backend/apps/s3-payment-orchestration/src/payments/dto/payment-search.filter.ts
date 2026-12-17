@@ -1,4 +1,6 @@
 import type { PAYMENT_STATES } from '@paylink/platform';
+import type { OwnerScope } from '../domain/payment-access';
+import type { PaymentCursorPosition } from '../domain/payment-cursor';
 
 /** Diagram: PaymentSearchFilter. Mapped to Prisma by PaymentRepository.search. */
 export interface PaymentSearchFilter {
@@ -9,6 +11,7 @@ export interface PaymentSearchFilter {
   state?: (typeof PAYMENT_STATES)[number];
   from?: Date;
   to?: Date;
-  cursor?: string;
+  after?: PaymentCursorPosition;
+  ownerActor?: OwnerScope;
   limit?: number;
 }
