@@ -3,7 +3,7 @@
 Contracts S1 exposes to, or shares with, other services. These are not public
 gateway routes and are not part of `docs/api/openapi.yaml`.
 
-## Step-up verification (S1 to S3/S4)
+## Step-up verification (S1 to S2/S3/S4)
 
 - Route: `POST /api/v1/internal/auth/step-up/verify` on S1. The global prefix
   applies. It is intentionally absent from the route policy and the gateway
@@ -19,16 +19,17 @@ gateway routes and are not part of `docs/api/openapi.yaml`.
   actor/session mismatch. A mismatch is rejected before consumption.
 - Single use: consumption is a PostgreSQL compare-and-set on
   `consumedAt IS NULL AND expiresAt > now`. Exactly one concurrent caller wins.
-- No distributed transaction: S1 consumes the step-up token before S3 or S4
+- No distributed transaction: S1 consumes the step-up token before S2, S3 or S4
   performs the business operation. If that operation later fails, the token is
   not restored; the caller must request a new step-up challenge.
 
-Status: S3 and S4 call this endpoint through their own `StepUpGuard` for the
-operations whose actions exist in `STEP_UP_ACTIONS`: refund approve/reject,
-fee-rule create, promotion create and promotion update in S3, and limit-rule
-create (`LIMIT_RULE_CREATE`) in S4. The guard reads the actor and session from
-the `x-actor-id` and `x-session-id` headers that S1's gateway sets from the
-verified principal, and the token from `X-Step-Up-Token`.
+Status: S2, S3 and S4 call this endpoint through their own `StepUpGuard` for
+the operations whose actions exist in `STEP_UP_ACTIONS`: refund approve/reject,
+fee-rule create, promotion create and promotion update in S3, limit-rule create
+(`LIMIT_RULE_CREATE`) in S4, and `CUSTOMER_VERIFY` on customer tier upgrade in
+S2. Each guard reads the actor and session from the `x-actor-id` and
+`x-session-id` headers that S1's gateway sets from the verified principal, and
+the token from `X-Step-Up-Token`.
 
 `POST /support/payments/{paymentRef}/resolution` is not enforced yet.
 `StepUpAction` has no action for payment resolution, so no step-up token could
@@ -39,11 +40,11 @@ OpenAPI entry documents the gap instead of claiming enforcement.
 Downstream principal headers (`x-actor-id`, `x-actor-type`,
 `x-session-id`, `x-actor-roles`) are trusted only when they come from the S1
 gateway, which builds them from the verified session and strips client-supplied
-values. S3 and S4 must stay reachable only from the gateway/internal network; a
-client that can call them directly could forge those headers.
+values. S2, S3 and S4 must stay reachable only from the gateway/internal
+network; a client that can call them directly could forge those headers.
 
 The shared service token proves possession of one secret. It does not identify
-S3 or S4 individually and is not mTLS.
+S2, S3 or S4 individually and is not mTLS.
 
 ## OTP notification event (S1 producer, S6 consumer)
 

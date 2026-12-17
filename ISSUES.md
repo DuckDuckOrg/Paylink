@@ -80,7 +80,7 @@ Rules:
 
 ## S2 account & ledger
 
-- [ ] **S2-1 `feat(s2): implement customer registration and tier upgrade`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/18))
+- [x] **S2-1 `feat(s2): implement customer registration and tier upgrade`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/18))
   - SPEC `S2-WALLET-01`, `S2-WALLET-02`. Done when the tier change is audited.
 - [ ] **S2-2 `feat(s2): implement wallet balance, history and top-up`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/19))
   - SPEC `S2-WALLET-03`, `S2-WALLET-04`, `S2-WALLET-05`. Done when money stays a decimal
