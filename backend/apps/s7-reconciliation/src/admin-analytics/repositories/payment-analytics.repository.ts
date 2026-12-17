@@ -61,20 +61,14 @@ export class PrismaPaymentAnalyticsRepository extends PaymentAnalyticsRepository
         occurredAt: true,
         asOf: true,
       },
-      orderBy: [{ asOf: 'asc' }, { projectionId: 'asc' }],
+      // DISTINCT ON (aggregate_id): the database keeps the newest written
+      // snapshot per aggregate, so only one row per payment crosses the wire.
+      distinct: ['aggregateId'],
+      orderBy: [{ aggregateId: 'asc' }, { asOf: 'desc' }, { projectionId: 'desc' }],
     });
 
-    // One contribution per aggregate: the newest written snapshot wins, so
-    // repeated records for the same payment cannot double count. Newest means
-    // (asOf, projectionId), not event time: a late correction may carry an
-    // older occurredAt but is still the current snapshot.
-    const latest = new Map<string, (typeof projections)[number]>();
-    for (const projection of projections) {
-      latest.set(projection.aggregateId, projection);
-    }
-
     let newest: (typeof projections)[number] | undefined;
-    for (const projection of latest.values()) {
+    for (const projection of projections) {
       if (
         !newest ||
         projection.asOf > newest.asOf ||
@@ -86,13 +80,15 @@ export class PrismaPaymentAnalyticsRepository extends PaymentAnalyticsRepository
     }
 
     const buckets = new Map<string, PaymentAnalyticsRow>();
-    for (const projection of latest.values()) {
+    for (const projection of projections) {
       let row: PaymentAnalyticsRow;
       try {
         row = PaymentAnalyticsRow.parse(projection.payload);
       } catch {
         // Fail loud with a named cause; never drop a financial record silently.
-        throw new InternalServerErrorException('Payment analytics projection is invalid');
+        throw new InternalServerErrorException(
+          `Payment analytics projection ${projection.projectionId} is invalid`,
+        );
       }
       const key = `${row.billerId}:${row.state}`;
       const current = buckets.get(key);

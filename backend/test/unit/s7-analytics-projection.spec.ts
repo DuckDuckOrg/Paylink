@@ -48,6 +48,7 @@ interface FindManyArgs {
     payload?: { path: string[]; equals: string };
   };
   select: Record<string, boolean>;
+  distinct?: string[];
   orderBy: Array<Record<string, 'asc' | 'desc'>>;
 }
 
@@ -59,7 +60,7 @@ class FakeProjectionPrisma {
   readonly reconProjection = {
     findMany: async (args: FindManyArgs) => {
       this.lastArgs = args;
-      const rows = this.rows
+      const ordered = this.rows
         .filter(
           (row) =>
             row.aggregateType === args.where.aggregateType &&
@@ -71,9 +72,19 @@ class FakeProjectionPrisma {
         )
         .sort(
           (left, right) =>
-            left.asOf.getTime() - right.asOf.getTime() ||
-            left.projectionId.localeCompare(right.projectionId),
+            left.aggregateId.localeCompare(right.aggregateId) ||
+            right.asOf.getTime() - left.asOf.getTime() ||
+            right.projectionId.localeCompare(left.projectionId),
         );
+      // Emulates PostgreSQL DISTINCT ON (aggregate_id).
+      const seen = new Set<string>();
+      const rows = args.distinct
+        ? ordered.filter((row) => {
+            if (seen.has(row.aggregateId)) return false;
+            seen.add(row.aggregateId);
+            return true;
+          })
+        : ordered;
       return rows.map((row) =>
         Object.fromEntries(
           Object.keys(args.select).map((field) => [field, row[field as keyof ProjectionRow]]),
@@ -107,6 +118,12 @@ describe('S7-ANALYTICS-01 - analytics projection contract', () => {
     expect(h.prisma.lastArgs?.where.aggregateType).toBe(PAYMENT_ANALYTICS_AGGREGATE_TYPE);
     expect(h.prisma.lastArgs?.where.eventType).toBe(PAYMENT_ANALYTICS_EVENT_TYPE);
     expect(h.prisma.lastArgs?.select).not.toHaveProperty('eventType');
+    expect(h.prisma.lastArgs?.distinct).toEqual(['aggregateId']);
+    expect(h.prisma.lastArgs?.orderBy).toEqual([
+      { aggregateId: 'asc' },
+      { asOf: 'desc' },
+      { projectionId: 'desc' },
+    ]);
   });
 
   it('ignores an ordinary individual payment event', async () => {
@@ -134,16 +151,15 @@ describe('S7-ANALYTICS-01 - analytics projection contract', () => {
     await expect(h.repository.aggregateDaily(from, to)).resolves.toMatchObject({ rows: [] });
   });
 
-  it('rejects a declared analytics record with missing fields', async () => {
+  it('rejects a declared analytics record with missing fields and names the row', async () => {
     const h = build();
-    h.prisma.rows = [projection({ payload: payload({ paymentAmountEgp: undefined }) })];
+    const row = projection({ payload: payload({ paymentAmountEgp: undefined }) });
+    h.prisma.rows = [row];
 
     await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(
       InternalServerErrorException,
     );
-    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(
-      'Payment analytics projection is invalid',
-    );
+    await expect(h.repository.aggregateDaily(from, to)).rejects.toThrow(row.projectionId);
   });
 
   it('rejects an unknown state', async () => {

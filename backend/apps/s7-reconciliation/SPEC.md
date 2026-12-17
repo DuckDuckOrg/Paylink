@@ -158,7 +158,9 @@ Rules:
   `aggregateType = PaymentAnalytics` and `eventType = payment.analytics.recorded`
   are analytics aggregates; ordinary payment events are never parsed as buckets.
   Each aggregate id contributes its newest snapshot only, so repeated records for
-  one payment cannot double count. A snapshot must carry `billerId`, a supported
+  one payment cannot double count. Payload biller ids are canonical lowercase
+  UUIDs and the projection consumer normalizes them before storing. A snapshot
+  must carry `billerId`, a supported
   `state`, a non-negative integer `paymentCount` and two-place EGP strings for
   `paymentAmountEgp`, `feeEgp` and `commissionEgp`; malformed values are rejected,
   never coerced. Payment metrics (`paymentCount`, `paymentAmountEgp`, `feeEgp`,
