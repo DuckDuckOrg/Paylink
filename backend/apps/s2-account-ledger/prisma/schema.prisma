@@ -60,6 +60,13 @@ enum WalletStatus {
   @@schema("s2_account")
 }
 
+enum TopUpSource {
+  CARD
+  AGENT_CASH
+
+  @@schema("s2_account")
+}
+
 enum LedgerAccountType {
   CUSTOMER_WALLET
   AGENT_FLOAT
@@ -124,7 +131,6 @@ enum ActorType {
   @@schema("s2_account")
 }
 
-
 model Customer {
   customerId       String           @id @default(uuid()) @map("customer_id") @db.Uuid
   phone            String           @unique @db.VarChar(20)
@@ -136,9 +142,9 @@ model Customer {
   updatedAt        DateTime         @updatedAt @map("updated_at")
   rowVersion       Int              @default(0) @map("row_version")
 
-  wallets         Wallet[]
-  accountBlocks   AccountBlock[]
-  evidenceUses    VerificationEvidenceUse[]
+  wallets       Wallet[]
+  accountBlocks AccountBlock[]
+  evidenceUses  VerificationEvidenceUse[]
 
   @@map("customer")
   @@schema("s2_account")
@@ -167,7 +173,7 @@ model StaffUser {
   accountStatus StaffStatus @map("account_status")
   createdAt     DateTime    @default(now()) @map("created_at")
 
-  accountBlocks      AccountBlock[]
+  accountBlocks AccountBlock[]
 
   @@map("staff_user")
   @@schema("s2_account")
@@ -214,8 +220,26 @@ model Wallet {
   ledgerAccount     LedgerAccount?
   balanceProjection WalletBalanceProjection?
   fundHolds         FundHold[]
+  topUps            TopUp[]
 
   @@map("wallet")
+  @@schema("s2_account")
+}
+
+/// Funding event from a card charge or agent cash. One row per credited ledger transaction.
+model TopUp {
+  topUpId             String      @id @default(uuid()) @map("top_up_id") @db.Uuid
+  walletId            String      @map("wallet_id") @db.Uuid
+  source              TopUpSource
+  amountEgp           Decimal     @map("amount_egp") @db.Decimal(14, 2)
+  ledgerTransactionId String      @unique @map("ledger_transaction_id") @db.Uuid
+  createdAt           DateTime    @default(now()) @map("created_at")
+
+  wallet            Wallet            @relation(fields: [walletId], references: [walletId])
+  ledgerTransaction LedgerTransaction @relation(fields: [ledgerTransactionId], references: [transactionId])
+
+  @@index([walletId, createdAt])
+  @@map("top_up")
   @@schema("s2_account")
 }
 
@@ -263,10 +287,11 @@ model LedgerTransaction {
   reversalOf LedgerTransaction?  @relation("LedgerTransactionReversal", fields: [reversalOfId], references: [transactionId])
   reversals  LedgerTransaction[] @relation("LedgerTransactionReversal")
 
-  ledgerLines      LedgerLine[]
-  fundHolds        FundHold[]
-  holdReleases     HoldRelease[]
-  settlements      Settlement[]
+  ledgerLines  LedgerLine[]
+  fundHolds    FundHold[]
+  holdReleases HoldRelease[]
+  settlements  Settlement[]
+  topUp        TopUp?
 
   @@index([paymentRef])
   @@index([auditId])
@@ -283,7 +308,7 @@ model LedgerLine {
   direction       LedgerDirection
   effect          LedgerEffect
   amountEgp       Decimal         @map("amount_egp") @db.Decimal(14, 2)
-  sequenceNo      BigInt          @map("sequence_no")
+  sequenceNo      BigInt          @default(autoincrement()) @map("sequence_no")
   createdAt       DateTime        @default(now()) @map("created_at")
 
   transaction   LedgerTransaction @relation(fields: [transactionId], references: [transactionId])
@@ -370,7 +395,6 @@ model AuditRecord {
   reason         String?   @db.VarChar(255)
   occurredAt     DateTime  @map("occurred_at")
   retentionUntil DateTime  @map("retention_until")
-
 
   accountBlocks      AccountBlock[]
   ledgerTransactions LedgerTransaction[]
@@ -491,17 +515,17 @@ enum RegistrationAttemptStatus {
 /// S1-first registration recovery. Stores original encrypted provisioning key (rotation-safe).
 /// No password, no raw national ID, no canonical payload, no plaintext key.
 model RegistrationAttempt {
-  attemptId                String                    @id @default(uuid()) @map("attempt_id") @db.Uuid
-  normalizedPhone          String                    @unique @map("normalized_phone") @db.VarChar(20)
-  provisioningKeyCiphertext String                   @map("provisioning_key_ciphertext") @db.Text
-  provisioningKeyVersion   String                    @map("provisioning_key_version") @db.VarChar(16)
-  kid                      String                    @db.VarChar(64)
-  status                   RegistrationAttemptStatus
-  s1ActorId                String?                   @map("s1_actor_id") @db.Uuid
-  lastErrorCode            String?                   @map("last_error_code") @db.VarChar(64)
-  createdAt                DateTime                  @default(now()) @map("created_at")
-  updatedAt                DateTime                  @updatedAt @map("updated_at")
-  retentionUntil           DateTime                  @map("retention_until")
+  attemptId                 String                    @id @default(uuid()) @map("attempt_id") @db.Uuid
+  normalizedPhone           String                    @unique @map("normalized_phone") @db.VarChar(20)
+  provisioningKeyCiphertext String                    @map("provisioning_key_ciphertext") @db.Text
+  provisioningKeyVersion    String                    @map("provisioning_key_version") @db.VarChar(16)
+  kid                       String                    @db.VarChar(64)
+  status                    RegistrationAttemptStatus
+  s1ActorId                 String?                   @map("s1_actor_id") @db.Uuid
+  lastErrorCode             String?                   @map("last_error_code") @db.VarChar(64)
+  createdAt                 DateTime                  @default(now()) @map("created_at")
+  updatedAt                 DateTime                  @updatedAt @map("updated_at")
+  retentionUntil            DateTime                  @map("retention_until")
 
   @@index([status, createdAt])
   @@map("registration_attempt")

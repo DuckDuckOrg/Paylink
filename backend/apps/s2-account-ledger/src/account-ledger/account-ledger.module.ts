@@ -7,12 +7,17 @@ import { BalanceProjectionRebuilder } from './balance-projection-rebuilder.servi
 import { CustomerService } from './customer-service.service';
 import { InternalAccountBlockController } from './internal-account-block.controller';
 import { InternalRefundsController } from './internal-refunds.controller';
+import { FakeCardGatewayAdapter } from './card-gateway.fake';
+import { CardGatewayPort } from './ports/card-gateway.port';
+import { IdempotencyRecordRepository } from './ports/idempotency-record.repository';
 import { IdentityProvisioningPort } from './ports/identity-provisioning.port';
+import { LedgerRepository } from './ports/ledger.repository';
 import { S2OutboxEventRepository } from './ports/outbox-event.repository';
 import { RegistrationAttemptRepository } from './ports/registration-attempt.repository';
 import { S2AuditRepository } from './ports/registration-audit.repository';
 import { RegistrationDataRepository } from './ports/registration-data.port';
 import { RegistrationUnitOfWork } from './ports/registration-unit-of-work.port';
+import { TopUpRepository } from './ports/top-up.repository';
 import { RegistrationKeyCryptoService } from './registration-key-crypto.service';
 import { RegistrationKeyService } from './registration-key.service';
 import { FakeIdentityProvisioningAdapter } from './registration-provisioning.adapter';
@@ -22,11 +27,14 @@ import {
   PrismaAccountBlockRepository,
 } from './repositories/account-block.repository';
 import { CustomerRepository, PrismaCustomerRepository } from './repositories/customer.repository';
+import { PrismaIdempotencyRecordRepository } from './repositories/prisma-idempotency-record.repository';
+import { PrismaLedgerRepository } from './repositories/prisma-ledger.repository';
 import { PrismaS2OutboxEventRepository } from './repositories/prisma-outbox-event.repository';
 import { PrismaRegistrationAttemptRepository } from './repositories/prisma-registration-attempt.repository';
 import { PrismaRegistrationAuditRepository } from './repositories/prisma-registration-audit.repository';
 import { PrismaRegistrationDataRepository } from './repositories/prisma-registration-data.repository';
 import { PrismaRegistrationUnitOfWork } from './repositories/prisma-registration-unit-of-work';
+import { PrismaTopUpRepository } from './repositories/prisma-top-up.repository';
 import {
   PrismaWalletBalanceProjectionRepository,
   WalletBalanceProjectionRepository,
@@ -73,6 +81,10 @@ function requiredSetting(config: ConfigService, key: string): string {
     { provide: S2AuditRepository, useClass: PrismaRegistrationAuditRepository },
     { provide: S2OutboxEventRepository, useClass: PrismaS2OutboxEventRepository },
     { provide: IdentityProvisioningPort, useClass: FakeIdentityProvisioningAdapter },
+    { provide: IdempotencyRecordRepository, useClass: PrismaIdempotencyRecordRepository },
+    { provide: LedgerRepository, useClass: PrismaLedgerRepository },
+    { provide: TopUpRepository, useClass: PrismaTopUpRepository },
+    { provide: CardGatewayPort, useClass: FakeCardGatewayAdapter },
     {
       provide: RegistrationKeyService,
       useFactory: (config: ConfigService) =>

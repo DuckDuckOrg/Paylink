@@ -9,14 +9,19 @@ import type {
   WalletHistoryQueryDto,
 } from './dto/accounts-wallet.dto';
 import type { AuditSearchQueryDto } from '../audit-trail/dto/audit.dto';
+import type { ActorContext } from './actor-context';
 import { RegistrationService } from './registration.service';
+import { TopUpService } from './top-up-service.service';
 import { UpgradeTierService } from './upgrade-tier.service';
+import { WalletService } from './wallet-service.service';
 
 @Injectable()
 export class AccountsWalletService {
   constructor(
     private readonly registration: RegistrationService,
     private readonly upgrade: UpgradeTierService,
+    private readonly wallets: WalletService,
+    private readonly topUps: TopUpService,
   ) {}
 
   registerCustomer(request: RegisterCustomerRequestDto): Promise<unknown> {
@@ -36,16 +41,25 @@ export class AccountsWalletService {
     return this.upgrade.upgrade(customerId, request.evidence, actorId);
   }
 
-  async getWalletBalance(_walletId: string): Promise<never> {
-    throw new NotImplementedException('wallets.balance');
+  getWalletBalance(walletId: string, actor: ActorContext): Promise<unknown> {
+    return this.wallets.getBalance(walletId, actor);
   }
 
-  async getWalletHistory(_walletId: string, _query: WalletHistoryQueryDto): Promise<never> {
-    throw new NotImplementedException('wallets.history');
+  getWalletHistory(
+    walletId: string,
+    query: WalletHistoryQueryDto,
+    actor: ActorContext,
+  ): Promise<unknown> {
+    return this.wallets.getHistory(walletId, query, actor);
   }
 
-  async topUpWallet(_walletId: string, _request: TopUpRequestDto): Promise<never> {
-    throw new NotImplementedException('wallets.topUp');
+  topUpWallet(
+    walletId: string,
+    request: TopUpRequestDto,
+    idempotencyKey: string | undefined,
+    actor: ActorContext,
+  ): Promise<unknown> {
+    return this.topUps.topUp(walletId, request, idempotencyKey, actor);
   }
 
   async blockAccount(_accountId: string, _request: BlockAccountRequestDto): Promise<never> {
