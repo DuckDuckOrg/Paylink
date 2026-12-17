@@ -8,14 +8,20 @@ import {
   Injectable,
   NotFoundException,
   NotImplementedException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Money } from '@paylink/platform';
 import type { IdempotencyRecord, Payment, PaymentActorType, Quote } from '@prisma/client';
-import type { PaymentDetail } from './domain/payment-detail';
+import {
+  toRefundRequestView,
+  type PaymentDetail,
+  type RefundRequestView,
+} from './domain/payment-detail';
 import type { PaymentHistoryView } from './domain/payment-history-view';
 import type { PaymentPage } from './domain/payment-page';
 import { toPaymentView, type PaymentView } from './domain/payment-view';
+import { refundEligibility } from './domain/refund-eligibility';
 import type { PaymentSearchQueryDto } from './dto/payments.dto';
 import { PaymentSearchService } from './payment-search-service.service';
 import { AgentCommissionRepository } from '../fees-commissions/repositories/agent-commission.repository';
@@ -23,7 +29,12 @@ import { QuoteRepository } from '../fees-commissions/repositories/quote.reposito
 import { FeesCommissionsPort } from '../fees-commissions/ports/fees-commissions-port.port';
 import { BusinessCalendar } from './business-calendar.service';
 import { payloadHash } from './domain/payload-hash';
-import type { InquiryRequestDto, PayRequestDto } from './dto/payments.dto';
+import type {
+  InquiryRequestDto,
+  PayRequestDto,
+  RefundDecisionCommandDto,
+  RefundRequestCommandDto,
+} from './dto/payments.dto';
 import { IdempotencyStore, requireIdempotencyKey } from './idempotency-store.service';
 import { PaymentBlockPolicy } from './payment-block-policy.service';
 import { PaymentReferenceGenerator } from './payment-reference-generator.service';
@@ -37,12 +48,35 @@ import {
 } from './ports/biller-integration-port.port';
 import { FraudCheckPort } from './ports/fraud-check-port.port';
 import { LedgerPort, type LedgerStepCommand } from './ports/ledger-port.port';
+import { OutboxPort } from './ports/outbox-port.port';
+import { AuditPort } from './ports/audit-port.port';
+import { RefundResumePort, type RefundCredit } from './ports/refund-resume.port';
 import { WalletLookupPort } from './ports/wallet-lookup.port';
 import { PaymentRepository } from './repositories/payment.repository';
 import { PaymentRetryRepository } from './repositories/payment-retry.repository';
 import { RefundRecordRepository } from './repositories/refund-record.repository';
+import { RefundRequestRepository } from './repositories/refund-request.repository';
+import { SagaRepository } from './repositories/saga.repository';
 import { RetryPolicy } from './retry-policy.service';
+import { REFUND_SAGA_STEPS } from './payment-saga-definitions';
 import { SagaCoordinator, type SagaStepHandler } from './saga-coordinator.service';
+import { RefundCompletionService } from './refund-completion.service';
+import { PaymentUnitOfWork } from './unit-of-work.port';
+import { isSupport } from './domain/payment-access';
+
+export interface RefundNoOpView {
+  paymentRef: string;
+  status: 'REJECTED';
+  reasonCode: 'HOLD_ALREADY_RELEASED';
+  priorState: string;
+  refundDeadline: string | null;
+}
+
+export type RefundRequestResult = RefundRequestView | RefundNoOpView;
+
+export const REFUND_REQUEST_ENDPOINT = 'POST /payments/{paymentRef}/refunds';
+export const REFUND_APPROVE_ENDPOINT = 'POST /refunds/{refundRequestId}/approve';
+export const REFUND_REJECT_ENDPOINT = 'POST /refunds/{refundRequestId}/reject';
 
 export interface QuoteView {
   quoteId: string;
@@ -95,6 +129,13 @@ export class PaymentsService {
     private readonly ledger: LedgerPort,
     private readonly wallets: WalletLookupPort,
     private readonly refunds: RefundRecordRepository,
+    private readonly refundRequests: RefundRequestRepository,
+    private readonly refundResume: RefundResumePort,
+    private readonly outbox: OutboxPort,
+    private readonly audit: AuditPort,
+    private readonly sagaRows: SagaRepository,
+    private readonly completion: RefundCompletionService,
+    private readonly unitOfWork: PaymentUnitOfWork,
     private readonly search: PaymentSearchService,
   ) {}
 
@@ -1072,15 +1113,423 @@ export class PaymentsService {
     throw new NotImplementedException('payments.resolveUnknown');
   }
 
-  async requestRefund(_paymentRef: string, _request: unknown): Promise<never> {
-    throw new NotImplementedException('refunds.request');
+  async requestRefund(
+    paymentRef: string,
+    request: RefundRequestCommandDto,
+    idempotencyKey: string | undefined,
+    actor: ActorContext,
+  ): Promise<RefundRequestResult> {
+    const key = requireIdempotencyKey(idempotencyKey);
+    const payment = await this.requireOwnedPayment(paymentRef, actor);
+    const now = this.now();
+    const decision = await this.idempotency.claim({
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      endpoint: REFUND_REQUEST_ENDPOINT,
+      key,
+      hash: payloadHash({
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        endpoint: REFUND_REQUEST_ENDPOINT,
+        paymentRef,
+        reason: request.reason,
+      }),
+      now,
+      retentionUntil: this.retention(now),
+    });
+
+    if (decision.kind === 'REPLAY') {
+      return this.replayStored<RefundRequestResult>(decision.record);
+    }
+    if (!decision.claimed) {
+      throw new ConflictException({
+        code: 'STATE_CONFLICT',
+        message: 'An identical refund request is still in flight.',
+      });
+    }
+
+    const record = decision.record;
+    const [open, refundRecords] = await Promise.all([
+      this.refundRequests.findOpenByPayment(paymentRef),
+      this.refunds.findByPayment(paymentRef),
+    ]);
+    const holdReleasePosted = refundRecords.some(
+      (row) => row.refundType === 'HOLD_RELEASE' && row.status === 'POSTED',
+    );
+    const eligibility = refundEligibility({
+      payment,
+      now,
+      hasOpenRequest: open !== null,
+      holdReleasePosted,
+    });
+
+    switch (eligibility.kind) {
+      case 'ELIGIBLE': {
+        const priorState = payment.state;
+        const refundDeadline = payment.refundDeadline!;
+        let created = null as Awaited<ReturnType<RefundRequestRepository['create']>> | null;
+        try {
+          await this.transactions.transition({
+            payment,
+            event: 'REFUND_REQUESTED',
+            actor,
+            auditAction: 'REFUND_REQUESTED',
+            reason: request.reason,
+            outboxEventType: 'refund.requested',
+            outboxPayload: { paymentRef, customerId: payment.customerId },
+            now,
+            withinTransaction: async (transaction) => {
+              created = await this.refundRequests.create(
+                {
+                  paymentRef,
+                  requestedByCustomerId: payment.customerId,
+                  priorState,
+                  refundDeadline,
+                  reason: request.reason.slice(0, 255),
+                  status: 'REQUESTED',
+                  requestedAt: now,
+                },
+                transaction,
+              );
+              await this.idempotency.complete(
+                record,
+                {
+                  status: 201,
+                  body: { ...toRefundRequestView(created) },
+                  paymentRef,
+                },
+                transaction,
+              );
+            },
+          });
+        } catch (error) {
+          // A lost CAS is definitive: the request never committed. Storing the
+          // 409 keeps the key replayable instead of in flight forever.
+          if (error instanceof ConflictException) {
+            await this.idempotency.complete(record, {
+              status: 409,
+              body: this.problemBody(error),
+              paymentRef,
+            });
+          }
+          throw error;
+        }
+        return toRefundRequestView(created!);
+      }
+      case 'NOTHING_TO_REFUND': {
+        const body: RefundNoOpView = {
+          paymentRef,
+          status: 'REJECTED',
+          reasonCode: 'HOLD_ALREADY_RELEASED',
+          priorState: payment.state,
+          refundDeadline: payment.refundDeadline?.toISOString() ?? null,
+        };
+        await this.unitOfWork.run(async (transaction) => {
+          await this.audit.record(
+            {
+              actorType: actor.actorType,
+              actorId: actor.actorId,
+              actorLabel: actor.actorType,
+              action: 'REFUND_NO_OP',
+              entityType: 'Payment',
+              entityId: paymentRef,
+              paymentRef,
+              reason: 'hold already released; nothing to refund',
+              occurredAt: now,
+            },
+            transaction,
+          );
+          await this.idempotency.complete(
+            record,
+            { status: 200, body: { ...body }, paymentRef },
+            transaction,
+          );
+        });
+        return body;
+      }
+      case 'ALREADY_OPEN':
+        return this.failRefund(record, 409, {
+          code: 'REFUND_ALREADY_OPEN',
+          message: 'A refund request for this payment is already open.',
+        });
+      case 'WINDOW_CLOSED':
+        return this.failRefund(record, 422, {
+          code: 'REFUND_WINDOW_CLOSED',
+          message: 'The refund window for this payment has closed.',
+        });
+      case 'NOT_SETTLED':
+      case 'NOT_REFUNDABLE':
+        return this.failRefund(record, 422, {
+          code: 'REFUND_NOT_ALLOWED',
+          message: 'Only a completed payment inside its refund window is refundable.',
+        });
+    }
   }
 
-  async approveRefund(_refundRequestId: string, _request: unknown): Promise<never> {
-    throw new NotImplementedException('refunds.approve');
+  async approveRefund(
+    refundRequestId: string,
+    request: RefundDecisionCommandDto,
+    idempotencyKey: string | undefined,
+    actor: ActorContext,
+  ): Promise<RefundRequestView> {
+    this.requireSupport(actor);
+    const key = requireIdempotencyKey(idempotencyKey);
+    const now = this.now();
+    const decision = await this.idempotency.claim({
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      endpoint: REFUND_APPROVE_ENDPOINT,
+      key,
+      hash: payloadHash({
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        endpoint: REFUND_APPROVE_ENDPOINT,
+        refundRequestId,
+        reason: request.reason,
+      }),
+      now,
+      retentionUntil: this.retention(now),
+    });
+
+    if (decision.kind === 'REPLAY') {
+      return this.replayStored<RefundRequestView>(decision.record);
+    }
+
+    const record = decision.record;
+    const refundRequest = await this.refundRequests.findById(refundRequestId);
+    if (!refundRequest) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Refund request not found.' });
+    }
+    const payment = await this.payments.findByRef(refundRequest.paymentRef);
+    if (!payment) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Payment not found.' });
+    }
+    if (refundRequest.status !== 'REQUESTED') {
+      throw new ConflictException({
+        code: 'STATE_CONFLICT',
+        message: 'The refund request was already decided.',
+      });
+    }
+
+    // Refuse before the marker and the credit when the commission cannot be
+    // reversed, or when the payment is no longer awaiting a decision.
+    await this.completion.assertCreditable(refundRequestId);
+
+    if (decision.claimed) {
+      const marked = await this.refundRequests.markApproval(
+        refundRequestId,
+        record.idempotencyId,
+        actor.actorId,
+      );
+      if (!marked) {
+        const current = await this.refundRequests.findById(refundRequestId);
+        if (current?.approvalId !== record.idempotencyId) {
+          throw new ConflictException({
+            code: 'STATE_CONFLICT',
+            message: 'Another approval is already in progress for this refund request.',
+          });
+        }
+      }
+    } else if (refundRequest.approvalId !== record.idempotencyId) {
+      // An in-flight duplicate may resume only the approval it owns.
+      throw new ConflictException({
+        code: 'STATE_CONFLICT',
+        message: 'An identical approval is still in flight.',
+      });
+    }
+
+    let credit: RefundCredit;
+    try {
+      credit = await this.creditRefund(refundRequestId, payment);
+    } catch {
+      throw new ServiceUnavailableException({
+        code: 'REFUND_CREDIT_UNKNOWN',
+        message: 'The refund credit is not confirmed; retry with the same request.',
+      });
+    }
+
+    const view = await this.completion
+      .completeAfterCredit({
+        refundRequestId,
+        ledgerTransactionId: credit.ledgerTransactionId,
+        actor,
+        now,
+      })
+      .catch(async (error: unknown) => {
+        // Recovery may have won the T17 race; the stored response is the truth.
+        if (error instanceof ConflictException) {
+          const stored = await this.idempotency.findById(record.idempotencyId);
+          if (stored?.status === 'COMPLETED') {
+            return this.replayStored<RefundRequestView>(stored);
+          }
+        }
+        throw error;
+      });
+    if (!view) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Refund request not found.' });
+    }
+    return view;
   }
 
-  async rejectRefund(_refundRequestId: string, _request: unknown): Promise<never> {
-    throw new NotImplementedException('refunds.reject');
+  async rejectRefund(
+    refundRequestId: string,
+    request: RefundDecisionCommandDto,
+    idempotencyKey: string | undefined,
+    actor: ActorContext,
+  ): Promise<RefundRequestView> {
+    this.requireSupport(actor);
+    const key = requireIdempotencyKey(idempotencyKey);
+    const now = this.now();
+    const decision = await this.idempotency.claim({
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      endpoint: REFUND_REJECT_ENDPOINT,
+      key,
+      hash: payloadHash({
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        endpoint: REFUND_REJECT_ENDPOINT,
+        refundRequestId,
+        reason: request.reason,
+      }),
+      now,
+      retentionUntil: this.retention(now),
+    });
+
+    if (decision.kind === 'REPLAY') {
+      return this.replayStored<RefundRequestView>(decision.record);
+    }
+    if (!decision.claimed) {
+      throw new ConflictException({
+        code: 'STATE_CONFLICT',
+        message: 'An identical decision is still in flight.',
+      });
+    }
+
+    const record = decision.record;
+    const refundRequest = await this.refundRequests.findById(refundRequestId);
+    if (!refundRequest) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Refund request not found.' });
+    }
+    const payment = await this.payments.findByRef(refundRequest.paymentRef);
+    if (!payment) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Payment not found.' });
+    }
+    if (refundRequest.status !== 'REQUESTED') {
+      throw new ConflictException({
+        code: 'STATE_CONFLICT',
+        message: 'The refund request was already decided.',
+      });
+    }
+    if (refundRequest.approvalId) {
+      // A credit may already be posted; rejecting now would strand the money.
+      throw new ConflictException({
+        code: 'STATE_CONFLICT',
+        message: 'An approval is already in progress for this refund request.',
+      });
+    }
+
+    let decided = null as Awaited<ReturnType<RefundRequestRepository['reject']>>;
+    await this.transactions.transition({
+      payment,
+      event: 'REFUND_REJECTED',
+      actor,
+      auditAction: 'REFUND_REJECTED',
+      reason: request.reason,
+      outboxEventType: 'refund.rejected',
+      outboxPayload: { paymentRef: payment.paymentRef, refundRequestId },
+      now,
+      withinTransaction: async (transaction) => {
+        decided = await this.refundRequests.reject(
+          refundRequestId,
+          record.idempotencyId,
+          now,
+          transaction,
+        );
+        if (!decided) {
+          throw new ConflictException({
+            code: 'STATE_CONFLICT',
+            message: 'The refund request was already decided.',
+          });
+        }
+        await this.idempotency.complete(
+          record,
+          {
+            status: 200,
+            body: { ...toRefundRequestView(decided) },
+            paymentRef: payment.paymentRef,
+          },
+          transaction,
+        );
+      },
+    });
+
+    return toRefundRequestView(decided!);
+  }
+
+  /** Credits S2 through one saga step keyed by the refund request id. */
+  private async creditRefund(refundRequestId: string, payment: Payment): Promise<RefundCredit> {
+    const saga = await this.sagaRows.start('refund', refundRequestId, REFUND_SAGA_STEPS);
+    await this.sagaRows.startStep(saga.sagaId, 'credit_wallet');
+    try {
+      const credit = await this.refundResume.credit({
+        refundRequestId,
+        paymentRef: payment.paymentRef,
+        attempts: 0,
+      });
+      await this.sagaRows.completeStep(saga.sagaId, 'credit_wallet');
+      await this.sagaRows.setStatus(saga.sagaId, 'COMPLETED');
+      return credit;
+    } catch (error) {
+      await this.sagaRows.setStatus(saga.sagaId, 'UNKNOWN');
+      throw error;
+    }
+  }
+
+  private async requireOwnedPayment(paymentRef: string, actor: ActorContext): Promise<Payment> {
+    const payment = await this.payments.findByRef(paymentRef);
+    if (!payment) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Payment not found.' });
+    }
+    if (actor.actorType === 'CUSTOMER' && payment.customerId === actor.actorId) {
+      return payment;
+    }
+    if (actor.actorType === 'AGENT' && payment.agentId === actor.actorId) {
+      return payment;
+    }
+    throw new ForbiddenException({
+      code: 'FORBIDDEN',
+      message: 'This payment does not belong to the caller.',
+    });
+  }
+
+  private requireSupport(actor: ActorContext): void {
+    if (!isSupport(actor)) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Only support may decide refunds.',
+      });
+    }
+  }
+
+  private async failRefund(
+    record: IdempotencyRecord,
+    status: number,
+    body: Record<string, unknown>,
+  ): Promise<never> {
+    await this.idempotency.complete(record, { status, body });
+    throw status === 409 ? new ConflictException(body) : new UnprocessableEntityException(body);
+  }
+
+  private replayStored<T>(record: IdempotencyRecord): T {
+    const status = record.responseStatus ?? 500;
+    const snapshot = record.responseSnapshot;
+    if (status >= 400) {
+      throw new HttpException(
+        (snapshot ?? { code: 'INTERNAL_ERROR' }) as Record<string, unknown>,
+        status,
+      );
+    }
+    return snapshot as T;
   }
 }

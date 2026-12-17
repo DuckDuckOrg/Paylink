@@ -59,6 +59,7 @@ import {
   RefundRecoveryRepository,
 } from './repositories/refund-recovery.repository';
 import { RequeryScheduler } from './requery-scheduler.service';
+import { RefundCompletionPort, RefundCompletionService } from './refund-completion.service';
 import { SagaCoordinator } from './saga-coordinator.service';
 import { PrismaSagaRepository, SagaRepository } from './repositories/saga.repository';
 import { RetryPolicy } from './retry-policy.service';
@@ -98,6 +99,8 @@ import { RefundRecoveryWorker } from './workers/refund-recovery.worker';
     PaymentTransactionManager,
     PaymentSearchService,
     PaymentClosedPolicy,
+    RefundCompletionService,
+    { provide: RefundCompletionPort, useExisting: RefundCompletionService },
     PaymentBlockPolicy,
     RetryPolicy,
     RequeryScheduler,

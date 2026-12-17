@@ -484,6 +484,12 @@ package "S3 :: Payment Processing" {
 
     interface RefundRequestRepository <<port>> {
       +findByPayment(paymentRef: String): Promise<List<RefundRequest>>
+      +findById(refundRequestId: UUID): Promise<RefundRequest>
+      +findOpenByPayment(paymentRef: String): Promise<RefundRequest>
+      +create(request: RefundRequest): Promise<RefundRequest>
+      +markApproval(refundRequestId: UUID, approvalId: String): Promise<Boolean>
+      +approve(refundRequestId: UUID, approvalId: String): Promise<RefundRequest>
+      +reject(refundRequestId: UUID, decisionId: String): Promise<RefundRequest>
     }
 
     interface RefundRecordRepository <<port>> {

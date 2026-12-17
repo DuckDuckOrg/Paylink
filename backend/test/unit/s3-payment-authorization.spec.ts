@@ -10,6 +10,7 @@ import { buildServiceHarness } from '../harness';
 const QUOTE_ID = '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11';
 const ACTOR_ID = '00000000-0000-4000-8000-000000000001';
 const SESSION_ID = '00000000-0000-4000-8000-000000000002';
+const REFUND_ID = '7c1d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e22';
 
 const headers = (actorType: string, actorId = ACTOR_ID) => ({
   'x-actor-id': actorId,
@@ -26,6 +27,9 @@ describe('S3 - owning-service actor policy', () => {
     searchPayments: jest.Mock;
     getPayment: jest.Mock;
     getPaymentHistory: jest.Mock;
+    requestRefund: jest.Mock;
+    approveRefund: jest.Mock;
+    rejectRefund: jest.Mock;
   };
 
   beforeAll(async () => {
@@ -38,6 +42,9 @@ describe('S3 - owning-service actor policy', () => {
       searchPayments: jest.fn(async () => ({ items: [], nextCursor: null })),
       getPayment: jest.fn(async () => ({ paymentRef: 'PL-1' })),
       getPaymentHistory: jest.fn(async () => ({ paymentRef: 'PL-1', items: [] })),
+      requestRefund: jest.fn(async () => ({ refundRequestId: REFUND_ID, status: 'REQUESTED' })),
+      approveRefund: jest.fn(async () => ({ refundRequestId: REFUND_ID, status: 'APPROVED' })),
+      rejectRefund: jest.fn(async () => ({ refundRequestId: REFUND_ID, status: 'REJECTED' })),
     };
     const built = await buildServiceHarness({
       module: AppModule,
@@ -63,6 +70,9 @@ describe('S3 - owning-service actor policy', () => {
     payments.searchPayments.mockClear();
     payments.getPayment.mockClear();
     payments.getPaymentHistory.mockClear();
+    payments.requestRefund.mockClear();
+    payments.approveRefund.mockClear();
+    payments.rejectRefund.mockClear();
   });
 
   it('S3-PAY-01 - rejects an inquiry without gateway actor context with 403', async () => {
@@ -172,5 +182,54 @@ describe('S3 - owning-service actor policy', () => {
       'PL-1',
       expect.objectContaining({ actorId: ACTOR_ID, actorType: 'AGENT', sessionId: SESSION_ID }),
     );
+  });
+
+  it('S3-REF-01 - a customer may request a refund but STAFF may not', async () => {
+    const allowed = await request(app.getHttpServer())
+      .post('/api/v1/payments/PL-1/refunds')
+      .set({ ...headers('CUSTOMER'), 'idempotency-key': 'refund-key-12345678' })
+      .send({ reason: 'duplicate bill' });
+    expect(allowed.status).toBe(201);
+
+    const denied = await request(app.getHttpServer())
+      .post('/api/v1/payments/PL-1/refunds')
+      .set({ ...headers('STAFF'), 'idempotency-key': 'refund-key-87654321' })
+      .send({ reason: 'duplicate bill' });
+    expect(denied.status).toBe(403);
+    expect(payments.requestRefund).toHaveBeenCalledTimes(1);
+  });
+
+  it('S3-REF-02 - approve and reject require a STAFF actor', async () => {
+    for (const action of ['approve', 'reject']) {
+      const denied = await request(app.getHttpServer())
+        .post(`/api/v1/refunds/${REFUND_ID}/${action}`)
+        .set({
+          ...headers('CUSTOMER'),
+          'x-step-up-token': 'su_token',
+          'idempotency-key': `key-${action}-12345678`,
+        })
+        .send({ reason: 'decision' });
+      expect(denied.status).toBe(403);
+    }
+
+    const approve = await request(app.getHttpServer())
+      .post(`/api/v1/refunds/${REFUND_ID}/approve`)
+      .set({
+        ...headers('STAFF'),
+        'x-step-up-token': 'su_token',
+        'idempotency-key': 'approve-key-12345678',
+      })
+      .send({ reason: 'decision' });
+    expect(approve.status).toBe(200);
+
+    const reject = await request(app.getHttpServer())
+      .post(`/api/v1/refunds/${REFUND_ID}/reject`)
+      .set({
+        ...headers('STAFF'),
+        'x-step-up-token': 'su_token',
+        'idempotency-key': 'reject-key-12345678',
+      })
+      .send({ reason: 'decision' });
+    expect(reject.status).toBe(200);
   });
 });

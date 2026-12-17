@@ -5,6 +5,7 @@ import {
   Headers,
   HttpCode,
   Param,
+  ParseUUIDPipe,
   Post,
   Query,
   Res,
@@ -17,7 +18,8 @@ import { PaymentActorGuard } from './payment-actor.guard';
 import type { PaymentDetail } from './domain/payment-detail';
 import type { PaymentHistoryView } from './domain/payment-history-view';
 import type { PaymentPage } from './domain/payment-page';
-import { PaymentsService, type PaymentView } from './payments.service';
+import type { RefundRequestView } from './domain/payment-detail';
+import { PaymentsService, type PaymentView, type RefundRequestResult } from './payments.service';
 import { RequireStepUp } from '../step-up/require-step-up.decorator';
 import type { ActorContext } from './ports/actor-context.port';
 import {
@@ -91,11 +93,21 @@ export class PaymentsController {
   }
 
   @Post('payments/:paymentRef/refunds')
-  requestRefund(
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT')
+  async requestRefund(
     @Param('paymentRef') paymentRef: string,
     @Body() body: RefundRequestCommandDto,
-  ): Promise<unknown> {
-    return this.payments.requestRefund(paymentRef, body);
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentActor() actor: ActorContext,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<RefundRequestResult> {
+    const result = await this.payments.requestRefund(paymentRef, body, idempotencyKey, actor);
+    // Only the released-Failed no-op answers REJECTED; a created request is
+    // always REQUESTED (201). `reasonCode` exists on both views, so it cannot
+    // discriminate them.
+    response.status(result.status === 'REJECTED' ? 200 : 201);
+    return result;
   }
 
   @Post('support/payments/:paymentRef/resolution')
@@ -109,21 +121,29 @@ export class PaymentsController {
 
   @Post('refunds/:refundRequestId/approve')
   @RequireStepUp('REFUND_APPROVE')
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('STAFF')
   @HttpCode(200)
   approveRefund(
-    @Param('refundRequestId') refundRequestId: string,
+    @Param('refundRequestId', new ParseUUIDPipe()) refundRequestId: string,
     @Body() body: RefundDecisionCommandDto,
-  ): Promise<unknown> {
-    return this.payments.approveRefund(refundRequestId, body);
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentActor() actor: ActorContext,
+  ): Promise<RefundRequestView> {
+    return this.payments.approveRefund(refundRequestId, body, idempotencyKey, actor);
   }
 
   @Post('refunds/:refundRequestId/reject')
   @RequireStepUp('REFUND_REJECT')
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('STAFF')
   @HttpCode(200)
   rejectRefund(
-    @Param('refundRequestId') refundRequestId: string,
+    @Param('refundRequestId', new ParseUUIDPipe()) refundRequestId: string,
     @Body() body: RefundDecisionCommandDto,
-  ): Promise<unknown> {
-    return this.payments.rejectRefund(refundRequestId, body);
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentActor() actor: ActorContext,
+  ): Promise<RefundRequestView> {
+    return this.payments.rejectRefund(refundRequestId, body, idempotencyKey, actor);
   }
 }

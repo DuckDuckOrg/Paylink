@@ -87,6 +87,12 @@ import { PaymentRetryRepository } from '../../apps/s3-payment-orchestration/src/
 import { PaymentStateHistoryRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment-state-history.repository';
 import { RefundRecordRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-record.repository';
 import { RefundRequestRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-request.repository';
+import type { RefundIntent } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-recovery.repository';
+import { RefundCompletionService } from '../../apps/s3-payment-orchestration/src/payments/refund-completion.service';
+import {
+  RefundResumePort,
+  type RefundCredit,
+} from '../../apps/s3-payment-orchestration/src/payments/ports/refund-resume.port';
 import type { RefundRecord } from '../../apps/s3-payment-orchestration/src/payments/entities/refund-record.entity';
 import type { RefundRequest } from '../../apps/s3-payment-orchestration/src/payments/entities/refund-request.entity';
 import { RetryPolicy } from '../../apps/s3-payment-orchestration/src/payments/retry-policy.service';
@@ -743,6 +749,84 @@ export class MemoryRefundRequestRepository extends RefundRequestRepository {
       .filter((row) => row.paymentRef === paymentRef)
       .sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime());
   }
+  async findById(refundRequestId: string) {
+    return this.rows.find((row) => row.refundRequestId === refundRequestId) ?? null;
+  }
+  async findOpenByPayment(paymentRef: string) {
+    return (
+      this.rows.find((row) => row.paymentRef === paymentRef && row.status === 'REQUESTED') ?? null
+    );
+  }
+  async create(data: any, transaction?: PaymentTransaction) {
+    if (this.rows.some((row) => row.paymentRef === data.paymentRef && row.status === 'REQUESTED')) {
+      throw new Error('refund_request_payment_ref_requested_key');
+    }
+    const row = refundRequestRow(data);
+    bufferOrApply(transaction, () => this.rows.push(row));
+    return row;
+  }
+  async markApproval(
+    refundRequestId: string,
+    approvalId: string,
+    staffId: string,
+    transaction?: PaymentTransaction,
+  ) {
+    const row = this.rows.find((entry) => entry.refundRequestId === refundRequestId);
+    if (!row || row.status !== 'REQUESTED' || row.approvalId) return false;
+    bufferOrApply(transaction, () =>
+      Object.assign(row, { approvalId, approvedByStaffId: staffId }),
+    );
+    return true;
+  }
+  async approve(
+    refundRequestId: string,
+    approvalId: string,
+    now: Date,
+    transaction?: PaymentTransaction,
+  ) {
+    const row = this.rows.find((entry) => entry.refundRequestId === refundRequestId);
+    if (!row || row.status !== 'REQUESTED' || row.approvalId !== approvalId) return null;
+    bufferOrApply(transaction, () => Object.assign(row, { status: 'APPROVED', decidedAt: now }));
+    return { ...row, status: 'APPROVED', decidedAt: now };
+  }
+  async reject(
+    refundRequestId: string,
+    decisionId: string,
+    now: Date,
+    transaction?: PaymentTransaction,
+  ) {
+    const row = this.rows.find((entry) => entry.refundRequestId === refundRequestId);
+    if (!row || row.status !== 'REQUESTED' || row.approvalId) return null;
+    bufferOrApply(transaction, () =>
+      Object.assign(row, { status: 'REJECTED', decisionId, decidedAt: now }),
+    );
+    return { ...row, status: 'REJECTED', decisionId, decidedAt: now };
+  }
+}
+
+export class MemoryRefundResumePort extends RefundResumePort {
+  readonly calls: string[] = [];
+  readonly credits = new Map<string, RefundCredit>();
+  failBeforeCredit = 0;
+  failAfterCredit = 0;
+
+  async credit(intent: RefundIntent): Promise<RefundCredit> {
+    this.calls.push(intent.refundRequestId);
+    if (this.failBeforeCredit > 0) {
+      this.failBeforeCredit -= 1;
+      throw new Error('timeout before credit');
+    }
+    let credit = this.credits.get(intent.refundRequestId);
+    if (!credit) {
+      credit = { ledgerTransactionId: uuid(9000 + this.credits.size) };
+      this.credits.set(intent.refundRequestId, credit);
+    }
+    if (this.failAfterCredit > 0) {
+      this.failAfterCredit -= 1;
+      throw new Error('timeout after credit');
+    }
+    return credit;
+  }
 }
 
 // ---------------------------------------------------------- side effects
@@ -1090,6 +1174,17 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     refunds,
     new PaymentClosedPolicy(),
   );
+  const sagaCoordinator = new SagaCoordinator(sagas);
+  const completion = new RefundCompletionService(
+    transactions,
+    payments,
+    refundRequests,
+    refunds,
+    commissions,
+    idempotency,
+    outbox,
+  );
+  const resume = new MemoryRefundResumePort();
   const service = new PaymentsService(
     quoteRows,
     payments,
@@ -1099,7 +1194,7 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     transactions,
     new PaymentReferenceGenerator(),
     new PaymentBlockPolicy(manual, velocity),
-    new SagaCoordinator(sagas),
+    sagaCoordinator,
     new BusinessCalendar(),
     new RetryPolicy(),
     fees,
@@ -1109,6 +1204,13 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     ledger,
     wallets,
     refunds,
+    refundRequests,
+    resume,
+    outbox,
+    audit,
+    sagas,
+    completion,
+    unitOfWork,
     search,
   );
 
@@ -1126,6 +1228,8 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     retries,
     refunds,
     refundRequests,
+    resume,
+    completion,
     audit,
     outbox,
     unitOfWork,

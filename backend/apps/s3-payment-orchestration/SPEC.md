@@ -96,10 +96,10 @@ Rules:
 - Parameters: path:paymentRef, header:Idempotency-Key
 - Success: `200` - Nothing to refund; audit record only, no second credit.; `201` - Refund request created.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: the owning CUSTOMER (`customerId`) or AGENT (`agentId`) only; a missing payment is `404`, another actor's is `403`. Only `COMPLETED` with `refundDeadline !== null && now <= refundDeadline` and no open request opens a request. An open request is `409 REFUND_ALREADY_OPEN`; a closed window or null deadline is `422 REFUND_WINDOW_CLOSED`; any other state is `422 REFUND_NOT_ALLOWED`. A `FAILED` payment with a posted hold release returns `200` with `status: REJECTED` and `reasonCode: HOLD_ALREADY_RELEASED`, writes audit only and never credits again; a `FAILED` payment without a posted release is `422`. T15 is a CAS `COMPLETED -> REFUNDREQUESTED`; `refund_request.prior_state` and `refund_deadline` are copied from the payment.
+- Side effects / transaction: one local transaction writes the payment CAS, the `RefundRequest`, state history, the S3 audit row, outbox (`refund.requested`) and the idempotency completion. The released-Failed no-op writes the audit row and idempotency completion only.
+- Idempotency: `Idempotency-Key` required (8-128 visible ASCII), scoped by `(actor_type, actor_id, endpoint, key)` and bound to the payload hash; same key and hash replays the stored status and body, a different hash is `409 IDEMPOTENCY_KEY_REUSED`, an in-flight duplicate is `409 STATE_CONFLICT`. Retention is 7 years (money-moving).
+- Example: `POST /api/v1/payments/PL-2026-000123/refunds` with `Idempotency-Key` and `{"reason":"Biller confirmed the bill was already paid."}` -> `201` `RefundRequestView`.
 
 ## S3-REF-02 - approveRefund
 
@@ -111,11 +111,11 @@ Rules:
 - Parameters: path:refundRequestId, header:X-Step-Up-Token, header:Idempotency-Key
 - Step-up action: REFUND_APPROVE (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `200` - Refund approved and posted.
-- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity; `503` ServiceUnavailable
+- Invariants: SUPPORT (STAFF + `SUPPORT`) only, with step-up `REFUND_APPROVE`; the request must exist (`404`) and be open (`409` when already decided, unless the same idempotency key replays the stored result); `approval_id` is the claimed idempotency record id and is unique. The S2 credit is a saga step keyed by the refund request id; a confirmed credit commits T17 `REFUNDREQUESTED -> REFUNDED`, the `RefundRecord(FULL_REVERSAL)`, the request `APPROVED`, history, audit, outbox and idempotency together. An unconfirmed credit keeps the payment `REFUNDREQUESTED` and returns `503`; a retry with the same key reads the idempotent S2 ack and never credits twice. An agent payment without an accrued commission is `422` before any credit. The step has no automatic compensation: a posted credit is escalated, never auto-debited.
+- Side effects / transaction: the approval marker (`approval_id`, `approved_by_staff_id`) commits before the credit; T17 then commits the payment CAS, the request decision, the reversal record, history, audit, outbox (`payment.refunded`, `refund.approved`) and idempotency completion. No transaction spans S3 and S2.
+- Idempotency: `Idempotency-Key` required; same replay/conflict rules as `S3-REF-01`; the durable `approval_id` dedup is the second gate and lets recovery finish a committed credit. Retention is 7 years.
+- Example: `POST /api/v1/refunds/{refundRequestId}/approve` with step-up, `Idempotency-Key` and `{"reason":"Biller statement matches; principal, fee and commission reversed."}`.
 
 ## S3-REF-03 - rejectRefund
 
@@ -128,10 +128,10 @@ Rules:
 - Step-up action: REFUND_REJECT (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `200` - Refund rejected.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: SUPPORT only with step-up `REFUND_REJECT`; the request must exist and be open; `decision_id` is the claimed idempotency record id and is unique; a request carrying an `approval_id` cannot be rejected because a credit may be in flight - after the recovery attempt cap it stays open for support; T18 `REFUNDREQUESTED -> COMPLETED` restores the stored prior state, moves no money, writes history, audit and outbox, and the customer may request again while the window is open.
+- Side effects / transaction: one local transaction for the payment CAS, the request decision, history, audit, outbox (`refund.rejected`) and idempotency completion.
+- Idempotency: `Idempotency-Key` required; same rules as `S3-REF-02`; a replay returns the stored `200`.
+- Example: `POST /api/v1/refunds/{refundRequestId}/reject` with step-up, `Idempotency-Key` and `{"reason":"No biller evidence of duplicate payment."}`.
 
 ## S3-FEE-01 - listFeeRules
 
@@ -236,10 +236,10 @@ Rules:
 | S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | backend/test/unit/s3-pay-bill.spec.ts        | implemented |
 | S3-PAY-04     | FR-20                                   | getPayment            | backend/test/unit/s3-payment-detail.spec.ts  | implemented |
 | S3-PAY-05     | FR-11, FR-20                            | getPaymentHistory     | backend/test/unit/s3-payment-history.spec.ts | implemented |
-| S3-REF-01     | FR-10, FR-27                            | requestRefund         | -                                            | stub        |
-| S3-REF-02     | FR-10, FR-25, FR-27                     | approveRefund         | -                                            | stub        |
+| S3-REF-01     | FR-10, FR-27                            | requestRefund         | backend/test/unit/s3-refund-request.spec.ts   | implemented |
+| S3-REF-02     | FR-10, FR-25, FR-27                     | approveRefund         | backend/test/unit/s3-refund-decision.spec.ts  | implemented |
 | S3-UNKNOWN-01 | FR-13, FR-26                            | resolveUnknownPayment | -                                            | stub        |
-| S3-REF-03     | FR-10, FR-25, FR-27                     | rejectRefund          | -                                            | stub        |
+| S3-REF-03     | FR-10, FR-25, FR-27                     | rejectRefund          | backend/test/unit/s3-refund-decision.spec.ts  | implemented |
 | S3-FEE-01     | FR-16, FR-24                            | listFeeRules          | backend/test/unit/s3-fee-rules.spec.ts        | implemented |
 | S3-FEE-02     | FR-16, FR-24, FR-25                     | createFeeRule         | backend/test/unit/s3-fee-rules.spec.ts        | implemented |
 | S3-FEE-03     | FR-16, FR-24                            | listPromotions        | backend/test/unit/s3-promotions.spec.ts       | implemented |

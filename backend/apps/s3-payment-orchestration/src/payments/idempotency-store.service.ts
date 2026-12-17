@@ -79,6 +79,10 @@ export class IdempotencyStore {
     return this.records.find(actorType, actorId, endpoint, key);
   }
 
+  findById(idempotencyId: string): Promise<IdempotencyRecord | null> {
+    return this.records.findById(idempotencyId);
+  }
+
   complete(
     record: IdempotencyRecord,
     response: IdempotencyResponse,

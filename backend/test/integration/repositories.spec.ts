@@ -628,6 +628,119 @@ describeDb('repository diagram ports on Postgres', () => {
     }
   });
 
+  it('S3-REF-01 - the open-request partial unique index and the decision CAS hold', async () => {
+    const prisma = new S3Prisma(config);
+    const payments = new PrismaPaymentRepository(prisma);
+    const requests = new PrismaRefundRequestRepository(prisma);
+    const customerId = randomUUID();
+    const paymentRef = `PL-${unique()}`;
+    const now = new Date('2026-12-17T12:00:00Z');
+    const requestData = {
+      paymentRef,
+      requestedByCustomerId: customerId,
+      priorState: 'COMPLETED',
+      refundDeadline: new Date('2027-01-16T00:00:00Z'),
+      reason: 'duplicate',
+      status: 'REQUESTED' as const,
+      requestedAt: now,
+    };
+
+    try {
+      await payments.create({
+        paymentRef,
+        customerId,
+        walletId: randomUUID(),
+        billerId: randomUUID(),
+        serviceId: randomUUID(),
+        amountEgp: '10.00',
+        feeEgp: '1.00',
+        totalEgp: '11.00',
+        currency: 'EGP',
+        state: 'COMPLETED',
+        actorType: 'CUSTOMER',
+        actorId: customerId,
+      });
+      const first = await requests.create(requestData);
+
+      const index = await prisma.$queryRaw<Array<{ indexname: string }>>`
+        SELECT indexname FROM pg_indexes
+        WHERE schemaname = 's3_payment'
+          AND tablename = 'refund_request'
+          AND indexname = 'refund_request_payment_ref_requested_key'
+      `;
+      expect(index).toHaveLength(1);
+      await expect(requests.create(requestData)).rejects.toMatchObject({ code: 'P2002' });
+
+      await expect(
+        requests.markApproval(first.refundRequestId, randomUUID(), randomUUID()),
+      ).resolves.toBe(true);
+      await expect(
+        requests.markApproval(first.refundRequestId, randomUUID(), randomUUID()),
+      ).resolves.toBe(false);
+      await expect(requests.approve(first.refundRequestId, randomUUID(), now)).resolves.toBeNull();
+      const approvalId = (await requests.findById(first.refundRequestId))!.approvalId!;
+      await expect(requests.approve(first.refundRequestId, approvalId, now)).resolves.toMatchObject(
+        { status: 'APPROVED' },
+      );
+      await expect(requests.approve(first.refundRequestId, approvalId, now)).resolves.toBeNull();
+
+      const second = await requests.create(requestData);
+      const decisionId = randomUUID();
+      await expect(requests.reject(second.refundRequestId, decisionId, now)).resolves.toMatchObject(
+        { status: 'REJECTED', decisionId },
+      );
+      await expect(requests.reject(second.refundRequestId, randomUUID(), now)).resolves.toBeNull();
+    } finally {
+      await prisma.refundRequest.deleteMany({ where: { paymentRef } });
+      await prisma.payment.deleteMany({ where: { paymentRef } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S3-REF-02 - T17 and T18 are compare-and-set on the payment version', async () => {
+    const prisma = new S3Prisma(config);
+    const payments = new PrismaPaymentRepository(prisma);
+    const customerId = randomUUID();
+    const t17Ref = `PL-${unique()}`;
+    const t18Ref = `PL-${unique()}`;
+    const base = {
+      customerId,
+      walletId: randomUUID(),
+      billerId: randomUUID(),
+      serviceId: randomUUID(),
+      amountEgp: '10.00',
+      feeEgp: '1.00',
+      totalEgp: '11.00',
+      currency: 'EGP',
+      state: 'REFUNDREQUESTED' as const,
+      actorType: 'CUSTOMER' as const,
+      actorId: customerId,
+    };
+
+    try {
+      await payments.create({ paymentRef: t17Ref, ...base });
+      const approved = await payments.transition(t17Ref, 'REFUNDREQUESTED', 0, {
+        state: 'REFUNDED',
+      });
+      expect(approved).toMatchObject({ state: 'REFUNDED', stateVersion: 1 });
+      await expect(
+        payments.transition(t17Ref, 'REFUNDREQUESTED', 0, { state: 'COMPLETED' }),
+      ).resolves.toBeNull();
+
+      await payments.create({ paymentRef: t18Ref, ...base });
+      const restored = await payments.transition(t18Ref, 'REFUNDREQUESTED', 0, {
+        state: 'COMPLETED',
+      });
+      expect(restored).toMatchObject({ state: 'COMPLETED', stateVersion: 1 });
+      await expect(
+        payments.transition(t18Ref, 'REFUNDREQUESTED', 0, { state: 'REFUNDED' }),
+      ).resolves.toBeNull();
+    } finally {
+      await prisma.payment.deleteMany({ where: { paymentRef: { in: [t17Ref, t18Ref] } } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('S3-UNKNOWN-01 - findDue returns only due retries and findDueForRetry joins the payment', async () => {
     const prisma = new S3Prisma(config);
     const payments = new PrismaPaymentRepository(prisma);

@@ -6,6 +6,8 @@ import { TopUpRequestDto } from '../../apps/s2-account-ledger/src/account-ledger
 import {
   PaymentSearchQueryDto,
   PayRequestDto,
+  RefundDecisionCommandDto,
+  RefundRequestCommandDto,
 } from '../../apps/s3-payment-orchestration/src/payments/dto/payments.dto';
 import {
   CreateFeeRuleRequestDto,
@@ -66,6 +68,26 @@ describe('request DTO validation', () => {
       { quoteId: uuid, billerFields: [] },
       1,
     ],
+    [
+      'S3 refund request accepts a documented reason',
+      RefundRequestCommandDto,
+      { reason: 'Biller confirmed the bill was already paid.' },
+      0,
+    ],
+    ['S3 refund request rejects a short reason', RefundRequestCommandDto, { reason: 'x' }, 1],
+    [
+      'S3 refund request rejects an over-long reason',
+      RefundRequestCommandDto,
+      { reason: 'x'.repeat(501) },
+      1,
+    ],
+    [
+      'S3 refund decision accepts a documented reason',
+      RefundDecisionCommandDto,
+      { reason: 'Biller statement matches.' },
+      0,
+    ],
+    ['S3 refund decision rejects a short reason', RefundDecisionCommandDto, { reason: '' }, 1],
     [
       'S4 limit rule rejects an unknown verification tier',
       CreateLimitRuleRequestDto,

@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 
 export interface RefundIntent {
@@ -9,10 +8,10 @@ export interface RefundIntent {
 }
 
 /**
- * The intent row (`refund_request` REQUESTED) and the committed view
- * (`refund_record` + ledger key) are the two recovery buffers. Completion is
- * idempotent: the credit key is the refundRequestId and the request can only
- * move out of REQUESTED once.
+ * The intent row (`refund_request` REQUESTED with a support approval marker)
+ * and the committed view (`refund_record` + ledger key) are the two recovery
+ * buffers. Completion is idempotent: the credit key is the refundRequestId and
+ * the request can only move out of REQUESTED once.
  */
 export abstract class RefundRecoveryRepository {
   abstract findRecoverable(
@@ -21,7 +20,6 @@ export abstract class RefundRecoveryRepository {
     maxAttempts: number,
     limit: number,
   ): Promise<RefundIntent[]>;
-  abstract complete(refundRequestId: string, ledgerTransactionId: string, now: Date): Promise<void>;
   abstract markAttempt(refundRequestId: string, error: string, nextAttemptAt: Date): Promise<void>;
 }
 
@@ -40,6 +38,9 @@ export class PrismaRefundRecoveryRepository extends RefundRecoveryRepository {
     const rows = await this.prisma.refundRequest.findMany({
       where: {
         status: 'REQUESTED',
+        // Only support-approved intents may be resumed; an unapproved request
+        // must never be credited by a background worker.
+        approvalId: { not: null },
         requestedAt: { lt: requestedBefore },
         attempts: { lt: maxAttempts },
         OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
@@ -49,33 +50,6 @@ export class PrismaRefundRecoveryRepository extends RefundRecoveryRepository {
       select: { refundRequestId: true, paymentRef: true, attempts: true },
     });
     return rows;
-  }
-
-  async complete(refundRequestId: string, ledgerTransactionId: string, now: Date): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.refundRequest.updateMany({
-        where: { refundRequestId, status: 'REQUESTED' },
-        data: { status: 'APPROVED', decidedAt: now, nextAttemptAt: null, lastError: null },
-      });
-      if (updated.count === 0) {
-        return;
-      }
-
-      await tx.outboxEvent.create({
-        data: {
-          eventType: 'refund.approved',
-          aggregateType: 'RefundRequest',
-          aggregateId: refundRequestId,
-          payload: {
-            refundRequestId,
-            ledgerTransactionId,
-          } as Prisma.InputJsonValue,
-          occurredAt: now,
-          status: 'PENDING',
-          attempts: 0,
-        },
-      });
-    });
   }
 
   async markAttempt(refundRequestId: string, error: string, nextAttemptAt: Date): Promise<void> {
