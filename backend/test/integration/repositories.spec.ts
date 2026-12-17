@@ -747,7 +747,10 @@ describeDb('repository diagram ports on Postgres', () => {
       const firstOurs = firstPage.filter((row) => codes.includes(row.code));
       expect(firstOurs).toHaveLength(1);
       expect(firstOurs[0].code).toBe(codes[0]);
-      expect(firstOurs[0].services[0].inputFields.map((field) => field.fieldName)).toEqual(['first', 'second']);
+      expect(firstOurs[0].services[0].inputFields.map((field) => field.fieldName)).toEqual([
+        'first',
+        'second',
+      ]);
 
       const secondPage = await billers.listCatalog({
         includeDisabled: false,
@@ -762,7 +765,9 @@ describeDb('repository diagram ports on Postgres', () => {
       const ours = withDisabled.filter((row) => codes.includes(row.code));
       expect(ours.map((row) => row.code).sort()).toEqual([...codes].sort());
     } finally {
-      await prisma.serviceInputField.deleteMany({ where: { service: { biller: { code: { in: codes } } } } });
+      await prisma.serviceInputField.deleteMany({
+        where: { service: { biller: { code: { in: codes } } } },
+      });
       await prisma.billerService.deleteMany({ where: { biller: { code: { in: codes } } } });
       await prisma.biller.deleteMany({ where: { code: { in: codes } } });
       await prisma.$disconnect();
@@ -799,16 +804,20 @@ describeDb('repository diagram ports on Postgres', () => {
         name: 'Prepaid',
       });
 
-      await expect(services.findOwned(billerA.billerId, serviceA.serviceId)).resolves.toMatchObject({
-        serviceId: serviceA.serviceId,
-        billerId: billerA.billerId,
-      });
+      await expect(services.findOwned(billerA.billerId, serviceA.serviceId)).resolves.toMatchObject(
+        {
+          serviceId: serviceA.serviceId,
+          billerId: billerA.billerId,
+        },
+      );
       await expect(services.findOwned(billerB.billerId, serviceA.serviceId)).resolves.toBeNull();
       await expect(
         services.findOwned(billerA.billerId, '99999999-9999-4999-8999-999999999999'),
       ).resolves.toBeNull();
     } finally {
-      await prisma.billerService.deleteMany({ where: { biller: { code: { in: [codeA, codeB] } } } });
+      await prisma.billerService.deleteMany({
+        where: { biller: { code: { in: [codeA, codeB] } } },
+      });
       await prisma.biller.deleteMany({ where: { code: { in: [codeA, codeB] } } });
       await prisma.$disconnect();
     }
