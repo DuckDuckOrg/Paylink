@@ -12,7 +12,9 @@ import {
   Length,
   Matches,
   Max,
+  MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { BILLER_PROTOCOLS, FIELD_DATA_TYPES, SETTLEMENT_CYCLES } from '@paylink/platform';
@@ -30,6 +32,7 @@ export class BillersQueryDto extends PaginationQueryDto {
 
 class CreateBillerServiceFieldDto {
   @IsString()
+  @MaxLength(60)
   fieldName!: string;
 
   @IsIn(FIELD_DATA_TYPES)
@@ -40,6 +43,7 @@ class CreateBillerServiceFieldDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   validationRegex?: string | null;
 
   @IsInt()
@@ -49,9 +53,11 @@ class CreateBillerServiceFieldDto {
 
 class CreateBillerServiceDto {
   @IsString()
+  @MaxLength(40)
   code!: string;
 
   @IsString()
+  @MaxLength(120)
   name!: string;
 
   @IsBoolean()
@@ -95,17 +101,20 @@ export class CreateBillerRequestDto {
 
 export class UpdateBillerRequestDto {
   @IsOptional()
+  @ValidateIf((_, v) => v !== null)
   @IsString()
   @Length(3, 120)
-  name?: string;
+  name?: string | null;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null)
   @IsBoolean()
-  enabled?: boolean;
+  enabled?: boolean | null;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null)
   @IsInt()
   @Min(1000)
   @Max(60000)
-  timeoutMs?: number;
+  timeoutMs?: number | null;
 }

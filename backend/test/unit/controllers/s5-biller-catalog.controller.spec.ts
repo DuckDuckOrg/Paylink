@@ -6,6 +6,10 @@ import { PrismaService } from '../../../apps/s5-biller-integration/src/database/
 import { BillerCatalogService } from '../../../apps/s5-biller-integration/src/biller-catalog/biller-catalog.service';
 import { buildServiceHarness } from '../../harness';
 
+const ACTOR_ID = '33333333-3333-4333-8333-333333333333';
+const BILLER_ID = '11111111-1111-4111-8111-111111111111';
+const SERVICE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
 const CREATE = {
   code: 'ABC',
   name: 'ABC Biller',
@@ -99,30 +103,40 @@ describe('F3 - BillerCatalogController', () => {
 
   it('S5-CATALOG-02 - GET /billers/:billerId/services/:serviceId/fields delegates params', async () => {
     service.getServiceFields.mockResolvedValueOnce({ items: [] });
-    const res = await request(app.getHttpServer()).get('/api/v1/billers/b1/services/s1/fields');
+    const res = await request(app.getHttpServer()).get(
+      `/api/v1/billers/${BILLER_ID}/services/${SERVICE_ID}/fields`,
+    );
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ items: [] });
-    expect(service.getServiceFields).toHaveBeenCalledWith('b1', 's1');
+    expect(service.getServiceFields).toHaveBeenCalledWith(BILLER_ID, SERVICE_ID);
   });
 
   it('S5-CATALOG-02 - GET /billers/:billerId/services/:serviceId/fields maps not found to 404 problem+json', async () => {
     service.getServiceFields.mockRejectedValueOnce(
       new NotFoundException({ code: 'NOT_FOUND', message: 'Biller not found.' }),
     );
-    const res = await request(app.getHttpServer()).get('/api/v1/billers/b1/services/s1/fields');
+    const res = await request(app.getHttpServer()).get(
+      `/api/v1/billers/${BILLER_ID}/services/${SERVICE_ID}/fields`,
+    );
     expect(res.status).toBe(404);
     expect(res.headers['content-type']).toContain('application/problem+json');
     expect(res.body).toMatchObject({ status: 404, code: 'NOT_FOUND' });
   });
 
-  it('POST /admin/billers returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).post('/api/v1/admin/billers').send(CREATE);
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'billers.create',
-    });
+  it('S5-CATALOG-03 - POST /admin/billers delegates body, actor and idempotency key', async () => {
+    service.createBiller.mockResolvedValueOnce({ billerId: 'b1' });
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/admin/billers')
+      .set('x-actor-id', ACTOR_ID)
+      .set('x-actor-type', 'STAFF')
+      .set('idempotency-key', 'key-12345678')
+      .send(CREATE);
+    expect(res.status).toBe(201);
+    expect(service.createBiller).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'ABC' }),
+      { actorId: ACTOR_ID, actorType: 'STAFF' },
+      'key-12345678',
+    );
   });
   it('POST /admin/billers rejects invalid body', async () => {
     const res = await request(app.getHttpServer())
@@ -132,44 +146,34 @@ describe('F3 - BillerCatalogController', () => {
     expect(res.headers['content-type']).toContain('application/problem+json');
   });
 
-  it('PATCH /admin/billers/:billerId returns 501 stub problem+json', async () => {
+  it('S5-CATALOG-04 - PATCH /admin/billers/:billerId delegates params, body and actor', async () => {
+    service.updateBiller.mockResolvedValueOnce({ id: BILLER_ID });
     const res = await request(app.getHttpServer())
-      .patch('/api/v1/admin/billers/b1')
-      .send({ name: 'New' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'billers.update',
-      instance: '/api/v1/admin/billers/b1',
-    });
-  });
-  it('PATCH /admin/billers/:billerId delegates params and body', async () => {
-    service.updateBiller.mockResolvedValueOnce({ id: 'b1' });
-    const res = await request(app.getHttpServer())
-      .patch('/api/v1/admin/billers/b1')
+      .patch(`/api/v1/admin/billers/${BILLER_ID}`)
+      .set('x-actor-id', ACTOR_ID)
+      .set('x-actor-type', 'STAFF')
       .send({ name: 'New' });
     expect(res.status).toBe(200);
     expect(service.updateBiller).toHaveBeenCalledWith(
-      'b1',
+      BILLER_ID,
       expect.objectContaining({ name: 'New' }),
+      {
+        actorId: ACTOR_ID,
+        actorType: 'STAFF',
+      },
     );
   });
 
-  it('POST /admin/billers/:billerId/disable returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).post('/api/v1/admin/billers/b1/disable');
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'billers.disable',
-      instance: '/api/v1/admin/billers/b1/disable',
+  it('S5-CATALOG-05 - POST /admin/billers/:billerId/disable delegates billerId and actor', async () => {
+    service.disableBiller.mockResolvedValueOnce({ id: BILLER_ID, disabled: true });
+    const res = await request(app.getHttpServer())
+      .post(`/api/v1/admin/billers/${BILLER_ID}/disable`)
+      .set('x-actor-id', ACTOR_ID)
+      .set('x-actor-type', 'STAFF');
+    expect(res.status).toBe(200);
+    expect(service.disableBiller).toHaveBeenCalledWith(BILLER_ID, {
+      actorId: ACTOR_ID,
+      actorType: 'STAFF',
     });
-  });
-  it('POST /admin/billers/:billerId/disable delegates billerId', async () => {
-    service.disableBiller.mockResolvedValueOnce({ id: 'b1', disabled: true });
-    const res = await request(app.getHttpServer()).post('/api/v1/admin/billers/b1/disable');
-    expect(res.status).toBe(201);
-    expect(service.disableBiller).toHaveBeenCalledWith('b1');
   });
 });

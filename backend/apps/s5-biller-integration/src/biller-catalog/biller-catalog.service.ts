@@ -1,13 +1,40 @@
-import { Injectable, NotFoundException, NotImplementedException } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
-import { BillerRepository } from './repositories/biller.repository';
-import { BillerServiceRepository } from './repositories/biller-service.repository';
-import { ServiceInputFieldRepository } from './repositories/service-input-field.repository';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { ActorType, Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
+import { BillerValidator } from './biller-validator.service';
+import type {
+  AuditEntryCommand,
+  CreateBillerCommand,
+  IdempotencyClaimCommand,
+} from './domain/biller-catalog-command';
 import type {
   BillersQueryDto,
   CreateBillerRequestDto,
   UpdateBillerRequestDto,
 } from './dto/billers.dto';
+import { BillerRepository } from './repositories/biller.repository';
+import { BillerCatalogWriter } from './repositories/biller-catalog-writer.repository';
+import { BillerServiceRepository } from './repositories/biller-service.repository';
+import { ServiceInputFieldRepository } from './repositories/service-input-field.repository';
+
+const ACTOR_TYPES: ActorType[] = ['CUSTOMER', 'AGENT', 'STAFF', 'SYSTEM'];
+const RETENTION_YEARS = 7;
+
+/** Verified actor headers forwarded by the S1 gateway. */
+export interface ActorContext {
+  actorId?: string;
+  actorType?: string;
+}
+
+interface Principal {
+  actorId: string;
+  actorType: ActorType;
+}
 
 type BillerWithCatalog = Prisma.BillerGetPayload<{
   include: { services: { include: { inputFields: true } } };
@@ -19,6 +46,8 @@ export class BillerCatalogService {
     protected readonly repository: BillerRepository,
     protected readonly serviceRepository: BillerServiceRepository,
     protected readonly fieldRepository: ServiceInputFieldRepository,
+    protected readonly writer: BillerCatalogWriter,
+    protected readonly validator: BillerValidator,
   ) {}
 
   async listBillers(query: BillersQueryDto) {
@@ -45,16 +74,68 @@ export class BillerCatalogService {
     return { items: fields.map((field) => this.toField(field)) };
   }
 
-  async createBiller(_request: CreateBillerRequestDto): Promise<never> {
-    throw new NotImplementedException('billers.create');
+  async createBiller(
+    request: CreateBillerRequestDto,
+    actor: ActorContext = {},
+    idempotencyKey?: string,
+  ) {
+    const principal = this.principal(actor);
+    const command = this.toCommand(request);
+    this.validator.validate(command);
+
+    const result = await this.writer.create({
+      command,
+      audit: this.audit(principal, 'ADMIN_CREATE_BILLER', 'biller'),
+      idempotency: idempotencyKey
+        ? this.idempotencyClaim(principal, idempotencyKey, request)
+        : undefined,
+    });
+    return result.biller;
   }
 
-  async updateBiller(_billerId: string, _request: UpdateBillerRequestDto): Promise<never> {
-    throw new NotImplementedException('billers.update');
+  async updateBiller(billerId: string, request: UpdateBillerRequestDto, actor: ActorContext = {}) {
+    const principal = this.principal(actor);
+    const name = request.name ?? undefined;
+    const enabled = request.enabled ?? undefined;
+    const timeoutMs = request.timeoutMs ?? undefined;
+    if (name === undefined && enabled === undefined && timeoutMs === undefined) {
+      throw new BadRequestException({
+        code: 'VALIDATION_FAILED',
+        message: 'At least one of name, enabled or timeoutMs is required.',
+      });
+    }
+
+    const existing = await this.repository.findById(billerId);
+    if (!existing) {
+      throw this.notFound();
+    }
+
+    const updated = await this.writer.update({
+      billerId,
+      command: { name, enabled, timeoutMs },
+      audit: this.audit(principal, 'ADMIN_UPDATE_BILLER', 'biller'),
+    });
+    if (!updated) {
+      throw this.notFound();
+    }
+    return updated;
   }
 
-  async disableBiller(_billerId: string): Promise<never> {
-    throw new NotImplementedException('billers.disable');
+  async disableBiller(billerId: string, actor: ActorContext = {}) {
+    const principal = this.principal(actor);
+    const existing = await this.repository.findById(billerId);
+    if (!existing) {
+      throw this.notFound();
+    }
+
+    const disabled = await this.writer.disable({
+      billerId,
+      audit: this.audit(principal, 'ADMIN_DISABLE_BILLER', 'biller'),
+    });
+    if (!disabled) {
+      throw this.notFound();
+    }
+    return disabled;
   }
 
   /**
@@ -106,6 +187,81 @@ export class BillerCatalogService {
       required: field.required,
       validationRegex: field.validationRegex ?? null,
       displayOrder: field.displayOrder,
+    };
+  }
+
+  private principal(actor: ActorContext): Principal {
+    const actorType = actor.actorType as ActorType | undefined;
+    if (!actor.actorId || !actorType || !ACTOR_TYPES.includes(actorType)) {
+      throw new UnauthorizedException({
+        code: 'UNAUTHENTICATED',
+        message: 'Authenticated actor context is missing.',
+      });
+    }
+    return { actorId: actor.actorId, actorType };
+  }
+
+  private audit(principal: Principal, action: string, entityType: string): AuditEntryCommand {
+    const occurredAt = new Date();
+    return {
+      actorType: principal.actorType,
+      actorId: principal.actorId,
+      actorLabel: `${principal.actorType}:${principal.actorId}`,
+      action,
+      entityType,
+      occurredAt,
+      retentionUntil: this.retention(occurredAt),
+    };
+  }
+
+  private idempotencyClaim(
+    principal: Principal,
+    idempotencyKey: string,
+    request: CreateBillerRequestDto,
+  ): IdempotencyClaimCommand {
+    const startedAt = new Date();
+    return {
+      actorType: principal.actorType,
+      actorId: principal.actorId,
+      endpoint: 'POST /admin/billers',
+      idempotencyKey,
+      payloadHash: createHash('sha256').update(JSON.stringify(request)).digest('hex'),
+      startedAt,
+      retentionUntil: this.retention(startedAt),
+    };
+  }
+
+  /** Compliance retention is a date, never a TTL. */
+  private retention(from: Date): Date {
+    const until = new Date(from);
+    until.setFullYear(until.getFullYear() + RETENTION_YEARS);
+    return until;
+  }
+
+  private notFound(): NotFoundException {
+    return new NotFoundException({ code: 'NOT_FOUND', message: 'Biller not found.' });
+  }
+
+  private toCommand(request: CreateBillerRequestDto): CreateBillerCommand {
+    return {
+      code: request.code,
+      name: request.name,
+      protocol: request.protocol,
+      adapterKey: request.adapterKey,
+      timeoutMs: request.timeoutMs,
+      settlementCycle: request.settlementCycle,
+      services: request.services.map((service) => ({
+        code: service.code,
+        name: service.name,
+        enabled: service.enabled,
+        fields: service.fields.map((field) => ({
+          fieldName: field.fieldName,
+          dataType: field.dataType,
+          required: field.required,
+          validationRegex: field.validationRegex ?? null,
+          displayOrder: field.displayOrder,
+        })),
+      })),
     };
   }
 }
