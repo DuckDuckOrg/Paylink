@@ -1,9 +1,7 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import type { SettlementFile, SettlementLine } from '../domain/settlement';
 
-/** External adapter from the approved S-subsystem class diagram. */
-@Injectable()
-export class SettlementFileParser {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
-  }
+/** Port for one biller settlement format. */
+export abstract class SettlementFileParser {
+  abstract readonly billerCode: string;
+  abstract parse(file: SettlementFile): Promise<SettlementLine[]>;
 }

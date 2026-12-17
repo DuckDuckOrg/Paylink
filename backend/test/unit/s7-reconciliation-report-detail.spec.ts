@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { ReconciliationService } from '../../apps/s7-reconciliation/src/reconciliation/reconciliation.service';
+import { ReportGenerator } from '../../apps/s7-reconciliation/src/reconciliation/report-generator.service';
 import {
   FakeReconciliationDiscrepancyRepository,
   FakeReconciliationRunRepository,
@@ -12,7 +13,11 @@ import {
 function build() {
   const runs = new FakeReconciliationRunRepository();
   const discrepancies = new FakeReconciliationDiscrepancyRepository();
-  const service = new ReconciliationService(runs, discrepancies);
+  const service = new ReconciliationService(
+    runs,
+    discrepancies,
+    new ReportGenerator(runs, discrepancies),
+  );
   return { runs, discrepancies, service };
 }
 

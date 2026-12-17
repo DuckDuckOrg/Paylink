@@ -47,6 +47,7 @@ export abstract class ReconciliationRunRepository {
   abstract save(run: ReconciliationRun): Promise<ReconciliationRun>;
   abstract findById(id: string): Promise<ReconciliationRunWithSettlement | null>;
   abstract findByDate(date: Date, billerId: string): Promise<ReconciliationRun[]>;
+  abstract findBySettlementRecord(settlementRecordId: string): Promise<ReconciliationRun | null>;
   abstract findMany(args?: Prisma.ReconciliationRunFindManyArgs): Promise<ReconciliationRun[]>;
   abstract search(query: ReconciliationRunQuery): Promise<ReconciliationRunPage>;
   abstract count(filter: ReconciliationRunFilter): Promise<number>;
@@ -92,6 +93,10 @@ export class PrismaReconciliationRunRepository extends ReconciliationRunReposito
       where: { businessDate: date, billerId },
       orderBy: { runNo: 'desc' },
     });
+  }
+
+  findBySettlementRecord(settlementRecordId: string): Promise<ReconciliationRun | null> {
+    return this.prisma.reconciliationRun.findUnique({ where: { settlementRecordId } });
   }
 
   findMany(args?: Prisma.ReconciliationRunFindManyArgs): Promise<ReconciliationRun[]> {

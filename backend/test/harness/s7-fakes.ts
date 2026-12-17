@@ -26,6 +26,16 @@ import {
   ReconProjectionEvent,
 } from '../../apps/s7-reconciliation/src/admin-analytics/repositories/payment-analytics.repository';
 import { PaymentAnalyticsRow } from '../../apps/s7-reconciliation/src/admin-analytics/domain/payment-analytics-row';
+import { SettlementRecordRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/settlement-record.repository';
+import {
+  SettlementLineRepository,
+  type StoredSettlementLine,
+} from '../../apps/s7-reconciliation/src/reconciliation/repositories/settlement-line.repository';
+import { PaymentReadPort } from '../../apps/s7-reconciliation/src/reconciliation/ports/payment-read-port.port';
+import type {
+  PaymentSnapshot,
+  SettlementLine,
+} from '../../apps/s7-reconciliation/src/reconciliation/domain/settlement';
 
 /** Minimal exact two-place decimal for unit fakes that only call `toFixed`. */
 export const testDecimal = (value: string): Prisma.Decimal => {
@@ -137,6 +147,10 @@ export class FakeReconciliationRunRepository extends ReconciliationRunRepository
     );
   }
 
+  async findBySettlementRecord(settlementRecordId: string): Promise<ReconciliationRun | null> {
+    return this.rows.find((run) => run.settlementRecordId === settlementRecordId) ?? null;
+  }
+
   async findMany(): Promise<ReconciliationRun[]> {
     return this.rows;
   }
@@ -175,7 +189,21 @@ export class FakeReconciliationRunRepository extends ReconciliationRunRepository
   }
 
   async create(data: Prisma.ReconciliationRunCreateInput): Promise<ReconciliationRun> {
-    return data as unknown as ReconciliationRun;
+    const connect = data.settlementRecord as
+      { connect?: { settlementRecordId?: string } } | undefined;
+    const run = {
+      runId: randomUUID(),
+      runNo: data.runNo,
+      settlementRecordId: connect?.connect?.settlementRecordId ?? randomUUID(),
+      billerId: data.billerId,
+      businessDate: data.businessDate as Date,
+      status: 'RUNNING',
+      startedByStaffId: null,
+      startedAt: data.startedAt instanceof Date ? data.startedAt : new Date(),
+      completedAt: null,
+    } as ReconciliationRun;
+    this.rows.push(run);
+    return run;
   }
 
   private filtered(filter: ReconciliationRunFilter): ReconciliationRun[] {
@@ -273,6 +301,33 @@ export class FakeReconciliationDiscrepancyRepository extends ReconciliationDiscr
     return data as unknown as ReconciliationDiscrepancy;
   }
 
+  async createMany(data: Prisma.ReconciliationDiscrepancyCreateManyInput[]): Promise<number> {
+    let created = 0;
+    for (const item of data) {
+      const duplicate = this.rows.some(
+        (row) =>
+          row.runId === item.runId &&
+          row.paymentRef === item.paymentRef &&
+          row.discrepancyType === item.discrepancyType,
+      );
+      if (duplicate) continue;
+      this.rows.push({
+        discrepancyId: randomUUID(),
+        runId: item.runId,
+        settlementRecordId: item.settlementRecordId ?? null,
+        billerId: item.billerId,
+        paymentRef: item.paymentRef ?? null,
+        discrepancyType: item.discrepancyType,
+        status: item.status ?? 'OPEN',
+        detectedAt: item.detectedAt instanceof Date ? item.detectedAt : new Date(),
+        resolvedByStaffId: null,
+        resolutionNotes: null,
+      });
+      created += 1;
+    }
+    return created;
+  }
+
   private filtered(filter: ReconciliationDiscrepancyFilter): ReconciliationDiscrepancy[] {
     return this.rows.filter(
       (row) =>
@@ -309,5 +364,114 @@ export class FakePaymentAnalyticsRepository extends PaymentAnalyticsRepository {
 
   async findRange(): Promise<ReconProjectionEvent[]> {
     return [];
+  }
+}
+
+export class FakeSettlementRecordRepository extends SettlementRecordRepository {
+  readonly rows: SettlementRecord[] = [];
+
+  async save(record: SettlementRecord): Promise<SettlementRecord> {
+    const index = this.rows.findIndex(
+      (row) => row.settlementRecordId === record.settlementRecordId,
+    );
+    if (index >= 0) this.rows[index] = record;
+    else this.rows.push(record);
+    return record;
+  }
+
+  async findById(id: string): Promise<SettlementRecord | null> {
+    return this.rows.find((row) => row.settlementRecordId === id) ?? null;
+  }
+
+  async findByBillerAndDate(
+    billerId: string,
+    businessDate: Date,
+  ): Promise<SettlementRecord | null> {
+    return (
+      this.rows.find(
+        (row) => row.billerId === billerId && row.businessDate.getTime() === businessDate.getTime(),
+      ) ?? null
+    );
+  }
+
+  async findByFile(
+    billerId: string,
+    businessDate: Date,
+    fileName: string,
+  ): Promise<SettlementRecord | null> {
+    return (
+      this.rows.find(
+        (row) =>
+          row.billerId === billerId &&
+          row.businessDate.getTime() === businessDate.getTime() &&
+          row.fileName === fileName,
+      ) ?? null
+    );
+  }
+
+  async findPendingForDate(businessDate: Date): Promise<SettlementRecord[]> {
+    return this.rows.filter((row) => row.businessDate.getTime() === businessDate.getTime());
+  }
+
+  async findMany(): Promise<SettlementRecord[]> {
+    return this.rows;
+  }
+
+  async create(data: Prisma.SettlementRecordCreateInput): Promise<SettlementRecord> {
+    const record = {
+      settlementRecordId: randomUUID(),
+      importedAt: new Date(),
+      status: 'IMPORTED',
+      ...data,
+      totalEgp: testDecimal(String(data.totalEgp)),
+    } as unknown as SettlementRecord;
+    this.rows.push(record);
+    return record;
+  }
+}
+
+export class FakeSettlementLineRepository extends SettlementLineRepository {
+  readonly byRecord = new Map<string, StoredSettlementLine[]>();
+
+  async saveMany(settlementRecordId: string, lines: SettlementLine[]): Promise<number> {
+    const stored = this.byRecord.get(settlementRecordId) ?? [];
+    let added = 0;
+    for (const line of lines) {
+      if (stored.some((row) => row.lineNo === line.lineNo)) continue;
+      stored.push({
+        settlementLineId: randomUUID(),
+        lineNo: line.lineNo,
+        paymentRef: line.paymentRef,
+        billerReference: line.billerReference ?? null,
+        amountEgp: line.amountEgp,
+        status: line.status,
+        outcome: line.outcome,
+      });
+      added += 1;
+    }
+    this.byRecord.set(settlementRecordId, stored);
+    return added;
+  }
+
+  async findByRecord(settlementRecordId: string): Promise<StoredSettlementLine[]> {
+    return this.byRecord.get(settlementRecordId) ?? [];
+  }
+
+  async countByRecord(settlementRecordId: string): Promise<number> {
+    return (this.byRecord.get(settlementRecordId) ?? []).length;
+  }
+}
+
+export class FakePaymentReadPort extends PaymentReadPort {
+  snapshots: PaymentSnapshot[] = [];
+  lastQuery?: { from: Date; to: Date; billerId?: string };
+
+  async findByDate(from: Date, to: Date, billerId?: string): Promise<PaymentSnapshot[]> {
+    this.lastQuery = { from, to, billerId };
+    return this.snapshots;
+  }
+
+  async findByRef(paymentRef: string): Promise<PaymentSnapshot | null> {
+    return this.snapshots.find((snapshot) => snapshot.paymentRef === paymentRef) ?? null;
   }
 }
