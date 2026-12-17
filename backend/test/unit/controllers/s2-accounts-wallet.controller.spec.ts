@@ -185,4 +185,29 @@ describe('F3 - AccountsWalletController', () => {
       .send({ source: 'CARD', amountEgp: '10.5', card: { token: 'tok', last4: '1234' } });
     expect(res.status).toBe(400);
   });
+
+  it('POST /accounts/:accountId/block returns 501 stub problem+json', async () => {
+    const res = await request(app.getHttpServer())
+      .post(`/api/v1/accounts/${UUID}/block`)
+      .send({ subjectType: 'CUSTOMER', reasonCode: 'FRAUD', reasonText: 'fraud suspected' });
+    expect(res.status).toBe(501);
+    expect(res.body).toMatchObject({
+      status: 501,
+      code: 'NOT_IMPLEMENTED',
+      detail: 'accounts.block',
+      instance: `/api/v1/accounts/${UUID}/block`,
+    });
+  });
+  it('POST /accounts/:accountId/unblock returns 501 stub problem+json', async () => {
+    const res = await request(app.getHttpServer())
+      .post(`/api/v1/accounts/${UUID}/unblock`)
+      .send({ reasonText: 'issue resolved' });
+    expect(res.status).toBe(501);
+    expect(res.body).toMatchObject({
+      status: 501,
+      code: 'NOT_IMPLEMENTED',
+      detail: 'accounts.unblock',
+      instance: `/api/v1/accounts/${UUID}/unblock`,
+    });
+  });
 });

@@ -331,6 +331,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WalletBalance"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1410,12 +1411,12 @@ components:
       in: header
       required: true
       description: Scoped to (actor_type, actor_id, endpoint, key) and bound to a payload hash.
-      schema: { type: string, minLength: 8, maxLength: 128 }
+      schema: { type: string, minLength: 8, maxLength: 120 }
     OptionalIdempotencyKey:
       name: Idempotency-Key
       in: header
       required: false
-      schema: { type: string, minLength: 8, maxLength: 128 }
+      schema: { type: string, minLength: 8, maxLength: 120 }
     StepUpToken:
       name: X-Step-Up-Token
       in: header

@@ -85,7 +85,7 @@ export class PrismaIdempotencyRecordRepository extends IdempotencyRecordReposito
   ): Promise<IdempotencyRecord> {
     // Only an IN_FLIGHT row is completed; a stored result is never overwritten.
     // updateMany does not accept the composite unique input, so spell it out.
-    await tx.idempotencyRecord.updateMany({
+    const updated = await tx.idempotencyRecord.updateMany({
       where: {
         actorType: key.actorType,
         actorId: key.actorId,
@@ -102,6 +102,9 @@ export class PrismaIdempotencyRecordRepository extends IdempotencyRecordReposito
     });
     const record = await tx.idempotencyRecord.findUnique({ where: whereOf(key) });
     if (!record) throw new Error('Idempotency record disappeared while completing it');
+    if (updated.count === 0 && record.status !== 'COMPLETED') {
+      throw new Error('Idempotency record could not be completed');
+    }
     return record;
   }
 }

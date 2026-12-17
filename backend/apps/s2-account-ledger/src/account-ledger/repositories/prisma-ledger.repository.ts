@@ -110,11 +110,13 @@ export class PrismaLedgerRepository extends LedgerRepository {
       select: { direction: true, effect: true, amountEgp: true, sequenceNo: true },
     });
 
+    // HOLD lines are represented by the active hold rows below; every other
+    // effect (principal, fee, commission) moves the available balance.
     let available = new Prisma.Decimal(0);
     let sourcePosition = 0n;
     for (const line of lines) {
       if (line.sequenceNo > sourcePosition) sourcePosition = line.sequenceNo;
-      if (line.effect !== 'PRINCIPAL') continue;
+      if (line.effect === 'HOLD') continue;
       available =
         line.direction === 'CREDIT' ? available.add(line.amountEgp) : available.sub(line.amountEgp);
     }
@@ -124,6 +126,7 @@ export class PrismaLedgerRepository extends LedgerRepository {
       select: { amountEgp: true },
     });
     const held = holds.reduce((total, hold) => total.add(hold.amountEgp), new Prisma.Decimal(0));
+    available = available.sub(held);
 
     return {
       availableEgp: available.toFixed(2),

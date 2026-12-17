@@ -246,6 +246,91 @@ describeDb('S2-2 top-up on Postgres', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('S2-WALLET-03 - a rebuilt balance subtracts active holds and includes fee debits', async () => {
+    const prisma = new PrismaService(config);
+    const customerId = randomUUID();
+    const walletId = randomUUID();
+    const transactionId = randomUUID();
+    const phone = `018${Date.now().toString().slice(-8)}`;
+
+    try {
+      await new PrismaRegistrationDataRepository(prisma).createRegistration(
+        {
+          actorId: customerId,
+          phone,
+          fullName: 'Balance Rebuild Customer',
+          nationalIdHash: 'f'.repeat(64),
+          walletId,
+          occurredAt: new Date(),
+        },
+        prisma,
+      );
+      const account = await prisma.ledgerAccount.findUnique({ where: { walletId } });
+      await prisma.ledgerTransaction.create({
+        data: {
+          transactionId,
+          reference: `BAL:${transactionId}`,
+          transactionType: 'TOPUP',
+          totalEgp: '1240.00',
+          actorType: 'CUSTOMER',
+          actorId: customerId,
+          occurredAt: new Date(),
+        },
+      });
+      await prisma.ledgerLine.createMany({
+        data: [
+          {
+            lineId: randomUUID(),
+            transactionId,
+            ledgerAccountId: account!.ledgerAccountId,
+            direction: 'CREDIT',
+            effect: 'PRINCIPAL',
+            amountEgp: '1000.00',
+          },
+          {
+            lineId: randomUUID(),
+            transactionId,
+            ledgerAccountId: account!.ledgerAccountId,
+            direction: 'DEBIT',
+            effect: 'HOLD',
+            amountEgp: '250.00',
+          },
+          {
+            lineId: randomUUID(),
+            transactionId,
+            ledgerAccountId: account!.ledgerAccountId,
+            direction: 'DEBIT',
+            effect: 'FEE',
+            amountEgp: '10.00',
+          },
+        ],
+      });
+      await prisma.fundHold.create({
+        data: {
+          holdId: randomUUID(),
+          paymentRef: `HOLD-${randomUUID()}`.slice(0, 40),
+          walletId,
+          amountEgp: '250.00',
+          status: 'ACTIVE',
+        },
+      });
+
+      const balances = await new PrismaLedgerRepository(prisma).getBalances(walletId);
+
+      expect(balances.availableEgp).toBe('740.00');
+      expect(balances.heldEgp).toBe('250.00');
+    } finally {
+      await prisma.fundHold.deleteMany({ where: { walletId } });
+      await prisma.ledgerLine.deleteMany({ where: { transactionId } });
+      await prisma.ledgerTransaction.deleteMany({ where: { transactionId } });
+      await prisma.walletBalanceProjection.deleteMany({ where: { walletId } });
+      await prisma.ledgerAccount.deleteMany({ where: { walletId } });
+      await prisma.wallet.deleteMany({ where: { walletId } });
+      await prisma.customer.deleteMany({ where: { customerId } });
+      await prisma.$disconnect();
+    }
+  });
 });
 
 async function cleanup(

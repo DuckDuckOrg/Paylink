@@ -59,12 +59,18 @@ const IDEMPOTENCY_KEY = 'topup-key-1';
 /** Runs transactions one at a time, like row locks on one wallet. */
 class SerialUnitOfWork extends RegistrationUnitOfWork {
   failOnCall: number | null = null;
+  retryableOnce?: string;
   calls = 0;
   private tail: Promise<unknown> = Promise.resolve();
 
   run<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     const result = this.tail.then(() => {
       this.calls += 1;
+      if (this.retryableOnce) {
+        const code = this.retryableOnce;
+        this.retryableOnce = undefined;
+        throw Object.assign(new Error('transient'), { code });
+      }
       if (this.failOnCall === this.calls) {
         this.failOnCall = null;
         throw new Error('process crashed before finalize');
@@ -678,6 +684,63 @@ describe('S2-WALLET-05 - topUpWallet', () => {
       ),
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
     expect(h.cards.charges).toHaveLength(0);
+  });
+
+  it('S2-WALLET-05 - a completed top-up replays before the wallet-state precheck', async () => {
+    const h = build();
+    const target = h.topUps.seedWallet();
+    h.ledger.addAccount(target.wallet.walletId);
+    const actor = customerActor(target.wallet.customerId!);
+
+    const first = await h.service.topUp(
+      target.wallet.walletId,
+      cardRequest(),
+      IDEMPOTENCY_KEY,
+      actor,
+    );
+    target.wallet.accountStatus = 'FROZEN';
+
+    const second = await h.service.topUp(
+      target.wallet.walletId,
+      cardRequest(),
+      IDEMPOTENCY_KEY,
+      actor,
+    );
+
+    expect(second).toEqual(first);
+    expect(h.cards.charges).toHaveLength(1);
+    expect(h.ledger.posted).toHaveLength(1);
+  });
+
+  it('S2-WALLET-05 - rejects an Idempotency-Key outside 8..120 characters', async () => {
+    const h = build();
+    const target = h.topUps.seedWallet();
+    const actor = customerActor(target.wallet.customerId!);
+
+    await expect(
+      h.service.topUp(target.wallet.walletId, cardRequest(), '1234567', actor),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      h.service.topUp(target.wallet.walletId, cardRequest(), 'x'.repeat(121), actor),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(h.cards.charges).toHaveLength(0);
+  });
+
+  it('S2-WALLET-05 - retries a retryable transaction conflict', async () => {
+    const h = build();
+    const target = h.topUps.seedWallet();
+    h.ledger.addAccount(target.wallet.walletId);
+    h.uow.retryableOnce = '40001';
+
+    await h.service.topUp(
+      target.wallet.walletId,
+      cardRequest(),
+      IDEMPOTENCY_KEY,
+      customerActor(target.wallet.customerId!),
+    );
+
+    expect(h.topUps.topUps.size).toBe(1);
+    expect(h.uow.calls).toBe(3);
   });
 
   it('S2-WALLET-05 - a crash after authorization recovers through getStatus and credits once', async () => {

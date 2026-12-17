@@ -29,6 +29,7 @@ import {
 } from './ports/idempotency-record.repository';
 import { LedgerRepository } from './ports/ledger.repository';
 import { TopUpRepository } from './ports/top-up.repository';
+import { requireIdempotencyKey } from './idempotency-key';
 
 const ENDPOINT = 'POST /wallets/{walletId}/top-ups';
 const RETENTION_DAYS = 7 * 365;
@@ -67,9 +68,7 @@ export class TopUpService {
     idempotencyKey: string | undefined,
     actor: ActorContext,
   ): Promise<TopUpView> {
-    if (!idempotencyKey) {
-      throw new BadRequestException('Idempotency-Key header is required');
-    }
+    const keyValue = requireIdempotencyKey(idempotencyKey);
     if (actor.actorType !== 'CUSTOMER' && actor.actorType !== 'AGENT') {
       throw new ForbiddenException('Only customers and agents can top up');
     }
@@ -83,7 +82,7 @@ export class TopUpService {
     }
     const amountEgp = amount.toFixed(2);
 
-    const key = this.keyOf(actor, idempotencyKey);
+    const key = this.keyOf(actor, keyValue);
     const payloadHash = this.payloadHash(walletId, request, amountEgp);
 
     return request.source === 'CARD'
@@ -179,10 +178,14 @@ export class TopUpService {
     }
 
     const now = new Date();
-    // Tx C-A: claim before any external charge. Wallet state is prechecked so
-    // a frozen or blocked account is not charged in the first place.
+    // Tx C-A: claim before any external charge. A completed result replays
+    // before any wallet-state precheck, so a later freeze cannot turn a
+    // successful top-up into a 422. Prechecks only run when we would charge.
     const claimed = await withTransactionRetry(() =>
       this.uow.run(async (tx) => {
+        const record = (await this.claim(tx, key, payloadHash, now)).record;
+        if (record.status === 'COMPLETED') return record;
+
         const target = await this.topUps.findWallet(walletId, tx);
         if (!target) throw new NotFoundException('Wallet not found');
         if (target.wallet.customerId !== actor.actorId) {
@@ -191,7 +194,10 @@ export class TopUpService {
         if (target.wallet.accountStatus === 'FROZEN' || target.ownerStatus === 'BLOCKED') {
           throw new UnprocessableEntityException('ACCOUNT_BLOCKED');
         }
-        return (await this.claim(tx, key, payloadHash, now)).record;
+        if (!target.ledgerAccount) {
+          throw new ConflictException('Wallet has no ledger account');
+        }
+        return record;
       }),
     );
 
@@ -336,6 +342,9 @@ export class TopUpService {
 
     const account = target.ledgerAccount;
     if (!account) throw new ConflictException('Wallet has no ledger account');
+    if (account.accountStatus === 'CLOSED') {
+      throw new ConflictException('Wallet ledger account is closed');
+    }
     const projection = await this.ensureProjection(walletId, target.projection, tx);
     const clearing = await this.ledger.ensureCardClearingAccount(tx);
     const topUpId = randomUUID();
@@ -461,6 +470,12 @@ export class TopUpService {
         }
         if (!float.ledgerAccount || !target.ledgerAccount) {
           throw new ConflictException('Wallet has no ledger account');
+        }
+        if (
+          float.ledgerAccount.accountStatus === 'CLOSED' ||
+          target.ledgerAccount.accountStatus === 'CLOSED'
+        ) {
+          throw new ConflictException('Wallet ledger account is closed');
         }
 
         const floatProjection = await this.ensureProjection(

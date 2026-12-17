@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Wallet } from '@prisma/client';
+import { isUUID } from 'class-validator';
 import { WalletRepository } from './repositories/wallet.repository';
 import { WalletBalanceProjectionRepository } from './repositories/wallet-balance-projection.repository';
 import { LedgerRepository, WalletLinesCursor } from './ports/ledger.repository';
@@ -26,7 +27,7 @@ function decodeCursor(value: string): WalletLinesCursor {
   try {
     const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as CursorPayload;
     const occurredAt = new Date(parsed.t);
-    if (Number.isNaN(occurredAt.getTime()) || typeof parsed.id !== 'string') throw new Error();
+    if (Number.isNaN(occurredAt.getTime()) || !isUUID(parsed.id)) throw new Error();
     return { occurredAt, lineId: parsed.id };
   } catch {
     throw new BadRequestException('cursor is invalid');
@@ -48,15 +49,24 @@ export class WalletService {
 
     let projection = await this.projections.findByWallet(walletId);
     if (!projection) {
-      // The projection is a cache; ledger lines are authoritative.
+      // The projection is a cache; ledger lines are authoritative. Two
+      // concurrent reads can rebuild at once, so a unique loss re-reads.
       const derived = await this.ledger.getBalances(walletId);
-      projection = await this.projections.create({
-        wallet: { connect: { walletId } },
-        availableEgp: new Prisma.Decimal(derived.availableEgp),
-        heldEgp: new Prisma.Decimal(derived.heldEgp),
-        sourcePosition: derived.sourcePosition,
-        rebuiltAt: derived.rebuiltAt,
-      });
+      try {
+        projection = await this.projections.create({
+          wallet: { connect: { walletId } },
+          availableEgp: new Prisma.Decimal(derived.availableEgp),
+          heldEgp: new Prisma.Decimal(derived.heldEgp),
+          sourcePosition: derived.sourcePosition,
+          rebuiltAt: derived.rebuiltAt,
+        });
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
+          throw error;
+        }
+        projection = await this.projections.findByWallet(walletId);
+        if (!projection) throw error;
+      }
     }
 
     return {
