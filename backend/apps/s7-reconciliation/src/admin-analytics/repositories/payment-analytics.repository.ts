@@ -1,7 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import type { Prisma, ReconProjection } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { PaymentAnalyticsRow } from '../domain/payment-analytics-row';
+import {
+  PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+  PAYMENT_ANALYTICS_EVENT_TYPE,
+} from '../domain/payment-analytics-projection';
 
 export interface ReconProjectionEvent {
   aggregateType: string;
@@ -13,10 +17,19 @@ export interface ReconProjectionEvent {
   asOf: Date;
 }
 
+/** Daily aggregate plus the projection watermark it was read at. */
+export interface DailyPaymentAnalytics {
+  rows: PaymentAnalyticsRow[];
+  /** Newest projection write time for the selected records, null when empty. */
+  asOf: Date | null;
+  /** Ingestion delay of the newest projection, in seconds. */
+  lagSeconds: number | null;
+}
+
 /** S7 reads only its own projection; it never reads S3 or S2 tables. */
 @Injectable()
 export abstract class PaymentAnalyticsRepository {
-  abstract aggregateDaily(date: Date, billerId: string): Promise<PaymentAnalyticsRow[]>;
+  abstract aggregateDaily(from: Date, to: Date, billerId?: string): Promise<DailyPaymentAnalytics>;
   abstract findById(id: string): Promise<ReconProjection | null>;
   abstract append(event: ReconProjectionEvent): Promise<void>;
   /** Appends and claims `(eventId, consumer)` in one transaction; false if claimed before. */
@@ -30,29 +43,68 @@ export class PrismaPaymentAnalyticsRepository extends PaymentAnalyticsRepository
     super();
   }
 
-  async aggregateDaily(date: Date, billerId: string): Promise<PaymentAnalyticsRow[]> {
-    const from = new Date(date);
-    from.setUTCHours(0, 0, 0, 0);
-    const to = new Date(from);
-    to.setUTCDate(to.getUTCDate() + 1);
-
+  async aggregateDaily(from: Date, to: Date, billerId?: string): Promise<DailyPaymentAnalytics> {
+    const normalizedBillerId = billerId?.toLowerCase();
     const projections = await this.prisma.reconProjection.findMany({
       where: {
-        aggregateType: 'Payment',
+        aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+        eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
         occurredAt: { gte: from, lt: to },
-        payload: { path: ['billerId'], equals: billerId },
+        ...(normalizedBillerId
+          ? { payload: { path: ['billerId'], equals: normalizedBillerId } }
+          : {}),
       },
-      orderBy: { occurredAt: 'asc' },
+      select: {
+        projectionId: true,
+        aggregateId: true,
+        payload: true,
+        occurredAt: true,
+        asOf: true,
+      },
+      // DISTINCT ON (aggregate_id): the database keeps the newest written
+      // snapshot per aggregate, so only one row per payment crosses the wire.
+      distinct: ['aggregateId'],
+      orderBy: [{ aggregateId: 'asc' }, { asOf: 'desc' }, { projectionId: 'desc' }],
     });
+
+    let newest: (typeof projections)[number] | undefined;
+    for (const projection of projections) {
+      if (
+        !newest ||
+        projection.asOf > newest.asOf ||
+        (projection.asOf.getTime() === newest.asOf.getTime() &&
+          projection.projectionId > newest.projectionId)
+      ) {
+        newest = projection;
+      }
+    }
 
     const buckets = new Map<string, PaymentAnalyticsRow>();
     for (const projection of projections) {
-      const row = PaymentAnalyticsRow.parse(projection.payload);
-      const current = buckets.get(row.state);
-      buckets.set(row.state, current ? current.plus(row) : row);
+      let row: PaymentAnalyticsRow;
+      try {
+        row = PaymentAnalyticsRow.parse(projection.payload);
+      } catch {
+        // Fail loud with a named cause; never drop a financial record silently.
+        throw new InternalServerErrorException(
+          `Payment analytics projection ${projection.projectionId} is invalid`,
+        );
+      }
+      const key = `${row.billerId}:${row.state}`;
+      const current = buckets.get(key);
+      buckets.set(key, current ? current.plus(row) : row);
     }
 
-    return [...buckets.values()].sort((left, right) => left.state.localeCompare(right.state));
+    return {
+      rows: [...buckets.values()].sort(
+        (left, right) =>
+          left.billerId.localeCompare(right.billerId) || left.state.localeCompare(right.state),
+      ),
+      asOf: newest?.asOf ?? null,
+      lagSeconds: newest
+        ? Math.max(0, Math.floor((newest.asOf.getTime() - newest.occurredAt.getTime()) / 1000))
+        : null,
+    };
   }
 
   findById(id: string): Promise<ReconProjection | null> {

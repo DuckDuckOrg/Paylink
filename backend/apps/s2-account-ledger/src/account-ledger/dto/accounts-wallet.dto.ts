@@ -68,11 +68,11 @@ export class BlockAccountRequestDto {
   subjectType!: (typeof BLOCK_SUBJECT_TYPES)[number];
 
   @IsString()
-  @Length(2, 64)
+  @Length(2, 40)
   reasonCode!: string;
 
   @IsString()
-  @Length(3, 500)
+  @Length(3, 255)
   reasonText!: string;
 
   @IsOptional()
@@ -82,7 +82,7 @@ export class BlockAccountRequestDto {
 
 export class UnblockAccountRequestDto {
   @IsString()
-  @Length(3, 500)
+  @Length(3, 255)
   reasonText!: string;
 }
 

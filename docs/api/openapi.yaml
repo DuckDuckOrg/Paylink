@@ -415,7 +415,7 @@ paths:
       x-service: s2
       operationId: blockAccount
       summary: Block a customer or agent account
-      description: Support only. Step-up protected. Durable in PostgreSQL (`s2_account`) and revokes active sessions.
+      description: Support only. Step-up protected. Durable in PostgreSQL (`s2_account`); payment checks read the block state.
       parameters:
         - $ref: "#/components/parameters/AccountIdPath"
         - $ref: "#/components/parameters/StepUpToken"
@@ -654,6 +654,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditRecord"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1270,6 +1271,7 @@ paths:
       x-service: s7
       operationId: listReconciliationReports
       summary: List reconciliation runs
+      description: Cursors are scoped to this endpoint and expire after 24 hours.
       parameters:
         - name: businessDate
           in: query
@@ -1289,7 +1291,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, nextCursor]
+                required: [items, nextCursor, total]
                 properties:
                   items:
                     type: array
@@ -1297,6 +1299,10 @@ paths:
                       $ref: "#/components/schemas/ReconciliationReport"
                   nextCursor:
                     type: [string, "null"]
+                  total:
+                    type: integer
+                    minimum: 0
+                    description: Rows matching the filters before the cursor is applied.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1317,6 +1323,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReconciliationReport"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1328,6 +1335,7 @@ paths:
       x-service: s7
       operationId: listReconciliationDiscrepancies
       summary: List reconciliation discrepancies
+      description: Cursors are scoped to this endpoint and expire after 24 hours.
       parameters:
         - name: runId
           in: query
@@ -1350,7 +1358,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, nextCursor]
+                required: [items, nextCursor, total]
                 properties:
                   items:
                     type: array
@@ -1358,6 +1366,10 @@ paths:
                       $ref: "#/components/schemas/Discrepancy"
                   nextCursor:
                     type: [string, "null"]
+                  total:
+                    type: integer
+                    minimum: 0
+                    description: Rows matching the filters before the cursor is applied.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1404,6 +1416,7 @@ components:
     CursorParam:
       name: cursor
       in: query
+      description: Opaque cursor from `nextCursor`.
       schema: { type: string }
     IdempotencyKey:
       name: Idempotency-Key
@@ -1849,8 +1862,8 @@ components:
       required: [subjectType, reasonCode, reasonText]
       properties:
         subjectType: { $ref: "#/components/schemas/BlockSubjectType" }
-        reasonCode: { type: string, minLength: 2, maxLength: 64 }
-        reasonText: { type: string, minLength: 3, maxLength: 500 }
+        reasonCode: { type: string, minLength: 2, maxLength: 40 }
+        reasonText: { type: string, minLength: 3, maxLength: 255 }
         blockedUntil:
           type: [string, "null"]
           format: date-time
@@ -1859,7 +1872,7 @@ components:
       additionalProperties: false
       required: [reasonText]
       properties:
-        reasonText: { type: string, minLength: 3, maxLength: 500 }
+        reasonText: { type: string, minLength: 3, maxLength: 255 }
     AccountBlockView:
       type: object
       required: [blockId, active]
@@ -2378,13 +2391,28 @@ components:
         discrepancies:
           type: array
           items: { $ref: "#/components/schemas/Discrepancy" }
+        settlementRecord:
+          description: Present on the report detail response.
+          $ref: "#/components/schemas/SettlementRecordSummary"
+    SettlementRecordSummary:
+      type: object
+      required: [fileName, totalEgp, importedAt, status]
+      properties:
+        fileName: { type: string }
+        totalEgp: { $ref: "#/components/schemas/MoneyEgp" }
+        importedAt: { type: string, format: date-time }
+        status:
+          type: string
+          enum: [IMPORTED, PROCESSED, REJECTED]
     Discrepancy:
       type: object
       required: [discrepancyId, paymentRef, discrepancyType, status, detectedAt]
       properties:
         discrepancyId: { type: string, format: uuid }
         runId: { type: string, format: uuid }
-        paymentRef: { type: string }
+        paymentRef:
+          type: [string, "null"]
+          description: Null when the discrepancy has no matching PayLink payment reference.
         discrepancyType: { $ref: "#/components/schemas/DiscrepancyType" }
         status: { $ref: "#/components/schemas/DiscrepancyStatus" }
         detectedAt: { type: string, format: date-time }
@@ -2398,6 +2426,8 @@ components:
       required:
         [
           businessDate,
+          asOf,
+          lagSeconds,
           paymentCount,
           paymentAmountEgp,
           feeEgp,
@@ -2410,6 +2440,14 @@ components:
         billerId:
           type: [string, "null"]
           format: uuid
+        asOf:
+          type: [string, "null"]
+          format: date-time
+          description: Newest projection write time for the selected records.
+        lagSeconds:
+          type: [integer, "null"]
+          minimum: 0
+          description: Ingestion delay of the newest projection, in seconds.
         paymentCount: { type: integer, minimum: 0 }
         paymentAmountEgp: { $ref: "#/components/schemas/MoneyEgp" }
         feeEgp: { $ref: "#/components/schemas/MoneyEgp" }

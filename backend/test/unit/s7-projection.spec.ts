@@ -12,8 +12,12 @@ class FakeAnalyticsRepository extends PaymentAnalyticsRepository {
   readonly rows: ReconProjectionEvent[] = [];
   readonly claims = new Set<string>();
 
-  async aggregateDaily(): Promise<PaymentAnalyticsRow[]> {
-    return [];
+  async aggregateDaily(): Promise<{
+    rows: PaymentAnalyticsRow[];
+    asOf: Date | null;
+    lagSeconds: number | null;
+  }> {
+    return { rows: [], asOf: null, lagSeconds: null };
   }
 
   async findById(): Promise<ReconProjection | null> {
@@ -101,5 +105,14 @@ describe('S7-ANALYTICS-01 - projection is built from events once', () => {
     await worker.handle({ ...message, headers: {} });
 
     expect(repository.rows).toHaveLength(0);
+  });
+
+  it('stores biller ids as canonical lowercase UUIDs', async () => {
+    const { repository, worker } = build();
+    const upper = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+
+    await worker.handle({ ...message, value: { billerId: upper } });
+
+    expect((repository.rows[0].payload as { billerId: string }).billerId).toBe(upper.toLowerCase());
   });
 });

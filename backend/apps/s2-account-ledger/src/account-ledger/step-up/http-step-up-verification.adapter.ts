@@ -45,7 +45,10 @@ export class HttpStepUpVerificationAdapter extends StepUpVerificationPort {
       return;
     }
     if (response.status === 401) {
-      throw new UnauthorizedException('Invalid, expired or already used step-up token.');
+      throw new UnauthorizedException({
+        message: 'Invalid, expired or already used step-up token.',
+        code: 'STEP_UP_REQUIRED',
+      });
     }
     if (response.status === 403) {
       throw new ForbiddenException('Step-up token does not authorize this action.');

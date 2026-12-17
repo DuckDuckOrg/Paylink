@@ -52,6 +52,15 @@ enum DiscrepancyStatus {
   @@schema("s7_recon")
 }
 
+enum SettlementOutcome {
+  SUCCESS
+  FAILED
+  PENDING
+  UNKNOWN
+
+  @@schema("s7_recon")
+}
+
 model SettlementRecord {
   settlementRecordId String                 @id @default(uuid()) @map("settlement_record_id") @db.Uuid
   billerId           String                 @map("biller_id") @db.Uuid
@@ -64,10 +73,29 @@ model SettlementRecord {
 
   reconciliationRun ReconciliationRun?
   discrepancies     ReconciliationDiscrepancy[]
+  lines             SettlementLine[]
 
   @@unique([billerId, businessDate, fileName])
   @@index([status])
   @@map("settlement_record")
+  @@schema("s7_recon")
+}
+
+/// One parsed line of a settlement file; kept so a run can be retried without the file.
+model SettlementLine {
+  settlementLineId   String            @id @default(uuid()) @map("settlement_line_id") @db.Uuid
+  settlementRecordId String            @map("settlement_record_id") @db.Uuid
+  lineNo             Int               @map("line_no")
+  paymentRef         String?           @map("payment_ref") @db.VarChar(40)
+  billerReference    String?           @map("biller_reference") @db.VarChar(80)
+  amountEgp          Decimal           @map("amount_egp") @db.Decimal(14, 2)
+  status             String            @db.VarChar(40)
+  outcome            SettlementOutcome
+  settlementRecord   SettlementRecord  @relation(fields: [settlementRecordId], references: [settlementRecordId])
+
+  @@unique([settlementRecordId, lineNo])
+  @@index([settlementRecordId])
+  @@map("settlement_line")
   @@schema("s7_recon")
 }
 
@@ -86,6 +114,7 @@ model ReconciliationRun {
   discrepancies    ReconciliationDiscrepancy[]
 
   @@unique([billerId, businessDate, runNo])
+  @@index([startedAt, runId])
   @@map("reconciliation_run")
   @@schema("s7_recon")
 }
@@ -108,6 +137,9 @@ model ReconciliationDiscrepancy {
   @@unique([paymentRef, discrepancyType, runId])
   @@index([runId, status])
   @@index([settlementRecordId])
+  @@index([detectedAt, discrepancyId])
+  @@index([runId, detectedAt, discrepancyId])
+  @@index([detectedAt], type: Brin)
   @@map("reconciliation_discrepancy")
   @@schema("s7_recon")
 }
@@ -161,6 +193,8 @@ model ReconProjection {
 
   @@unique([aggregateType, aggregateId, eventId])
   @@index([aggregateType, aggregateId, occurredAt])
+  @@index([aggregateType, eventType, occurredAt])
+  @@index([occurredAt], type: Brin)
   @@map("recon_projection")
   @@schema("s7_recon")
 }
