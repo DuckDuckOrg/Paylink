@@ -143,10 +143,10 @@ Rules:
 - Parameters: query:billerId, query:effectiveAt, query:limit, query:cursor
 - Success: `200` - Paginated fee rules.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: `limit` is 1-100 (default 25); rows are ordered by `effectiveFrom DESC, version DESC, feeRuleId DESC`; `nextCursor` is null on the last page; the cursor is opaque, scoped to this endpoint and expires after 24 hours. `billerId` is optional. `effectiveAt` returns every version whose `[effectiveFrom, effectiveTo)` contains the instant. Versions are never deleted.
+- Side effects / transaction: read-only.
+- Idempotency: safe and idempotent; no key.
+- Example: `GET /api/v1/admin/fee-rules?billerId=3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11&effectiveAt=2026-12-01T00:00:00Z&limit=25`.
 
 ## S3-FEE-02 - createFeeRule
 
@@ -159,10 +159,10 @@ Rules:
 - Step-up action: FEE_RULE_CREATE (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `201` - Fee rule version created.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: ADMIN with step-up `FEE_RULE_CREATE`. The version is `max(version for the biller) + 1`, assigned inside one transaction; `UQ(billerId, version)` is the gate, a conflict retries, and exhaustion is `409 STATE_CONFLICT`. Earlier versions are immutable. Overlapping windows are allowed and the highest version wins for a date. `effectiveTo > effectiveFrom`; the formula's required fields must be present and contradictory ones rejected (`422 FEE_RULE_INVALID`); `createdByStaffId` is the actor. Changes affect only quotes created afterwards. `404` is reserved for a biller lookup once an S5 catalog adapter exists in S3.
+- Side effects / transaction: one local transaction writes `fee_rule`, the S3 audit row and the idempotency completion.
+- Idempotency: optional `Idempotency-Key`, scoped by `(actor_type, actor_id, endpoint, key)` and bound to a payload hash; the same key and hash replay the stored `201`, a different hash is `409 IDEMPOTENCY_KEY_REUSED`, an in-flight duplicate is `409 STATE_CONFLICT`.
+- Example: `POST /api/v1/admin/fee-rules` with `X-Step-Up-Token` and `{"billerId":"3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11","formulaType":"FLAT","flatAmountEgp":"2.50","effectiveFrom":"2026-12-05T00:00:00Z"}`.
 
 ## S3-FEE-03 - listPromotions
 
@@ -174,10 +174,10 @@ Rules:
 - Parameters: query:billerId, query:status, query:limit, query:cursor
 - Success: `200` - Paginated promotions.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: ADMIN or AUDITOR; `limit` 1-100 (default 25); ordered by `startsAt DESC, promotionId DESC`; cursor opaque, scoped and 24-hour; filters `billerId` and stored `status`; window instants are returned as UTC ISO and interpreted as inclusive `Africa/Cairo` endpoints.
+- Side effects / transaction: read-only.
+- Idempotency: safe and idempotent; no key.
+- Example: `GET /api/v1/admin/promotions?status=ACTIVE&limit=25`.
 
 ## S3-FEE-04 - createPromotion
 
@@ -190,10 +190,10 @@ Rules:
 - Step-up action: PROMOTION_CREATE (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `201` - Promotion created.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: ADMIN with step-up `PROMOTION_CREATE`; `endsAt > startsAt`; the created status is `ACTIVE` (the window already gates application, so a future window is effectively scheduled); `createdByStaffId` is the actor; the audit row and the optional idempotency completion commit with the promotion. `404` is reserved for a biller lookup once an S5 catalog adapter exists in S3.
+- Side effects / transaction: one local transaction writes `promotion`, the audit row and the idempotency completion.
+- Idempotency: optional key with the same replay/conflict rules as `S3-FEE-02`.
+- Example: `POST /api/v1/admin/promotions` with the documented body.
 
 ## S3-FEE-05 - updatePromotion
 
@@ -206,10 +206,10 @@ Rules:
 - Step-up action: PROMOTION_UPDATE (verified by S3 StepUpGuard through S1's internal verifier).
 - Success: `200` - Promotion updated.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: ADMIN with step-up `PROMOTION_UPDATE`; only supplied fields change; `startsAt`/`endsAt` null means no change; the merged window still satisfies `endsAt > startsAt`; an unknown id is `404`; status is stored and only `ACTIVE` applies; changes affect only later quotes.
+- Side effects / transaction: one local transaction writes `promotion` and the audit row.
+- Idempotency: the contract has no key; a repeated identical patch converges but writes another audit row.
+- Example: `PATCH /api/v1/admin/promotions/00000000-0000-4000-8000-000000000001` with `{"status":"DISABLED"}`.
 
 ## S3-UNKNOWN-01 - resolveUnknownPayment
 
@@ -229,19 +229,19 @@ Rules:
 
 ## Traceability
 
-| SPEC id       | FR                                      | operationId           | Test file | Status |
-| ------------- | --------------------------------------- | --------------------- | --------- | ------ |
-| S3-PAY-01     | FR-8, FR-16                             | inquireBill           | backend/test/unit/s3-pay-inquiry.spec.ts | implemented |
-| S3-PAY-02     | FR-20                                   | searchPayments        | backend/test/unit/s3-payment-search.spec.ts | implemented |
-| S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | backend/test/unit/s3-pay-bill.spec.ts    | implemented |
-| S3-PAY-04     | FR-20                                   | getPayment            | backend/test/unit/s3-payment-detail.spec.ts | implemented |
+| SPEC id       | FR                                      | operationId           | Test file                                    | Status      |
+| ------------- | --------------------------------------- | --------------------- | -------------------------------------------- | ----------- |
+| S3-PAY-01     | FR-8, FR-16                             | inquireBill           | backend/test/unit/s3-pay-inquiry.spec.ts     | implemented |
+| S3-PAY-02     | FR-20                                   | searchPayments        | backend/test/unit/s3-payment-search.spec.ts  | implemented |
+| S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | backend/test/unit/s3-pay-bill.spec.ts        | implemented |
+| S3-PAY-04     | FR-20                                   | getPayment            | backend/test/unit/s3-payment-detail.spec.ts  | implemented |
 | S3-PAY-05     | FR-11, FR-20                            | getPaymentHistory     | backend/test/unit/s3-payment-history.spec.ts | implemented |
-| S3-REF-01     | FR-10, FR-27                            | requestRefund         | -         | stub   |
-| S3-REF-02     | FR-10, FR-25, FR-27                     | approveRefund         | -         | stub   |
-| S3-UNKNOWN-01 | FR-13, FR-26                            | resolveUnknownPayment | -         | stub   |
-| S3-REF-03     | FR-10, FR-25, FR-27                     | rejectRefund          | -         | stub   |
-| S3-FEE-01     | FR-16, FR-24                            | listFeeRules          | -         | stub   |
-| S3-FEE-02     | FR-16, FR-24, FR-25                     | createFeeRule         | -         | stub   |
-| S3-FEE-03     | FR-16, FR-24                            | listPromotions        | -         | stub   |
-| S3-FEE-04     | FR-16, FR-24, FR-25                     | createPromotion       | -         | stub   |
-| S3-FEE-05     | FR-16, FR-24, FR-25                     | updatePromotion       | -         | stub   |
+| S3-REF-01     | FR-10, FR-27                            | requestRefund         | -                                            | stub        |
+| S3-REF-02     | FR-10, FR-25, FR-27                     | approveRefund         | -                                            | stub        |
+| S3-UNKNOWN-01 | FR-13, FR-26                            | resolveUnknownPayment | -                                            | stub        |
+| S3-REF-03     | FR-10, FR-25, FR-27                     | rejectRefund          | -                                            | stub        |
+| S3-FEE-01     | FR-16, FR-24                            | listFeeRules          | backend/test/unit/s3-fee-rules.spec.ts        | implemented |
+| S3-FEE-02     | FR-16, FR-24, FR-25                     | createFeeRule         | backend/test/unit/s3-fee-rules.spec.ts        | implemented |
+| S3-FEE-03     | FR-16, FR-24                            | listPromotions        | backend/test/unit/s3-promotions.spec.ts       | implemented |
+| S3-FEE-04     | FR-16, FR-24, FR-25                     | createPromotion       | backend/test/unit/s3-promotions.spec.ts       | implemented |
+| S3-FEE-05     | FR-16, FR-24, FR-25                     | updatePromotion       | backend/test/unit/s3-promotions.spec.ts       | implemented |

@@ -26,17 +26,22 @@ package "S3 :: Fees & Commissions" {
   package "Application" {
     class FeesCommissionsService <<service>> {
       -fees: FeeCalculator
-      -promotions: PromotionPolicy
       -quotes: QuoteFactory
       -commissions: CommissionCalculator
+      -rules: FeeRuleRepository
+      -promotions: PromotionRepository
       -versions: FeeRuleVersioningService
+      -actors: ActorContextPort
       -audit: AuditTrailPort
+      -idempotency: IdempotencyStore
+      -unitOfWork: PaymentUnitOfWork
       +quote(billerId: UUID, amount: Money, date: Instant): Promise<Quote>
       +calculateCommission(fee: Money, agentId: UUID): Promise<Money>
-      +editFeeRules(rules: List<FeeRule>): Promise<List<FeeRule>>
-      +editPromotion(promo: Promotion): Promise<Promotion>
-      +listFeeRules(billerId: UUID): Promise<List<FeeRule>>
-      +listPromotions(billerId: UUID): Promise<List<Promotion>>
+      +listFeeRules(query: FeeRulesQuery): Promise<FeeRulePage>
+      +createFeeRule(request: CreateFeeRuleRequest, key: String): Promise<FeeRuleView>
+      +listPromotions(query: PromotionsQuery): Promise<PromotionPage>
+      +createPromotion(request: CreatePromotionRequest, key: String): Promise<PromotionView>
+      +updatePromotion(promotionId: UUID, request: UpdatePromotionRequest): Promise<PromotionView>
     }
 
     class FeeCalculator <<service>> {
@@ -92,8 +97,9 @@ package "S3 :: Fees & Commissions" {
     class FeeRuleVersioningService <<service>> {
       -fees: FeeRuleRepository
       -audit: AuditTrailPort
-      +createVersion(command: CreateFeeRuleCommand): Promise<FeeRule>
-      +effectiveRule(billerId: UUID, date: Instant): Promise<FeeRule>
+      -idempotency: IdempotencyStore
+      -unitOfWork: PaymentUnitOfWork
+      +createVersion(command: CreateFeeRuleCommand, actor: ActorContext, key: String): Promise<FeeRuleView>
     }
 
     class RoundingPolicy <<service>> {
@@ -214,6 +220,17 @@ package "S3 :: Fees & Commissions" {
       +status: PromotionStatus
       +startsAt: Instant
       +endsAt: Instant
+      +feeOverrideEgp: Money
+    }
+
+    class FeeRulePage <<value object>> {
+      +items: List<FeeRuleView>
+      +nextCursor: String
+    }
+
+    class PromotionPage <<value object>> {
+      +items: List<PromotionView>
+      +nextCursor: String
     }
 
     class QuoteView <<value object>> {
@@ -252,6 +269,9 @@ package "S3 :: Fees & Commissions" {
       +findById(feeRuleId: UUID): Promise<FeeRule>
       +findEffective(billerId: UUID, date: Instant): Promise<FeeRule>
       +findByBiller(billerId: UUID): Promise<List<FeeRule>>
+      +findMaxVersion(billerId: UUID): Promise<Int>
+      +findPage(query: FeeRulePageQuery): Promise<List<FeeRule>>
+      +create(data: NewFeeRule): Promise<FeeRule>
     }
 
     interface PromotionRepository <<port>> {
@@ -259,6 +279,9 @@ package "S3 :: Fees & Commissions" {
       +findById(promotionId: UUID): Promise<Promotion>
       +findActive(billerId: UUID, date: Instant): Promise<Promotion>
       +findByBiller(billerId: UUID): Promise<List<Promotion>>
+      +findPage(query: PromotionPageQuery): Promise<List<Promotion>>
+      +create(data: NewPromotion): Promise<Promotion>
+      +update(promotionId: UUID, data: PromotionUpdate): Promise<Promotion>
     }
 
     interface QuoteRepository <<port>> {
@@ -273,6 +296,19 @@ package "S3 :: Fees & Commissions" {
 
     interface AuditTrailPort <<port>> {
       +record(actor: AuthPrincipal, action: String, reason: String, entity: String): Promise<void>
+    }
+
+    interface ActorContextPort <<port>> {
+      +current(): Promise<ActorContext>
+    }
+
+    interface IdempotencyStore <<port>> {
+      +claim(input: IdempotencyClaimInput): Promise<IdempotencyDecision>
+      +complete(record: IdempotencyRecord, response: IdempotencyResponse): Promise<void>
+    }
+
+    interface PaymentUnitOfWork <<port>> {
+      +run(work: TransactionWork): Promise<T>
     }
   }
 
@@ -324,7 +360,14 @@ FeesCommissionsService --> PromotionPolicy
 FeesCommissionsService --> QuoteFactory
 FeesCommissionsService --> CommissionCalculator
 FeesCommissionsService --> FeeRuleVersioningService
+FeesCommissionsService --> FeeRuleRepository
+FeesCommissionsService --> PromotionRepository
+FeesCommissionsService --> ActorContextPort
 FeesCommissionsService --> AuditTrailPort
+FeesCommissionsService --> IdempotencyStore
+FeesCommissionsService --> PaymentUnitOfWork
+FeeRuleVersioningService --> IdempotencyStore
+FeeRuleVersioningService --> PaymentUnitOfWork
 
 FeeCalculator --> FeeRuleRepository
 FeeCalculator --> PromotionPolicy

@@ -99,7 +99,7 @@ Rules:
 - [x] **S3-2 `feat(s3): implement payment search, detail and history`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/23))
   - SPEC `S3-PAY-02`, `S3-PAY-04`, `S3-PAY-05`. Done when an actor sees only
     payments it may see.
-- [ ] **S3-3 `feat(s3): implement fee rule and promotion admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/24))
+- [x] **S3-3 `feat(s3): implement fee rule and promotion admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/24))
   - SPEC `S3-FEE-01`, `S3-FEE-02`, `S3-FEE-03`, `S3-FEE-04`, `S3-FEE-05`. Done when an overlapping rule is versioned
     deterministically.
 - [ ] **S3-4 `feat(s3): implement refund request, approve and reject`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/25))

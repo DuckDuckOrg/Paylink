@@ -2178,7 +2178,10 @@ components:
         name: { type: string }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
-        feeOverrideEgp: { $ref: "#/components/schemas/MoneyEgp" }
+        feeOverrideEgp:
+          oneOf:
+            - $ref: "#/components/schemas/MoneyEgp"
+            - type: "null"
         status: { $ref: "#/components/schemas/PromotionStatus" }
         createdByStaffId: { type: string, format: uuid }
     CreatePromotionRequest:

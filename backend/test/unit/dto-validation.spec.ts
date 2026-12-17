@@ -8,6 +8,12 @@ import {
   PayRequestDto,
 } from '../../apps/s3-payment-orchestration/src/payments/dto/payments.dto';
 import {
+  CreateFeeRuleRequestDto,
+  FeeRulesQueryDto,
+  PromotionsQueryDto,
+  UpdatePromotionRequestDto,
+} from '../../apps/s3-payment-orchestration/src/fees-commissions/dto/fees-commissions.dto';
+import {
   CreateLimitRuleRequestDto,
   LimitRulesQueryDto,
 } from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
@@ -117,6 +123,29 @@ describe('request DTO validation', () => {
       'S3 payment search rejects an over-long cursor',
       PaymentSearchQueryDto,
       { cursor: 'c'.repeat(513) },
+      1,
+    ],
+    ['S3 fee-rule list rejects limit 0', FeeRulesQueryDto, { limit: 0 }, 1],
+    ['S3 fee-rule list rejects limit 101', FeeRulesQueryDto, { limit: 101 }, 1],
+    ['S3 fee-rule list rejects a bad billerId', FeeRulesQueryDto, { billerId: 'nope' }, 1],
+    ['S3 fee-rule list rejects a bad effectiveAt', FeeRulesQueryDto, { effectiveAt: 'soon' }, 1],
+    ['S3 promotion list rejects an unknown status', PromotionsQueryDto, { status: 'LOST' }, 1],
+    [
+      'S3 fee-rule create rejects an unknown formula',
+      CreateFeeRuleRequestDto,
+      { billerId: uuid, formulaType: 'MAGIC', effectiveFrom: '2026-12-05T09:00:00.000Z' },
+      1,
+    ],
+    [
+      'S3 promotion update accepts the documented null dates',
+      UpdatePromotionRequestDto,
+      { startsAt: null, endsAt: null, feeOverrideEgp: null },
+      0,
+    ],
+    [
+      'S3 promotion update rejects an unknown status',
+      UpdatePromotionRequestDto,
+      { status: 'LOST' },
       1,
     ],
     ['S6 notifications reject an unknown status', NotificationsQueryDto, { status: 'LOST' }, 1],

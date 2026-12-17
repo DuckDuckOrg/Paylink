@@ -2,8 +2,8 @@ import { Module } from '@nestjs/common';
 import { ResilientHttpClient } from '@paylink/platform';
 import { OutboxModule } from '../outbox/outbox.module';
 import { FeesCommissionsModule } from '../fees-commissions/fees-commissions.module';
+import { InfrastructureModule } from '../common/infrastructure.module';
 import { OutboxServiceAdapter } from './adapters/outbox-service.adapter';
-import { RequestActorContextAdapter } from './adapters/request-actor-context.adapter';
 import {
   UnavailableBillerCatalogAdapter,
   UnavailableBillerIntegrationAdapter,
@@ -16,7 +16,6 @@ import { HttpRefundResumeAdapter } from './adapters/http-refund-resume.adapter';
 import { HttpVelocityBlockAdapter } from './adapters/http-velocity-block.adapter';
 import { BusinessCalendar } from './business-calendar.service';
 import { EscalationService } from './escalation-service.service';
-import { IdempotencyStore } from './idempotency-store.service';
 import { PaymentActorGuard } from './payment-actor.guard';
 import { PaymentBlockPolicy } from './payment-block-policy.service';
 import { PaymentClosedPolicy } from './payment-closed-policy.service';
@@ -26,8 +25,6 @@ import { PaymentStateMachine } from './payment-state-machine.service';
 import { PaymentTransactionManager } from './payment-transaction-manager.service';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
-import { ActorContextPort } from './ports/actor-context.port';
-import { AuditPort } from './ports/audit-port.port';
 import { BillerCatalogPort } from './ports/biller-catalog-port.port';
 import { BillerIntegrationPort } from './ports/biller-integration-port.port';
 import { EscalationNotifier } from './ports/escalation-notifier.port';
@@ -40,10 +37,6 @@ import { PaymentResultPort } from './ports/payment-result-port.port';
 import { RefundResumePort } from './ports/refund-resume.port';
 import { VelocityBlockPort } from './ports/velocity-block.port';
 import { WalletLookupPort } from './ports/wallet-lookup.port';
-import {
-  IdempotencyRecordRepository,
-  PrismaIdempotencyRecordRepository,
-} from './repositories/idempotency-record.repository';
 import { PaymentRepository, PrismaPaymentRepository } from './repositories/payment.repository';
 import {
   PaymentRetryRepository,
@@ -65,28 +58,20 @@ import {
   PrismaRefundRecoveryRepository,
   RefundRecoveryRepository,
 } from './repositories/refund-recovery.repository';
-import { PrismaPaymentUnitOfWork } from './repositories/prisma-unit-of-work';
 import { RequeryScheduler } from './requery-scheduler.service';
 import { SagaCoordinator } from './saga-coordinator.service';
 import { PrismaSagaRepository, SagaRepository } from './repositories/saga.repository';
 import { RetryPolicy } from './retry-policy.service';
 import { RefundRecoveryWorker } from './workers/refund-recovery.worker';
-import { PaymentUnitOfWork } from './unit-of-work.port';
-import { PrismaAuditRecordRepository } from './repositories/audit-record.repository';
 
 @Module({
-  imports: [FeesCommissionsModule, OutboxModule],
+  imports: [FeesCommissionsModule, OutboxModule, InfrastructureModule],
   controllers: [PaymentsController],
   providers: [
     { provide: PaymentRepository, useClass: PrismaPaymentRepository },
     PrismaPaymentRepository,
     { provide: PaymentRetryRepository, useClass: PrismaPaymentRetryRepository },
     PrismaPaymentRetryRepository,
-    {
-      provide: IdempotencyRecordRepository,
-      useClass: PrismaIdempotencyRecordRepository,
-    },
-    PrismaIdempotencyRecordRepository,
     {
       provide: PaymentStateHistoryRepository,
       useClass: PrismaPaymentStateHistoryRepository,
@@ -103,14 +88,8 @@ import { PrismaAuditRecordRepository } from './repositories/audit-record.reposit
     PrismaRefundRequestRepository,
     { provide: SagaRepository, useClass: PrismaSagaRepository },
     PrismaSagaRepository,
-    { provide: PaymentUnitOfWork, useClass: PrismaPaymentUnitOfWork },
-    PrismaPaymentUnitOfWork,
-    { provide: AuditPort, useClass: PrismaAuditRecordRepository },
-    PrismaAuditRecordRepository,
     { provide: OutboxPort, useClass: OutboxServiceAdapter },
     OutboxServiceAdapter,
-    { provide: ActorContextPort, useClass: RequestActorContextAdapter },
-    RequestActorContextAdapter,
     PaymentActorGuard,
     SagaCoordinator,
     PaymentsService,
@@ -120,7 +99,6 @@ import { PrismaAuditRecordRepository } from './repositories/audit-record.reposit
     PaymentSearchService,
     PaymentClosedPolicy,
     PaymentBlockPolicy,
-    IdempotencyStore,
     RetryPolicy,
     RequeryScheduler,
     EscalationService,
@@ -141,11 +119,6 @@ import { PrismaAuditRecordRepository } from './repositories/audit-record.reposit
     HttpVelocityBlockAdapter,
     RefundRecoveryWorker,
   ],
-  exports: [
-    PaymentRepository,
-    PaymentRetryRepository,
-    IdempotencyRecordRepository,
-    PaymentUnitOfWork,
-  ],
+  exports: [PaymentRepository, PaymentRetryRepository, InfrastructureModule],
 })
 export class PaymentsModule {}

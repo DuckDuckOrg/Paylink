@@ -2,6 +2,7 @@ import { Money } from '@paylink/platform';
 import type { SagaStatus } from '@prisma/client';
 import { CommissionCalculator } from '../../apps/s3-payment-orchestration/src/fees-commissions/commission-calculator.service';
 import { FeeCalculator } from '../../apps/s3-payment-orchestration/src/fees-commissions/fee-calculator.service';
+import { FeeRuleVersioningService } from '../../apps/s3-payment-orchestration/src/fees-commissions/fee-rule-versioning-service.service';
 import { FeeMath } from '../../apps/s3-payment-orchestration/src/fees-commissions/fee-math';
 import { FlatFeeStrategy } from '../../apps/s3-payment-orchestration/src/fees-commissions/flat-fee-strategy.service';
 import { PercentWithFloorStrategy } from '../../apps/s3-payment-orchestration/src/fees-commissions/percent-with-floor-strategy.service';
@@ -16,9 +17,22 @@ import type { FeeRule } from '../../apps/s3-payment-orchestration/src/fees-commi
 import type { Promotion } from '../../apps/s3-payment-orchestration/src/fees-commissions/entities/promotion.entity';
 import type { Quote } from '../../apps/s3-payment-orchestration/src/fees-commissions/entities/quote.entity';
 import { AgentCommissionRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/agent-commission.repository';
-import { FeeRuleRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/fee-rule.repository';
-import { PromotionRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/promotion.repository';
+import {
+  FeeRuleRepository,
+  FeeRuleVersionConflictError,
+  type FeeRulePageQuery,
+  type NewFeeRule,
+} from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/fee-rule.repository';
+import {
+  PromotionRepository,
+  type NewPromotion,
+  type PromotionPageQuery,
+} from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/promotion.repository';
 import { QuoteRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/quote.repository';
+import {
+  ActorContextPort,
+  type ActorContext,
+} from '../../apps/s3-payment-orchestration/src/payments/ports/actor-context.port';
 import { BusinessCalendar } from '../../apps/s3-payment-orchestration/src/payments/business-calendar.service';
 import type { IdempotencyClaim } from '../../apps/s3-payment-orchestration/src/payments/domain/idempotency-claim';
 import type { IdempotencyResponse } from '../../apps/s3-payment-orchestration/src/payments/domain/idempotency-response';
@@ -98,9 +112,31 @@ export const actor = (overrides: Partial<Record<string, unknown>> = {}) => ({
   actorId: uuid(1),
   actorType: 'CUSTOMER' as const,
   sessionId: uuid(2),
-  roles: [],
+  roles: [] as string[],
   ...overrides,
 });
+
+export class MemoryActorContextPort extends ActorContextPort {
+  currentActor: ActorContext = actor({
+    actorType: 'STAFF',
+    roles: ['ADMIN'],
+  }) as unknown as ActorContext;
+  error?: Error;
+
+  async current(): Promise<ActorContext> {
+    if (this.error) throw this.error;
+    return this.currentActor;
+  }
+}
+
+const pendingOf = (transaction?: PaymentTransaction): Array<() => void> | undefined =>
+  (transaction?.handle as { pending?: Array<() => void> } | undefined)?.pending;
+
+const bufferOrApply = (transaction: PaymentTransaction | undefined, write: () => void): void => {
+  const pending = pendingOf(transaction);
+  if (pending) pending.push(write);
+  else write();
+};
 
 // ------------------------------------------------------------------- fees
 
@@ -142,8 +178,23 @@ export function promotion(overrides: Partial<Promotion> & Record<string, unknown
   return row as Promotion;
 }
 
+const compareFeeRules = (left: FeeRule, right: FeeRule): number =>
+  right.effectiveFrom.getTime() - left.effectiveFrom.getTime() ||
+  right.version - left.version ||
+  right.feeRuleId.localeCompare(left.feeRuleId);
+
 export class MemoryFeeRuleRepository extends FeeRuleRepository {
   readonly rows: FeeRule[] = [];
+  readonly writes: Array<{ operation: string; transaction?: PaymentTransaction }> = [];
+  conflictsRemaining = 0;
+
+  private add(row: FeeRule): void {
+    if (this.rows.some((r) => r.billerId === row.billerId && r.version === row.version)) {
+      throw new FeeRuleVersionConflictError();
+    }
+    this.rows.push(row);
+  }
+
   async save(rule: FeeRule) {
     this.rows.push(rule);
     return rule;
@@ -169,15 +220,53 @@ export class MemoryFeeRuleRepository extends FeeRuleRepository {
   async findMany() {
     return this.rows;
   }
-  async create(data: any) {
-    const row = feeRule(data);
-    this.rows.push(row);
+  async findMaxVersion(billerId: string) {
+    return this.rows
+      .filter((row) => row.billerId === billerId)
+      .reduce((max, row) => Math.max(max, row.version), 0);
+  }
+  async findPage(query: FeeRulePageQuery) {
+    return this.rows
+      .filter(
+        (row) =>
+          (!query.billerId || row.billerId === query.billerId) &&
+          (!query.effectiveAt ||
+            (row.effectiveFrom <= query.effectiveAt &&
+              (!row.effectiveTo || row.effectiveTo > query.effectiveAt))) &&
+          (!query.after ||
+            compareFeeRules(row, {
+              ...row,
+              effectiveFrom: query.after.effectiveFrom,
+              version: query.after.version,
+              feeRuleId: query.after.feeRuleId,
+            }) > 0),
+      )
+      .sort(compareFeeRules)
+      .slice(0, query.take);
+  }
+  async create(data: NewFeeRule, transaction?: PaymentTransaction) {
+    this.writes.push({ operation: 'create', transaction });
+    if (this.conflictsRemaining > 0) {
+      this.conflictsRemaining -= 1;
+      throw new FeeRuleVersionConflictError();
+    }
+    const row = feeRule({
+      ...data,
+      feeRuleId: (data as { feeRuleId?: string }).feeRuleId ?? uuid(1000 + this.rows.length + 1),
+    });
+    bufferOrApply(transaction, () => this.add(row));
     return row;
   }
 }
 
+const comparePromotions = (left: Promotion, right: Promotion): number =>
+  right.startsAt.getTime() - left.startsAt.getTime() ||
+  right.promotionId.localeCompare(left.promotionId);
+
 export class MemoryPromotionRepository extends PromotionRepository {
   readonly rows: Promotion[] = [];
+  readonly writes: Array<{ operation: string; transaction?: PaymentTransaction }> = [];
+
   async save(row: Promotion) {
     this.rows.push(row);
     return row;
@@ -202,10 +291,38 @@ export class MemoryPromotionRepository extends PromotionRepository {
   async findMany() {
     return this.rows;
   }
-  async create(data: any) {
-    const row = promotion(data);
-    this.rows.push(row);
+  async findPage(query: PromotionPageQuery) {
+    return this.rows
+      .filter(
+        (row) =>
+          (!query.billerId || row.billerId === query.billerId) &&
+          (!query.status || row.status === query.status) &&
+          (!query.after ||
+            comparePromotions(row, {
+              ...row,
+              startsAt: query.after.startsAt,
+              promotionId: query.after.promotionId,
+            }) > 0),
+      )
+      .sort(comparePromotions)
+      .slice(0, query.take);
+  }
+  async create(data: NewPromotion, transaction?: PaymentTransaction) {
+    this.writes.push({ operation: 'create', transaction });
+    const row = promotion({
+      ...data,
+      promotionId:
+        (data as { promotionId?: string }).promotionId ?? uuid(2000 + this.rows.length + 1),
+    });
+    bufferOrApply(transaction, () => this.rows.push(row));
     return row;
+  }
+  async update(id: string, data: any, transaction?: PaymentTransaction) {
+    this.writes.push({ operation: 'update', transaction });
+    const row = this.rows.find((entry) => entry.promotionId === id);
+    if (!row) throw new Error('promotion not found');
+    bufferOrApply(transaction, () => Object.assign(row, data));
+    return { ...row, ...data } as Promotion;
   }
 }
 
@@ -279,6 +396,7 @@ export class MemoryAgentCommissionRepository extends AgentCommissionRepository {
 
 export class MemoryIdempotencyRecordRepository extends IdempotencyRecordRepository {
   readonly rows = new Map<string, IdempotencyRecord>();
+  readonly completions: Array<PaymentTransaction | undefined> = [];
 
   private key(record: {
     actorType: string;
@@ -315,15 +433,22 @@ export class MemoryIdempotencyRecordRepository extends IdempotencyRecordReposito
     return this.rows.get([actorType, actorId, endpoint, key].join('|')) ?? null;
   }
 
-  async complete(record: IdempotencyRecord, response: IdempotencyResponse) {
+  async complete(
+    record: IdempotencyRecord,
+    response: IdempotencyResponse,
+    transaction?: PaymentTransaction,
+  ) {
+    this.completions.push(transaction);
     const row = this.rows.get(this.key(record));
     if (!row) throw new Error('idempotency row not found');
-    if (row.status === 'COMPLETED') return;
-    row.status = 'COMPLETED';
-    row.responseStatus = response.status;
-    row.responseSnapshot = response.body as any;
-    row.completedAt = new Date();
-    row.paymentRef = response.paymentRef ?? row.paymentRef;
+    bufferOrApply(transaction, () => {
+      if (row.status === 'COMPLETED') return;
+      row.status = 'COMPLETED';
+      row.responseStatus = response.status;
+      row.responseSnapshot = response.body as any;
+      row.completedAt = new Date();
+      row.paymentRef = response.paymentRef ?? row.paymentRef;
+    });
   }
 
   async attachPayment(record: IdempotencyRecord, paymentRef: string) {
@@ -624,8 +749,12 @@ export class MemoryRefundRequestRepository extends RefundRequestRepository {
 
 export class MemoryAuditPort extends AuditPort {
   readonly entries: AuditEntry[] = [];
-  async record(entry: AuditEntry) {
-    this.entries.push(entry);
+  readonly transactions: Array<PaymentTransaction | undefined> = [];
+  failNext = false;
+  async record(entry: AuditEntry, transaction?: PaymentTransaction) {
+    this.transactions.push(transaction);
+    if (this.failNext) throw new Error('audit store unavailable');
+    bufferOrApply(transaction, () => this.entries.push(entry));
   }
 }
 
@@ -638,9 +767,20 @@ export class MemoryOutboxPort extends OutboxPort {
 
 export class MemoryUnitOfWork extends PaymentUnitOfWork {
   runs = 0;
+  commits = 0;
+  rollbacks = 0;
   async run<T>(work: (transaction: PaymentTransaction) => Promise<T>): Promise<T> {
     this.runs += 1;
-    return work(new PaymentTransaction({}));
+    const pending: Array<() => void> = [];
+    try {
+      const result = await work(new PaymentTransaction({ pending }));
+      for (const write of pending) write();
+      this.commits += 1;
+      return result;
+    } catch (error) {
+      this.rollbacks += 1;
+      throw error;
+    }
   }
 }
 
@@ -907,8 +1047,10 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
   const velocity = new FakeVelocityBlockPort();
   const sagas = new MemorySagaRepository();
 
+  const actors = new MemoryActorContextPort();
   const stateMachine = new PaymentStateMachine();
   const idempotency = new IdempotencyStore(idempotencyRows);
+  const versions = new FeeRuleVersioningService(feeRules, audit, idempotency, unitOfWork);
   const transactions = new PaymentTransactionManager(
     unitOfWork,
     payments,
@@ -932,6 +1074,13 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     ),
     new QuoteFactory(),
     new CommissionCalculator(),
+    feeRules,
+    promotions,
+    versions,
+    actors,
+    audit,
+    idempotency,
+    unitOfWork,
   );
 
   const search = new PaymentSearchService(
@@ -989,6 +1138,8 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     velocity,
     sagas,
     fees,
+    actors,
+    versions,
   };
 }
 

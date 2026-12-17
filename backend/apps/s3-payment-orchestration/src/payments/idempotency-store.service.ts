@@ -17,7 +17,8 @@ export interface IdempotencyClaimInput {
 }
 
 export type IdempotencyDecision =
-  { kind: 'PROCEED'; record: IdempotencyRecord } | { kind: 'REPLAY'; record: IdempotencyRecord };
+  | { kind: 'PROCEED'; record: IdempotencyRecord; claimed: boolean }
+  | { kind: 'REPLAY'; record: IdempotencyRecord };
 
 /** OpenAPI `IdempotencyKey`: 8-128 visible ASCII characters. */
 export function requireIdempotencyKey(key: string | undefined): string {
@@ -64,7 +65,9 @@ export class IdempotencyStore {
       }
     }
 
-    return { kind: 'PROCEED', record: claim.record };
+    // `claimed` is false for an in-flight duplicate: the caller decides whether
+    // to join the work or reject it, while payBill keeps its resume behaviour.
+    return { kind: 'PROCEED', record: claim.record, claimed: claim.claimed };
   }
 
   get(
