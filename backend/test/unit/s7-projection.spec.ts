@@ -12,8 +12,12 @@ class FakeAnalyticsRepository extends PaymentAnalyticsRepository {
   readonly rows: ReconProjectionEvent[] = [];
   readonly claims = new Set<string>();
 
-  async aggregateDaily(): Promise<PaymentAnalyticsRow[]> {
-    return [];
+  async aggregateDaily(): Promise<{
+    rows: PaymentAnalyticsRow[];
+    asOf: Date | null;
+    lagSeconds: number | null;
+  }> {
+    return { rows: [], asOf: null, lagSeconds: null };
   }
 
   async findById(): Promise<ReconProjection | null> {

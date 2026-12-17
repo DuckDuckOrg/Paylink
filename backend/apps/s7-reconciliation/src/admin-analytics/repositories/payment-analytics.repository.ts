@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import type { Prisma, ReconProjection } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { PaymentAnalyticsRow } from '../domain/payment-analytics-row';
+import {
+  PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+  PAYMENT_ANALYTICS_EVENT_TYPE,
+} from '../domain/payment-analytics-projection';
 
 export interface ReconProjectionEvent {
   aggregateType: string;
@@ -13,10 +17,19 @@ export interface ReconProjectionEvent {
   asOf: Date;
 }
 
+/** Daily aggregate plus the projection watermark it was read at. */
+export interface DailyPaymentAnalytics {
+  rows: PaymentAnalyticsRow[];
+  /** Newest projection write time for the selected records, null when empty. */
+  asOf: Date | null;
+  /** Ingestion delay of the newest projection, in seconds. */
+  lagSeconds: number | null;
+}
+
 /** S7 reads only its own projection; it never reads S3 or S2 tables. */
 @Injectable()
 export abstract class PaymentAnalyticsRepository {
-  abstract aggregateDaily(date: Date, billerId: string): Promise<PaymentAnalyticsRow[]>;
+  abstract aggregateDaily(from: Date, to: Date, billerId?: string): Promise<DailyPaymentAnalytics>;
   abstract findById(id: string): Promise<ReconProjection | null>;
   abstract append(event: ReconProjectionEvent): Promise<void>;
   /** Appends and claims `(eventId, consumer)` in one transaction; false if claimed before. */
@@ -30,29 +43,53 @@ export class PrismaPaymentAnalyticsRepository extends PaymentAnalyticsRepository
     super();
   }
 
-  async aggregateDaily(date: Date, billerId: string): Promise<PaymentAnalyticsRow[]> {
-    const from = new Date(date);
-    from.setUTCHours(0, 0, 0, 0);
-    const to = new Date(from);
-    to.setUTCDate(to.getUTCDate() + 1);
-
+  async aggregateDaily(from: Date, to: Date, billerId?: string): Promise<DailyPaymentAnalytics> {
     const projections = await this.prisma.reconProjection.findMany({
       where: {
-        aggregateType: 'Payment',
+        aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+        eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
         occurredAt: { gte: from, lt: to },
-        payload: { path: ['billerId'], equals: billerId },
+        ...(billerId ? { payload: { path: ['billerId'], equals: billerId } } : {}),
       },
-      orderBy: { occurredAt: 'asc' },
+      select: {
+        projectionId: true,
+        aggregateId: true,
+        payload: true,
+        occurredAt: true,
+        asOf: true,
+      },
+      orderBy: [{ occurredAt: 'asc' }, { asOf: 'asc' }, { projectionId: 'asc' }],
     });
 
-    const buckets = new Map<string, PaymentAnalyticsRow>();
+    // One contribution per aggregate: the newest snapshot wins, so repeated
+    // records for the same payment cannot double count.
+    const latest = new Map<string, (typeof projections)[number]>();
+    let newest: (typeof projections)[number] | undefined;
     for (const projection of projections) {
-      const row = PaymentAnalyticsRow.parse(projection.payload);
-      const current = buckets.get(row.state);
-      buckets.set(row.state, current ? current.plus(row) : row);
+      latest.set(projection.aggregateId, projection);
+      if (!newest || projection.asOf > newest.asOf) {
+        newest = projection;
+      }
     }
 
-    return [...buckets.values()].sort((left, right) => left.state.localeCompare(right.state));
+    const buckets = new Map<string, PaymentAnalyticsRow>();
+    for (const projection of latest.values()) {
+      const row = PaymentAnalyticsRow.parse(projection.payload);
+      const key = `${row.billerId}:${row.state}`;
+      const current = buckets.get(key);
+      buckets.set(key, current ? current.plus(row) : row);
+    }
+
+    return {
+      rows: [...buckets.values()].sort(
+        (left, right) =>
+          left.billerId.localeCompare(right.billerId) || left.state.localeCompare(right.state),
+      ),
+      asOf: newest?.asOf ?? null,
+      lagSeconds: newest
+        ? Math.max(0, Math.floor((newest.asOf.getTime() - newest.occurredAt.getTime()) / 1000))
+        : null,
+    };
   }
 
   findById(id: string): Promise<ReconProjection | null> {

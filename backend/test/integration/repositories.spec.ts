@@ -36,6 +36,10 @@ import { PrismaBillerEventRepository } from '../../apps/s5-biller-integration/sr
 import { PrismaReconciliationRunRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/reconciliation-run.repository';
 import { PrismaReconciliationDiscrepancyRepository } from '../../apps/s7-reconciliation/src/reconciliation/repositories/reconciliation-discrepancy.repository';
 import { PrismaPaymentAnalyticsRepository } from '../../apps/s7-reconciliation/src/admin-analytics/repositories/payment-analytics.repository';
+import {
+  PAYMENT_ANALYTICS_AGGREGATE_TYPE,
+  PAYMENT_ANALYTICS_EVENT_TYPE,
+} from '../../apps/s7-reconciliation/src/admin-analytics/domain/payment-analytics-projection';
 
 /**
  * F1 acceptance: one real round-trip per service against a migrated Postgres.
@@ -1258,10 +1262,10 @@ describeDb('repository diagram ports on Postgres', () => {
       await prisma.reconProjection.createMany({
         data: [
           {
-            aggregateType: 'Payment',
+            aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
             aggregateId: `${prefix}-1`,
             eventId: randomUUID(),
-            eventType: 'payment.completed',
+            eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
             payload: {
               billerId,
               state: 'COMPLETED',
@@ -1274,10 +1278,10 @@ describeDb('repository diagram ports on Postgres', () => {
             asOf: occurredAt,
           },
           {
-            aggregateType: 'Payment',
+            aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
             aggregateId: `${prefix}-2`,
             eventId: randomUUID(),
-            eventType: 'payment.completed',
+            eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
             payload: {
               billerId,
               state: 'COMPLETED',
@@ -1290,10 +1294,10 @@ describeDb('repository diagram ports on Postgres', () => {
             asOf: occurredAt,
           },
           {
-            aggregateType: 'Payment',
+            aggregateType: PAYMENT_ANALYTICS_AGGREGATE_TYPE,
             aggregateId: `${prefix}-3`,
             eventId: randomUUID(),
-            eventType: 'payment.completed',
+            eventType: PAYMENT_ANALYTICS_EVENT_TYPE,
             payload: {
               billerId: otherBillerId,
               state: 'COMPLETED',
@@ -1308,12 +1312,18 @@ describeDb('repository diagram ports on Postgres', () => {
         ],
       });
 
-      const rows = await repository.aggregateDaily(occurredAt, billerId);
+      const { rows, asOf, lagSeconds } = await repository.aggregateDaily(
+        new Date('2026-12-13T00:00:00.000Z'),
+        new Date('2026-12-14T00:00:00.000Z'),
+        billerId,
+      );
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ billerId, state: 'COMPLETED', paymentCount: 3 });
       expect(rows[0].paymentAmountEgp.amount).toBe('15.00');
       expect(rows[0].feeEgp.amount).toBe('0.75');
       expect(rows[0].commissionEgp.amount).toBe('0.30');
+      expect(asOf).toEqual(occurredAt);
+      expect(lagSeconds).toBe(0);
     } finally {
       await prisma.reconProjection.deleteMany({ where: { aggregateId: { startsWith: prefix } } });
       await prisma.$disconnect();
