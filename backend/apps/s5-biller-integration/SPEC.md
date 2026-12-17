@@ -21,10 +21,10 @@ Rules:
 - Parameters: query:includeDisabled, query:limit, query:cursor
 - Success: `200` - Paginated billers.
 - Errors: `401` Unauthorized; `403` Forbidden
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: Disabled billers are hidden unless `includeDisabled=true`. Result is ordered deterministically by `billerId` ascending. Each biller includes its services and each service includes its input fields ordered by `displayOrder` ascending. `nextCursor` is the last returned `billerId` when another page exists, otherwise `null`. No secret fields (e.g. webhook secret) are returned.
+- Side effects / transaction: Read-only. No local transaction, no outbox, no state mutation.
+- Idempotency: Not applicable (safe GET).
+- Example: `GET /api/v1/billers?limit=25` -> `200 { "items": [ ...billerWithServices... ], "nextCursor": null }`
 
 ## S5-CATALOG-02 - getServiceFields
 
@@ -36,10 +36,10 @@ Rules:
 - Parameters: path:billerId, path:serviceId
 - Success: `200` - Ordered input fields.
 - Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: Returns fields only for an existing service that belongs to the given biller. Unknown biller, unknown service, or service not owned by biller returns `404` problem+json. Fields are ordered by `displayOrder` ascending.
+- Side effects / transaction: Read-only. No local transaction, no outbox, no state mutation.
+- Idempotency: Not applicable (safe GET).
+- Example: `GET /api/v1/billers/{billerId}/services/{serviceId}/fields` -> `200 { "items": [{ "fieldId":"...", "fieldName":"meterNumber", "dataType":"STRING", "required":true, "validationRegex":null, "displayOrder":1 }] }`
 
 ## S5-CATALOG-03 - createBiller
 
@@ -88,10 +88,10 @@ Rules:
 
 ## Traceability
 
-| SPEC id       | FR                 | operationId      | Test file | Status |
-| ------------- | ------------------ | ---------------- | --------- | ------ |
-| S5-CATALOG-01 | FR-7               | listBillers      | -         | stub   |
-| S5-CATALOG-02 | FR-7               | getServiceFields | -         | stub   |
-| S5-CATALOG-03 | FR-6, FR-15, FR-25 | createBiller     | -         | stub   |
-| S5-CATALOG-04 | FR-6, FR-25        | updateBiller     | -         | stub   |
-| S5-CATALOG-05 | FR-6, FR-25        | disableBiller    | -         | stub   |
+| SPEC id       | FR                 | operationId      | Test file                                           | Status      |
+| ------------- | ------------------ | ---------------- | --------------------------------------------------- | ----------- |
+| S5-CATALOG-01 | FR-7               | listBillers      | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |
+| S5-CATALOG-02 | FR-7               | getServiceFields | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |
+| S5-CATALOG-03 | FR-6, FR-15, FR-25 | createBiller     | -                                                   | stub        |
+| S5-CATALOG-04 | FR-6, FR-25        | updateBiller     | -                                                   | stub        |
+| S5-CATALOG-05 | FR-6, FR-25        | disableBiller    | -                                                   | stub        |

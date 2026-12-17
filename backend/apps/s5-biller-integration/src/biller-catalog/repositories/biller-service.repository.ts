@@ -7,6 +7,7 @@ export abstract class BillerServiceRepository {
   abstract save(service: BillerService): Promise<BillerService>;
   abstract findById(id: string): Promise<BillerService | null>;
   abstract findByBiller(billerId: string): Promise<BillerService[]>;
+  abstract findOwned(billerId: string, serviceId: string): Promise<BillerService | null>;
   abstract findMany(args?: Prisma.BillerServiceFindManyArgs): Promise<BillerService[]>;
   abstract create(data: Prisma.BillerServiceCreateInput): Promise<BillerService>;
 }
@@ -36,6 +37,11 @@ export class PrismaBillerServiceRepository extends BillerServiceRepository {
       orderBy: { code: 'asc' },
     });
   }
+
+  findOwned(billerId: string, serviceId: string): Promise<BillerService | null> {
+    return this.prisma.billerService.findFirst({ where: { billerId, serviceId } });
+  }
+
   findMany(args?: Prisma.BillerServiceFindManyArgs): Promise<BillerService[]> {
     return this.prisma.billerService.findMany(args);
   }

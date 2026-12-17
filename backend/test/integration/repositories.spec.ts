@@ -864,6 +864,129 @@ describeDb('repository diagram ports on Postgres', () => {
     }
   });
 
+  it('S5-CATALOG-01 - listCatalog returns enabled billers with nested services/fields and pagination', async () => {
+    const prisma = new S5Prisma(config);
+    const billers = new PrismaBillerRepository(prisma);
+    const services = new PrismaBillerServiceRepository(prisma);
+    const fields = new PrismaServiceInputFieldRepository(prisma);
+    const suffix = unique().slice(-10);
+    const codes = [`A${suffix}`, `B${suffix}`, `C${suffix}`];
+
+    try {
+      const created = [] as Array<{ billerId: string; code: string }>;
+      for (const [index, code] of codes.entries()) {
+        const biller = await billers.create({
+          code,
+          name: `Catalog ${index}`,
+          protocol: 'REST_JSON',
+          adapterKey: 'catalog',
+          timeoutMs: 5_000,
+          settlementCycle: 'REAL_TIME',
+          enabled: index !== 2,
+        });
+        created.push({ billerId: biller.billerId, code });
+        const service = await services.create({
+          biller: { connect: { billerId: biller.billerId } },
+          code: `SVC${index}`,
+          name: `Service ${index}`,
+          enabled: true,
+        });
+        await fields.create({
+          service: { connect: { serviceId: service.serviceId } },
+          fieldName: 'second',
+          dataType: 'NUMBER',
+          required: false,
+          displayOrder: 2,
+        });
+        await fields.create({
+          service: { connect: { serviceId: service.serviceId } },
+          fieldName: 'first',
+          dataType: 'STRING',
+          required: true,
+          displayOrder: 1,
+        });
+      }
+
+      const firstPage = await billers.listCatalog({ includeDisabled: false, limit: 1 });
+      const firstOurs = firstPage.filter((row) => codes.includes(row.code));
+      expect(firstOurs).toHaveLength(1);
+      expect(firstOurs[0].code).toBe(codes[0]);
+      expect(firstOurs[0].services[0].inputFields.map((field) => field.fieldName)).toEqual([
+        'first',
+        'second',
+      ]);
+
+      const secondPage = await billers.listCatalog({
+        includeDisabled: false,
+        limit: 1,
+        cursor: firstOurs[0].billerId,
+      });
+      const secondOurs = secondPage.filter((row) => codes.includes(row.code));
+      expect(secondOurs).toHaveLength(1);
+      expect(secondOurs[0].code).toBe(codes[1]);
+
+      const withDisabled = await billers.listCatalog({ includeDisabled: true, limit: 10 });
+      const ours = withDisabled.filter((row) => codes.includes(row.code));
+      expect(ours.map((row) => row.code).sort()).toEqual([...codes].sort());
+    } finally {
+      await prisma.serviceInputField.deleteMany({
+        where: { service: { biller: { code: { in: codes } } } },
+      });
+      await prisma.billerService.deleteMany({ where: { biller: { code: { in: codes } } } });
+      await prisma.biller.deleteMany({ where: { code: { in: codes } } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S5-CATALOG-02 - findOwned returns only the matching biller service', async () => {
+    const prisma = new S5Prisma(config);
+    const billers = new PrismaBillerRepository(prisma);
+    const services = new PrismaBillerServiceRepository(prisma);
+    const codeA = `OWN${unique()}`.slice(0, 30);
+    const codeB = `OWN${unique()}`.slice(0, 30);
+
+    try {
+      const billerA = await billers.create({
+        code: codeA,
+        name: 'Owner A',
+        protocol: 'REST_JSON',
+        adapterKey: 'owner-a',
+        timeoutMs: 5000,
+        settlementCycle: 'REAL_TIME',
+      });
+      const billerB = await billers.create({
+        code: codeB,
+        name: 'Owner B',
+        protocol: 'REST_JSON',
+        adapterKey: 'owner-b',
+        timeoutMs: 5000,
+        settlementCycle: 'REAL_TIME',
+      });
+      const serviceA = await services.create({
+        biller: { connect: { billerId: billerA.billerId } },
+        code: 'PREPAID',
+        name: 'Prepaid',
+      });
+
+      await expect(services.findOwned(billerA.billerId, serviceA.serviceId)).resolves.toMatchObject(
+        {
+          serviceId: serviceA.serviceId,
+          billerId: billerA.billerId,
+        },
+      );
+      await expect(services.findOwned(billerB.billerId, serviceA.serviceId)).resolves.toBeNull();
+      await expect(
+        services.findOwned(billerA.billerId, '99999999-9999-4999-8999-999999999999'),
+      ).resolves.toBeNull();
+    } finally {
+      await prisma.billerService.deleteMany({
+        where: { biller: { code: { in: [codeA, codeB] } } },
+      });
+      await prisma.biller.deleteMany({ where: { code: { in: [codeA, codeB] } } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('S5-CATALOG-01 - findAll returns enabled billers in deterministic order', async () => {
     const prisma = new S5Prisma(config);
     const repository = new PrismaBillerRepository(prisma);
