@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Headers,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { BillerCatalogService } from './biller-catalog.service';
 import { BillersQueryDto, CreateBillerRequestDto, UpdateBillerRequestDto } from './dto/billers.dto';
 
@@ -7,8 +17,25 @@ export class BillerCatalogController {
   constructor(private readonly catalog: BillerCatalogService) {}
 
   @Get('billers')
-  listBillers(@Query() query: BillersQueryDto): Promise<unknown> {
+  listBillers(
+    @Query() query: BillersQueryDto,
+    @Headers('x-actor-roles') actorRoles?: string | string[],
+  ): Promise<unknown> {
+    if (query.includeDisabled === true && !this.hasRole(actorRoles, 'ADMIN')) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'includeDisabled is restricted to admins.',
+      });
+    }
     return this.catalog.listBillers(query);
+  }
+
+  private hasRole(value: string | string[] | undefined, role: string): boolean {
+    const values = Array.isArray(value) ? value : [value ?? ''];
+    return values
+      .flatMap((entry) => entry.split(','))
+      .map((entry) => entry.trim())
+      .includes(role);
   }
 
   @Get('billers/:billerId/services/:serviceId/fields')

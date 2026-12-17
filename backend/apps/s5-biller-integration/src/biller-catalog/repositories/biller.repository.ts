@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import type { Biller, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 
+export type BillerWithCatalog = Prisma.BillerGetPayload<{
+  include: { services: { include: { inputFields: true } } };
+}>;
+
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class BillerRepository {
   abstract save(biller: Biller): Promise<Biller>;
@@ -10,6 +14,11 @@ export abstract class BillerRepository {
   abstract findAll(): Promise<Biller[]>;
   abstract findMany(args?: Prisma.BillerFindManyArgs): Promise<Biller[]>;
   abstract create(data: Prisma.BillerCreateInput): Promise<Biller>;
+  abstract listCatalog(params: {
+    includeDisabled: boolean;
+    limit: number;
+    cursor?: string;
+  }): Promise<BillerWithCatalog[]>;
 }
 
 @Injectable()
@@ -47,5 +56,20 @@ export class PrismaBillerRepository extends BillerRepository {
 
   create(data: Prisma.BillerCreateInput): Promise<Biller> {
     return this.prisma.biller.create({ data });
+  }
+
+  listCatalog(params: { includeDisabled: boolean; limit: number; cursor?: string }) {
+    return this.prisma.biller.findMany({
+      where: params.includeDisabled ? undefined : { enabled: true },
+      orderBy: { billerId: 'asc' },
+      take: params.limit + 1,
+      ...(params.cursor ? { cursor: { billerId: params.cursor }, skip: 1 } : {}),
+      include: {
+        services: {
+          orderBy: { code: 'asc' },
+          include: { inputFields: { orderBy: { displayOrder: 'asc' } } },
+        },
+      },
+    });
   }
 }
