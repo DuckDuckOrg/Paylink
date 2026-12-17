@@ -149,6 +149,23 @@ Rules:
 - Idempotency: TBD
 - Example: TBD
 
+## S2-ROLE-01 - immutable staff role assignment
+
+- Route: none. Internal repository contract; no HTTP endpoint is added by F4.
+- Module: Accounts & Wallet (`StaffRoleRepository`)
+- FRs: FR-29
+- Auth: not applicable. Callers must already be authenticated by S1; the repository runs on a scoped Postgres role.
+- Request: `changeRole(staffId, newRole, changedByStaffId, actorLabel, reason)`.
+- Parameters: none
+- Success: one append-only `staff_role_change` row, one `ROLE_CHANGED` audit row and the `staff_user.role` projection committed together in `s2_account`.
+- Errors: staff not found; unchanged role; direct `UPDATE` or `DELETE` of `staff_user.role`; any `UPDATE` or `DELETE` of `staff_role_change`.
+- Invariants: S2 owns authorization roles; `s1_access.user.role` is the authentication session snapshot and is never a second writable role source. `role` is immutable in application code: the current value is a projection maintained only by `s2_account.apply_staff_role_change`. History records previous/new role, who, when, why and the audit id. The application role has no `UPDATE(role)` or `DELETE` grant; the scoped role-writer only acts through the definer function.
+- Side effects / transaction: one local S2 transaction at `READ COMMITTED`: `SET LOCAL ROLE paylink_s2_role_writer`, lock the staff row, insert audit, insert append-only history, update the projection, commit. No event is emitted or consumed and there is no cross-service compensation because no service boundary is crossed.
+- Idempotency: not a public endpoint. A repeated identical change is rejected as unchanged rather than appending a duplicate history row; unique audit linkage prevents two histories for one audit id.
+- Retention: role history and `ROLE_CHANGED` audit rows are retained seven years as compliance records, never as a TTL.
+- Example: changing staff `s-1` from `SUPPORT` to `ADMIN` with reason `promotion approved` appends the previous/new values, writes `ROLE_CHANGED`, and makes the projection read `ADMIN`.
+- Status: implemented. Tests: `backend/test/unit/s2-role-immutability.spec.ts`.
+
 ## Traceability
 
 | SPEC id      | FR           | operationId        | Test file                                 | Status      |

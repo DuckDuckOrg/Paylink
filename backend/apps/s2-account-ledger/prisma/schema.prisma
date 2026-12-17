@@ -168,8 +168,33 @@ model StaffUser {
   createdAt     DateTime    @default(now()) @map("created_at")
 
   accountBlocks      AccountBlock[]
+  roleChanges        StaffRoleChange[] @relation("StaffRoleChangeSubject")
+  rolesChangedBy     StaffRoleChange[] @relation("StaffRoleChangeActor")
 
   @@map("staff_user")
+  @@schema("s2_account")
+}
+
+/// Append-only history of authorization role assignments in S2.
+model StaffRoleChange {
+  changeId         String    @id @default(uuid()) @map("change_id") @db.Uuid
+  staffId          String    @map("staff_id") @db.Uuid
+  previousRole     StaffRole @map("previous_role")
+  newRole          StaffRole @map("new_role")
+  changedByStaffId String    @map("changed_by_staff_id") @db.Uuid
+  reason           String    @db.VarChar(255)
+  occurredAt       DateTime  @map("occurred_at")
+  retentionUntil   DateTime  @map("retention_until")
+  auditId          String    @map("audit_id") @db.Uuid
+
+  staff          StaffUser   @relation("StaffRoleChangeSubject", fields: [staffId], references: [staffId])
+  changedByStaff StaffUser   @relation("StaffRoleChangeActor", fields: [changedByStaffId], references: [staffId])
+  audit          AuditRecord @relation(fields: [auditId], references: [auditId])
+
+  @@unique([auditId])
+  @@index([staffId, occurredAt])
+  @@index([retentionUntil])
+  @@map("staff_role_change")
   @@schema("s2_account")
 }
 
@@ -379,6 +404,7 @@ model AuditRecord {
   holdReleases       HoldRelease[]
   settlements        Settlement[]
   evidenceUses       VerificationEvidenceUse[]
+  roleChanges        StaffRoleChange[]
 
   @@index([paymentRef, occurredAt])
   @@index([actorType, actorId, occurredAt])
