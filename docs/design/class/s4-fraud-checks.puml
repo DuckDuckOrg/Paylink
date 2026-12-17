@@ -13,14 +13,25 @@ skinparam noteBorderColor #B8860B
 package "S4 :: Fraud Checks" {
   package "Boundary" {
     class FraudCheckController <<controller>> {
-      -pipeline: FraudCheckPipeline
-      +listLimits(tier: VerificationTier): Promise<List<LimitRuleView>>
-      +createLimit(command: CreateLimitRuleCommand, stepUpToken: String, idempotencyKey: String): Promise<LimitRuleView>
+      -fraud: FraudCheckService
+      +listLimitRules(query: LimitRulesQuery): Promise<LimitRulePage>
+      +createLimitRule(command: CreateLimitRuleRequest, idempotencyKey: String): Promise<LimitRuleView>
       +check(context: PaymentContext): Promise<FraudDecision>
+    }
+
+    class StepUpGuard <<guard>> {
+      +canActivate(context: ExecutionContext): Promise<Boolean>
     }
   }
 
   package "Application" {
+    class FraudCheckService <<service>> {
+      -limits: LimitConfigService
+      -actors: ActorContextPort
+      +listLimitRules(query: LimitRulesQuery): Promise<LimitRulePage>
+      +createLimitRule(command: CreateLimitRuleRequest, idempotencyKey: String): Promise<LimitRuleView>
+    }
+
     class FraudCheckPipeline <<service>> {
       -filters: List<FraudFilter>
       -limits: LimitConfigService
@@ -57,10 +68,12 @@ package "S4 :: Fraud Checks" {
 
     class LimitConfigService <<service>> {
       -limits: LimitRuleRepository
-      -audit: AuditPort
+      -audit: AuditRecordRepository
+      -idempotency: IdempotencyRecordRepository
+      -unitOfWork: UnitOfWork
       +getEffective(tier: VerificationTier, date: Instant): Promise<LimitRule>
-      +createVersion(command: CreateLimitRuleCommand): Promise<LimitRule>
-      +list(tier: VerificationTier): Promise<List<LimitRule>>
+      +createVersion(command: CreateLimitRuleCommand, actor: ActorContext): Promise<LimitRuleView>
+      +list(query: LimitRulesQuery): Promise<LimitRulePage>
     }
   }
 
@@ -139,6 +152,21 @@ package "S4 :: Fraud Checks" {
       +maxPaymentEgp: Money
       +singlePaymentCapEgp: Money
       +dailyAllowanceEgp: Money
+      +effectiveFrom: Instant
+      +effectiveTo: Instant
+      +createdByStaffId: UUID
+    }
+
+    class LimitRulePage <<value object>> {
+      +items: List<LimitRuleView>
+      +nextCursor: String
+    }
+
+    class ActorContext <<value object>> {
+      +actorId: UUID
+      +actorType: ActorType
+      +sessionId: UUID
+      +roles: List<String>
     }
 
     class Money <<value object>> {
@@ -170,6 +198,9 @@ package "S4 :: Fraud Checks" {
       +save(rule: LimitRule): Promise<LimitRule>
       +findEffective(tier: VerificationTier, date: Instant): Promise<LimitRule>
       +findByTier(tier: VerificationTier): Promise<List<LimitRule>>
+      +findMaxVersion(tier: VerificationTier): Promise<Int>
+      +findPage(query: LimitRulePageQuery): Promise<List<LimitRule>>
+      +create(rule: NewLimitRule): Promise<LimitRule>
     }
 
     interface VelocityCounter <<port>> {
@@ -181,6 +212,39 @@ package "S4 :: Fraud Checks" {
     interface AuditPort <<port>> {
       +record(actor: AuthPrincipal, action: String, reason: String, entity: String): Promise<void>
     }
+
+    interface ActorContextPort <<port>> {
+      +current(): Promise<ActorContext>
+    }
+
+    interface StepUpVerificationPort <<port>> {
+      +verify(token: String, action: String, actorId: UUID, sessionId: UUID): Promise<void>
+    }
+
+    interface AuditRecordRepository <<port>> {
+      +append(entry: AuditEntry, transaction: Transaction): Promise<AuditRecord>
+    }
+
+    interface IdempotencyRecordRepository <<port>> {
+      +claim(input: IdempotencyClaimInput): Promise<IdempotencyClaim>
+      +complete(record: IdempotencyRecord, transaction: Transaction): Promise<void>
+    }
+
+    interface UnitOfWork <<port>> {
+      +run(work: Function): Promise<T>
+    }
+  }
+
+  package "Adapters" {
+    class RequestActorContextAdapter <<adapter>> {
+      -request: Request
+      +current(): Promise<ActorContext>
+    }
+
+    class HttpStepUpVerificationAdapter <<adapter>> {
+      -config: ConfigService
+      +verify(token: String, action: String, actorId: UUID, sessionId: UUID): Promise<void>
+    }
   }
 
   package "Persistence" {
@@ -189,6 +253,25 @@ package "S4 :: Fraud Checks" {
       +save(rule: LimitRule): Promise<LimitRule>
       +findEffective(tier: VerificationTier, date: Instant): Promise<LimitRule>
       +findByTier(tier: VerificationTier): Promise<List<LimitRule>>
+      +findMaxVersion(tier: VerificationTier): Promise<Int>
+      +findPage(query: LimitRulePageQuery): Promise<List<LimitRule>>
+      +create(rule: NewLimitRule): Promise<LimitRule>
+    }
+
+    class PrismaFraudUnitOfWork <<repository>> {
+      -prisma: PrismaService
+      +run(work: Function): Promise<T>
+    }
+
+    class PrismaAuditRecordRepository <<repository>> {
+      -prisma: PrismaService
+      +append(entry: AuditEntry, transaction: Transaction): Promise<AuditRecord>
+    }
+
+    class PrismaIdempotencyRecordRepository <<repository>> {
+      -prisma: PrismaService
+      +claim(input: IdempotencyClaimInput): Promise<IdempotencyClaim>
+      +complete(record: IdempotencyRecord, transaction: Transaction): Promise<void>
     }
 
     class RedisVelocityCounter <<repository>> {
@@ -217,9 +300,16 @@ package "External Collaborators" {
     +saveLimitRule(rule: LimitRule): LimitRule
     +lockDailyAllowance(customerId: UUID, businessDate: LocalDate): DailyAllowance
   }
+
+  class S1InternalStepUpVerifier <<external>> {
+    +verify(token: String, action: String, actorId: UUID, sessionId: UUID): Boolean
+  }
 }
 
-FraudCheckController --> FraudCheckPipeline
+FraudCheckController --> FraudCheckService
+FraudCheckService --> LimitConfigService
+FraudCheckService --> ActorContextPort
+StepUpGuard --> StepUpVerificationPort
 FraudCheckPipeline --> FraudFilter
 FraudFilter <|.. BlockedAccountFilter
 FraudFilter <|.. AmountTierLimitFilter
@@ -234,12 +324,20 @@ AmountTierLimitFilter --> LimitRuleRepository
 VelocityFilter --> VelocityCounter
 VelocityFilter --> AccountStatusPort
 LimitConfigService --> LimitRuleRepository
-LimitConfigService --> AuditPort
+LimitConfigService --> AuditRecordRepository
+LimitConfigService --> IdempotencyRecordRepository
+LimitConfigService --> UnitOfWork
 
 LimitRuleRepository <|.. PrismaLimitRuleRepository
+UnitOfWork <|.. PrismaFraudUnitOfWork
+AuditRecordRepository <|.. PrismaAuditRecordRepository
+IdempotencyRecordRepository <|.. PrismaIdempotencyRecordRepository
+ActorContextPort <|.. RequestActorContextAdapter
+StepUpVerificationPort <|.. HttpStepUpVerificationAdapter
 VelocityCounter <|.. RedisVelocityCounter
 
 PrismaLimitRuleRepository --> CoreDatabase
+HttpStepUpVerificationAdapter ..> S1InternalStepUpVerifier
 AccountStatusPort ..> AccountsWallet
 VelocityCounter ..> Cache
 
@@ -259,6 +357,15 @@ note right of FraudCheckPipeline
   rejected attempts are excluded. Durable block
   state lives in PostgreSQL (s4_fraud); Redis is cache only.
   API tag: "S4 Fraud Checks" — docs/api/api-endpoints.md
+end note
+
+note right of StepUpGuard
+  POST /admin/limit-rules requires LIMIT_RULE_CREATE.
+  S4 verifies through S1's internal endpoint before
+  the business write. S1 consumes the token in its own
+  local transaction; the S4 rule, audit and idempotency
+  write is a second local transaction. No distributed
+  transaction and no token restore on a later failure.
 end note
 
 @enduml

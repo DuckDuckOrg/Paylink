@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { RedisVelocityCounter } from './adapters/redis-velocity-counter.adapter';
+import { RequestActorContextAdapter } from './adapters/request-actor-context.adapter';
 import { AmountTierLimitFilter } from './amount-tier-limit-filter.service';
 import { BlockedAccountFilter } from './blocked-account-filter.service';
 import { FraudCheckController } from './fraud-check.controller';
@@ -8,13 +9,24 @@ import { FraudCheckService } from './fraud-check.service';
 import { FraudFilter } from './fraud-filter.service';
 import { InternalFraudController } from './internal-fraud.controller';
 import { LimitConfigService } from './limit-config-service.service';
+import { ActorContextPort } from './ports/actor-context.port';
 import { AccountStatusPort } from './ports/account-status-port.port';
 import { VelocityCounter } from './ports/velocity-counter.port';
 import { AuditPort } from './ports/audit-port.port';
+import { UnitOfWork } from './ports/unit-of-work.port';
+import {
+  AuditRecordRepository,
+  PrismaAuditRecordRepository,
+} from './repositories/audit-record.repository';
 import {
   DailyAllowanceRepository,
   PrismaDailyAllowanceRepository,
 } from './repositories/daily-allowance.repository';
+import { PrismaFraudUnitOfWork } from './repositories/fraud-unit-of-work';
+import {
+  IdempotencyRecordRepository,
+  PrismaIdempotencyRecordRepository,
+} from './repositories/idempotency-record.repository';
 import {
   LimitRuleRepository,
   PrismaLimitRuleRepository,
@@ -36,6 +48,14 @@ import { VelocityFilter } from './velocity-filter.service';
     { provide: VelocityCounter, useClass: RedisVelocityCounter },
     RedisVelocityCounter,
     PrismaDailyAllowanceRepository,
+    { provide: AuditRecordRepository, useClass: PrismaAuditRecordRepository },
+    PrismaAuditRecordRepository,
+    { provide: IdempotencyRecordRepository, useClass: PrismaIdempotencyRecordRepository },
+    PrismaIdempotencyRecordRepository,
+    { provide: UnitOfWork, useClass: PrismaFraudUnitOfWork },
+    PrismaFraudUnitOfWork,
+    { provide: ActorContextPort, useClass: RequestActorContextAdapter },
+    RequestActorContextAdapter,
     FraudCheckService,
     FraudCheckPipeline,
     FraudFilter,

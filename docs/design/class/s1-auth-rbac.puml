@@ -298,6 +298,8 @@ note right of AuthorizationGuard
   a verified Better Auth session; an unknown
   route or role is denied. Identity comes from
   the session, never from X-Actor-* headers.
+  Downstream S2/S3/S4 actor headers are
+  rebuilt by the gateway from that session.
   Ownership is rechecked by the owning service.
 end note
 

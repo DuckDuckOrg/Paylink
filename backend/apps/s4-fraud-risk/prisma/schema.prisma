@@ -102,7 +102,7 @@ model IdempotencyRecord {
   actorType        ActorType         @map("actor_type")
   actorId          String            @map("actor_id") @db.Uuid
   endpoint         String            @db.VarChar(80)
-  idempotencyKey   String            @map("idempotency_key") @db.VarChar(120)
+  idempotencyKey   String            @map("idempotency_key") @db.VarChar(128)
   payloadHash      String            @map("payload_hash") @db.Char(64)
   responseSnapshot Json?             @map("response_snapshot")
   responseStatus   Int?              @map("response_status")

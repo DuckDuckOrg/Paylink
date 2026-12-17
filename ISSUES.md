@@ -110,7 +110,7 @@ Rules:
 
 ## S4 fraud & risk
 
-- [ ] **S4-1 `feat(s4): implement limit rule admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/27))
+- [x] **S4-1 `feat(s4): implement limit rule admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/27))
   - SPEC `S4-FRAUD-01`, `S4-FRAUD-02`. Done when a new rule applies to the
     next check without restart.
 

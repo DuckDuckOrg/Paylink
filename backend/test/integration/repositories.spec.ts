@@ -9,6 +9,12 @@ import { PrismaService as S3Prisma } from '../../apps/s3-payment-orchestration/s
 import { PrismaOutboxEventRepository } from '../../apps/s3-payment-orchestration/src/outbox/repositories/outbox-event.repository';
 import { PrismaService as S4Prisma } from '../../apps/s4-fraud-risk/src/database/prisma.service';
 import { PrismaLimitRuleRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/limit-rule.repository';
+import { PrismaIdempotencyRecordRepository as S4IdempotencyRecordRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/idempotency-record.repository';
+import { PrismaAuditRecordRepository as S4AuditRecordRepository } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/audit-record.repository';
+import { PrismaFraudUnitOfWork } from '../../apps/s4-fraud-risk/src/fraud-checks/repositories/fraud-unit-of-work';
+import { LimitConfigService } from '../../apps/s4-fraud-risk/src/fraud-checks/limit-config-service.service';
+import type { ActorContext } from '../../apps/s4-fraud-risk/src/fraud-checks/ports/actor-context.port';
+import type { CreateLimitRuleRequestDto } from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
 import { PrismaService as S5Prisma } from '../../apps/s5-biller-integration/src/database/prisma.service';
 import { PrismaBillerRepository } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller.repository';
 import { PrismaService as S6Prisma } from '../../apps/s6-notification/src/database/prisma.service';
@@ -696,6 +702,164 @@ describeDb('repository diagram ports on Postgres', () => {
       );
     } finally {
       await prisma.limitRule.deleteMany({ where: { version: { in: versions } } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S4-FRAUD-02 - persists a versioned rule and findEffective sees it', async () => {
+    const prisma = new S4Prisma(config);
+    const repository = new PrismaLimitRuleRepository(prisma);
+    const createdByStaffId = randomUUID();
+    const version = 100_000 + Number(String(Date.now()).slice(-6));
+
+    try {
+      await repository.create({
+        verificationTier: 'BASIC',
+        version,
+        minPaymentEgp: '5.00',
+        maxPaymentEgp: '8000.00',
+        singlePaymentCapEgp: '3000.00',
+        dailyAllowanceEgp: '5000.00',
+        effectiveFrom: new Date('2040-01-01T00:00:00.000Z'),
+        createdByStaffId,
+      });
+
+      await expect(repository.findMaxVersion('BASIC')).resolves.toBeGreaterThanOrEqual(version);
+      await expect(
+        repository.findEffective('BASIC', new Date('2040-01-02T00:00:00.000Z')),
+      ).resolves.toMatchObject({ version, createdByStaffId });
+    } finally {
+      await prisma.limitRule.deleteMany({ where: { version } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S4-FRAUD-01 - lists effective rules by tier and effectiveAt with a stable cursor', async () => {
+    const prisma = new S4Prisma(config);
+    const repository = new PrismaLimitRuleRepository(prisma);
+    const createdByStaffId = randomUUID();
+    const base = 200_000 + Number(String(Date.now()).slice(-6));
+    const versions = [base, base + 1, base + 2];
+
+    try {
+      for (const [index, version] of versions.entries()) {
+        await repository.create({
+          verificationTier: 'VERIFIED',
+          version,
+          minPaymentEgp: '5.00',
+          maxPaymentEgp: '9000.00',
+          singlePaymentCapEgp: '4000.00',
+          dailyAllowanceEgp: '30000.00',
+          effectiveFrom: new Date(`2040-0${index + 1}-01T00:00:00.000Z`),
+          createdByStaffId,
+        });
+      }
+
+      const first = await repository.findPage({
+        verificationTier: 'VERIFIED',
+        effectiveAt: new Date('2040-02-15T00:00:00.000Z'),
+        take: 2,
+      });
+      expect(first.map((rule) => rule.version)).toEqual([base + 1, base]);
+
+      const second = await repository.findPage({
+        verificationTier: 'VERIFIED',
+        effectiveAt: new Date('2040-02-15T00:00:00.000Z'),
+        after: {
+          effectiveFrom: first[1].effectiveFrom,
+          version: first[1].version,
+          limitRuleId: first[1].limitRuleId,
+        },
+        take: 2,
+      });
+      expect(second.map((rule) => rule.version)).toEqual([]);
+    } finally {
+      await prisma.limitRule.deleteMany({ where: { version: { in: versions } } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S4-FRAUD-02 - claims once and completes in the owning schema', async () => {
+    const prisma = new S4Prisma(config);
+    const repository = new S4IdempotencyRecordRepository(prisma);
+    const actorId = randomUUID();
+    // The documented maximum is 128 characters; the column must store it.
+    const idempotencyKey = `it-${unique()}`.padEnd(128, 'k');
+    const input = {
+      actorType: 'STAFF' as const,
+      actorId,
+      endpoint: 'POST /admin/limit-rules',
+      idempotencyKey,
+      payloadHash: 'a'.repeat(64),
+      startedAt: new Date(),
+      retentionUntil: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+    };
+
+    try {
+      expect(idempotencyKey).toHaveLength(128);
+      const first = await repository.claim(input);
+      expect(first.claimed).toBe(true);
+      expect(first.record.idempotencyKey).toHaveLength(128);
+
+      const duplicate = await repository.claim({ ...input, payloadHash: 'b'.repeat(64) });
+      expect(duplicate.claimed).toBe(false);
+      expect(duplicate.payloadHashMatches).toBe(false);
+
+      await repository.complete({
+        ...first.record,
+        status: 'COMPLETED',
+        responseStatus: 201,
+        responseSnapshot: { limitRuleId: randomUUID() },
+        completedAt: new Date(),
+      });
+
+      await expect(
+        repository.find('STAFF', actorId, input.endpoint, idempotencyKey),
+      ).resolves.toMatchObject({ status: 'COMPLETED', responseStatus: 201 });
+    } finally {
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S4-FRAUD-02 - concurrent creates serialize to distinct versions on Postgres', async () => {
+    const prisma = new S4Prisma(config);
+    const limits = new LimitConfigService(
+      new PrismaLimitRuleRepository(prisma),
+      new S4AuditRecordRepository(prisma),
+      new S4IdempotencyRecordRepository(prisma),
+      new PrismaFraudUnitOfWork(prisma),
+    );
+    const actor: ActorContext = {
+      actorId: randomUUID(),
+      actorType: 'STAFF',
+      sessionId: randomUUID(),
+      roles: ['ADMIN'],
+    };
+    const request: CreateLimitRuleRequestDto = {
+      verificationTier: 'BASIC',
+      minPaymentEgp: '5.00',
+      maxPaymentEgp: '1000.00',
+      singlePaymentCapEgp: '500.00',
+      dailyAllowanceEgp: '5000.00',
+      effectiveFrom: '2042-01-01T00:00:00.000Z',
+      effectiveTo: null,
+    };
+
+    try {
+      // Both transactions read the same max version; the unique
+      // (verificationTier, version) constraint makes one retry and recompute.
+      const created = await Promise.all([
+        limits.createVersion(request, actor),
+        limits.createVersion(request, actor),
+      ]);
+      expect(new Set(created.map((rule) => rule.version)).size).toBe(2);
+      await expect(
+        prisma.limitRule.count({ where: { createdByStaffId: actor.actorId } }),
+      ).resolves.toBe(2);
+    } finally {
+      await prisma.auditRecord.deleteMany({ where: { actorId: actor.actorId } });
+      await prisma.limitRule.deleteMany({ where: { createdByStaffId: actor.actorId } });
       await prisma.$disconnect();
     }
   });
