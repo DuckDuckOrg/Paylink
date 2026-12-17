@@ -51,14 +51,19 @@ export class ReconciliationEngine {
     const runNo = (await this.runs.count({ businessDate, billerId })) + 1;
     let run: ReconciliationRun;
     try {
-      run = await this.runs.create({
-        settlementRecord: { connect: { settlementRecordId: record.settlementRecordId } },
-        billerId,
-        businessDate,
-        runNo,
-        status: 'RUNNING',
-        startedAt: new Date(),
-      });
+      run = await this.runs.startWithAudit(
+        {
+          settlementRecord: {
+            connect: { settlementRecordId: record.settlementRecordId },
+          },
+          billerId,
+          businessDate,
+          runNo,
+          status: 'RUNNING',
+          startedAt: new Date(),
+        },
+        `settlement record ${record.settlementRecordId}`,
+      );
     } catch (error) {
       if (isUniqueViolation(error)) {
         const concurrent = await this.runs.findBySettlementRecord(record.settlementRecordId);
@@ -88,14 +93,14 @@ export class ReconciliationEngine {
           detectedAt,
         })),
       );
-      return await this.runs.save({
-        ...run,
-        status: 'COMPLETED',
-        completedAt: new Date(),
-      });
+      return await this.runs.finishWithAudit(
+        run.runId,
+        'COMPLETED',
+        `${findings.length} discrepancies`,
+      );
     } catch (error) {
       this.logger.error(`reconciliation run ${run.runId} failed`);
-      await this.runs.save({ ...run, status: 'FAILED', completedAt: new Date() });
+      await this.runs.finishWithAudit(run.runId, 'FAILED', 'reconciliation error');
       throw error;
     }
   }

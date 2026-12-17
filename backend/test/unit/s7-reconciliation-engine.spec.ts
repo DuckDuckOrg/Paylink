@@ -67,6 +67,11 @@ describe('S7 reconciliation engine', () => {
     expect(run.status).toBe('COMPLETED');
     expect(run.completedAt).toBeInstanceOf(Date);
     expect(h.discrepancies.rows).toHaveLength(0);
+    expect(h.runs.audits.map((audit) => audit.action)).toEqual([
+      'RECONCILIATION_RUN_STARTED',
+      'RECONCILIATION_RUN_COMPLETED',
+    ]);
+    expect(h.runs.audits.every((audit) => audit.entityId === run.runId)).toBe(true);
   });
 
   it('flags amount mismatch and both directions of a missing record', async () => {
@@ -102,6 +107,7 @@ describe('S7 reconciliation engine', () => {
 
     expect(second.runId).toBe(first.runId);
     expect(h.runs.rows).toHaveLength(1);
+    expect(h.runs.audits).toHaveLength(2);
   });
 
   it('marks the run FAILED when the payment read fails', async () => {
@@ -111,6 +117,10 @@ describe('S7 reconciliation engine', () => {
 
     await expect(h.engine.reconcile(BUSINESS_DATE, BILLER_ID)).rejects.toThrow('projection down');
     expect(h.runs.rows[0].status).toBe('FAILED');
+    expect(h.runs.audits.map((audit) => audit.action)).toEqual([
+      'RECONCILIATION_RUN_STARTED',
+      'RECONCILIATION_RUN_FAILED',
+    ]);
   });
 
   it('reads the payment projection over the Cairo business day', async () => {

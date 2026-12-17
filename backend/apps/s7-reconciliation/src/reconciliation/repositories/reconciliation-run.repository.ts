@@ -42,6 +42,9 @@ export interface ReconciliationRunPage {
   nextCursor: ReconciliationRunCursor | null;
 }
 
+const SYSTEM_ACTOR_ID = '00000000-0000-0000-0000-000000000000';
+const AUDIT_RETENTION_YEARS = 7;
+
 /** Repository port. Services depend on this, never on Prisma directly. */
 export abstract class ReconciliationRunRepository {
   abstract save(run: ReconciliationRun): Promise<ReconciliationRun>;
@@ -52,6 +55,17 @@ export abstract class ReconciliationRunRepository {
   abstract search(query: ReconciliationRunQuery): Promise<ReconciliationRunPage>;
   abstract count(filter: ReconciliationRunFilter): Promise<number>;
   abstract create(data: Prisma.ReconciliationRunCreateInput): Promise<ReconciliationRun>;
+  /** Creates the run and its SYSTEM audit row in one local transaction. */
+  abstract startWithAudit(
+    data: Prisma.ReconciliationRunCreateInput,
+    reason: string,
+  ): Promise<ReconciliationRun>;
+  /** Completes a RUNNING run and audits it once; repeated calls are no-ops. */
+  abstract finishWithAudit(
+    runId: string,
+    status: 'COMPLETED' | 'FAILED',
+    reason: string,
+  ): Promise<ReconciliationRun>;
 }
 
 @Injectable()
@@ -149,6 +163,65 @@ export class PrismaReconciliationRunRepository extends ReconciliationRunReposito
 
   create(data: Prisma.ReconciliationRunCreateInput): Promise<ReconciliationRun> {
     return this.prisma.reconciliationRun.create({ data });
+  }
+
+  startWithAudit(
+    data: Prisma.ReconciliationRunCreateInput,
+    reason: string,
+  ): Promise<ReconciliationRun> {
+    return this.prisma.$transaction(async (tx) => {
+      const run = await tx.reconciliationRun.create({ data });
+      await tx.auditRecord.create({
+        data: this.audit('RECONCILIATION_RUN_STARTED', run.runId, reason),
+      });
+      return run;
+    });
+  }
+
+  finishWithAudit(
+    runId: string,
+    status: 'COMPLETED' | 'FAILED',
+    reason: string,
+  ): Promise<ReconciliationRun> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.reconciliationRun.updateMany({
+        where: { runId, status: 'RUNNING' },
+        data: { status, completedAt: new Date() },
+      });
+      // A retry after the first finish must not append a second audit row.
+      if (updated.count > 0) {
+        await tx.auditRecord.create({
+          data: this.audit(
+            status === 'COMPLETED' ? 'RECONCILIATION_RUN_COMPLETED' : 'RECONCILIATION_RUN_FAILED',
+            runId,
+            reason,
+          ),
+        });
+      }
+      return tx.reconciliationRun.findUniqueOrThrow({ where: { runId } });
+    });
+  }
+
+  private audit(action: string, runId: string, reason: string): Prisma.AuditRecordCreateInput {
+    const occurredAt = new Date();
+    return {
+      actorType: 'SYSTEM',
+      actorId: SYSTEM_ACTOR_ID,
+      actorLabel: 'system:s7-scheduler',
+      action,
+      entityType: 'ReconciliationRun',
+      entityId: runId,
+      paymentRef: null,
+      reason: reason.slice(0, 255),
+      occurredAt,
+      retentionUntil: new Date(
+        Date.UTC(
+          occurredAt.getUTCFullYear() + AUDIT_RETENTION_YEARS,
+          occurredAt.getUTCMonth(),
+          occurredAt.getUTCDate(),
+        ),
+      ),
+    };
   }
 
   private where(filter: ReconciliationRunFilter): Prisma.ReconciliationRunWhereInput {
