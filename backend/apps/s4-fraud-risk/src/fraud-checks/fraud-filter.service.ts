@@ -1,9 +1,7 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import type { PaymentFraudContext, FilterResult } from './domain/fraud-check';
 
-/** Application class from the approved S-subsystem class diagram. */
-@Injectable()
-export class FraudFilter {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
-  }
+/** One ordered check in the fraud pipeline. */
+export abstract class FraudFilter {
+  abstract order(): number;
+  abstract apply(context: PaymentFraudContext): Promise<FilterResult>;
 }

@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
+import { ResilientHttpClient } from '@paylink/platform';
+import { HttpAccountStatusAdapter } from './adapters/http-account-status.adapter';
 import { RedisVelocityCounter } from './adapters/redis-velocity-counter.adapter';
+import { RepositoryAuditAdapter } from './adapters/repository-audit.adapter';
 import { RequestActorContextAdapter } from './adapters/request-actor-context.adapter';
 import { AmountTierLimitFilter } from './amount-tier-limit-filter.service';
 import { BlockedAccountFilter } from './blocked-account-filter.service';
 import { FraudCheckController } from './fraud-check.controller';
 import { FraudCheckPipeline } from './fraud-check-pipeline.service';
 import { FraudCheckService } from './fraud-check.service';
-import { FraudFilter } from './fraud-filter.service';
 import { InternalFraudController } from './internal-fraud.controller';
 import { LimitConfigService } from './limit-config-service.service';
 import { ActorContextPort } from './ports/actor-context.port';
@@ -58,13 +60,15 @@ import { VelocityFilter } from './velocity-filter.service';
     RequestActorContextAdapter,
     FraudCheckService,
     FraudCheckPipeline,
-    FraudFilter,
     VelocityFilter,
     BlockedAccountFilter,
     AmountTierLimitFilter,
     LimitConfigService,
-    AccountStatusPort,
-    AuditPort,
+    { provide: AccountStatusPort, useClass: HttpAccountStatusAdapter },
+    HttpAccountStatusAdapter,
+    { provide: AuditPort, useClass: RepositoryAuditAdapter },
+    RepositoryAuditAdapter,
+    { provide: ResilientHttpClient, useFactory: () => new ResilientHttpClient() },
   ],
   exports: [LimitRuleRepository, DailyAllowanceRepository],
 })

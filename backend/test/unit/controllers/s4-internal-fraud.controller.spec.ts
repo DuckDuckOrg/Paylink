@@ -7,7 +7,7 @@ import { buildServiceHarness } from '../../harness';
 
 describe('F3 - InternalFraudController', () => {
   let app: import('@nestjs/common').INestApplication;
-  let velocity: { check: jest.Mock };
+  let velocity: { check: jest.Mock; order: jest.Mock };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -18,7 +18,7 @@ describe('F3 - InternalFraudController', () => {
     process.env.SERVICE_VERSION = 'test';
     process.env.EVENTS_CONSUMER_ENABLED = 'false';
     process.env.OUTBOX_RELAY_ENABLED = 'false';
-    velocity = { check: jest.fn(async () => ({ allowed: true })) };
+    velocity = { check: jest.fn(async () => ({ allowed: true })), order: jest.fn(() => 30) };
     const built = await buildServiceHarness({
       module: AppModule,
       prismaClass: PrismaService,
