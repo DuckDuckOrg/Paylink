@@ -60,6 +60,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       } else if (body && typeof body === 'object') {
         const value = body as {
           message?: string | string[];
+          detail?: string;
           error?: string;
           code?: unknown;
         };
@@ -71,6 +72,8 @@ export class ProblemDetailsFilter implements ExceptionFilter {
           detail = 'Request validation failed.';
         } else if (typeof value.message === 'string') {
           detail = value.message;
+        } else if (typeof value.detail === 'string' && value.detail.trim().length > 0) {
+          detail = value.detail;
         }
       }
     } else {
