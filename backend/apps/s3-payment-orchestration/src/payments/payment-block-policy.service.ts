@@ -25,14 +25,14 @@ export class PaymentBlockPolicy {
     if (await this.manual.isBlocked(context.subjectType, context.subjectId)) {
       throw new UnprocessableEntityException({
         code: 'ACCOUNT_BLOCKED',
-        detail: 'account is blocked',
+        message: 'account is blocked',
       });
     }
 
     if (await this.velocity.isBlocked(context.subjectType, context.subjectId, context.attemptId)) {
       throw new UnprocessableEntityException({
         code: 'ACCOUNT_BLOCKED',
-        detail: 'account is temporarily blocked for unusual activity',
+        message: 'account is temporarily blocked for unusual activity',
       });
     }
   }

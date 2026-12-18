@@ -7,6 +7,8 @@ export interface OutboxEventInput {
   aggregateType: string;
   aggregateId: string;
   payload: Prisma.InputJsonValue;
+  /** The business instant of the change; defaults to now for ad-hoc events. */
+  occurredAt?: Date;
 }
 
 /** Builds a pending outbox row; the caller persists it in the business transaction. */
@@ -19,7 +21,7 @@ export class OutboxEventFactory {
       aggregateType: input.aggregateType,
       aggregateId: input.aggregateId,
       payload: input.payload,
-      occurredAt: new Date(),
+      occurredAt: input.occurredAt ?? new Date(),
       status: 'PENDING',
       attempts: 0,
     };

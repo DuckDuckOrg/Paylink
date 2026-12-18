@@ -94,6 +94,27 @@ export class SagaCoordinator {
     return { sagaId: saga.sagaId, step, paymentRef: saga.paymentRef };
   }
 
+  /** True when this money saga was started for the payment. */
+  async exists(sagaType: string, paymentRef: string): Promise<boolean> {
+    return (await this.repository.find(sagaType, paymentRef)) !== null;
+  }
+
+  /** Marks an UNKNOWN saga resolved after `readStep` proved the effect committed. */
+  async markCompleted(sagaType: string, paymentRef: string): Promise<void> {
+    const saga = await this.repository.find(sagaType, paymentRef);
+    if (saga) {
+      await this.repository.setStatus(saga.sagaId, 'COMPLETED');
+    }
+  }
+
+  /** Marks an UNKNOWN saga abandoned after `readStep` proved nothing committed. */
+  async markCompensated(sagaType: string, paymentRef: string): Promise<void> {
+    const saga = await this.repository.find(sagaType, paymentRef);
+    if (saga) {
+      await this.repository.setStatus(saga.sagaId, 'COMPENSATED');
+    }
+  }
+
   private async compensate(
     saga: SagaRecord,
     handlers: SagaStepHandler[],

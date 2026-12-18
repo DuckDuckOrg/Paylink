@@ -435,6 +435,7 @@ entity "Payment" as PAYMENT {
   updated_at : TIMESTAMP
   completed_at : TIMESTAMP
   refund_deadline : TIMESTAMP
+  resolution_evidence : TEXT
 }
 
 entity "Payment State History" as PAYMENT_STATE_HISTORY {

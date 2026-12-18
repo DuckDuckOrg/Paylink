@@ -824,12 +824,13 @@ paths:
       operationId: resolveUnknownPayment
       summary: Resolve an Unknown payment with evidence
       description: |
-        Support only. Step-up is declared by the requirements but not enforced yet:
-        StepUpAction has no action for payment resolution. The ledger is checked before the decision:
+        Support only. Step-up protected with PAYMENT_RESOLVE.
+        The ledger is checked before the decision:
         captured funds resolve to COMPLETED, a released hold to FAILED. The hold
         is never released on silence.
       parameters:
         - $ref: "#/components/parameters/PaymentRefPath"
+        - $ref: "#/components/parameters/StepUpToken"
       requestBody:
         required: true
         content:
@@ -1733,6 +1734,7 @@ components:
         [
           REFUND_APPROVE,
           REFUND_REJECT,
+          PAYMENT_RESOLVE,
           ACCOUNT_BLOCK,
           ACCOUNT_UNBLOCK,
           CUSTOMER_VERIFY,
@@ -1921,7 +1923,10 @@ components:
         refundRequestId: { type: string, format: uuid }
         paymentRef: { type: string }
         status: { $ref: "#/components/schemas/RefundRequestStatus" }
-        priorState: { $ref: "#/components/schemas/PaymentState" }
+        priorState:
+          oneOf:
+            - $ref: "#/components/schemas/PaymentState"
+            - type: "null"
         refundDeadline: { type: string, format: date-time }
         requestedAt: { type: string, format: date-time }
         decidedAt:
@@ -2081,7 +2086,10 @@ components:
         ]
       properties:
         historyId: { type: string, format: uuid }
-        fromState: { $ref: "#/components/schemas/PaymentState" }
+        fromState:
+          oneOf:
+            - $ref: "#/components/schemas/PaymentState"
+            - type: "null"
         toState: { $ref: "#/components/schemas/PaymentState" }
         transitionEvent: { $ref: "#/components/schemas/PaymentEvent" }
         expectedStateVersion: { type: integer, minimum: 0 }
@@ -2172,7 +2180,10 @@ components:
         name: { type: string }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
-        feeOverrideEgp: { $ref: "#/components/schemas/MoneyEgp" }
+        feeOverrideEgp:
+          oneOf:
+            - $ref: "#/components/schemas/MoneyEgp"
+            - type: "null"
         status: { $ref: "#/components/schemas/PromotionStatus" }
         createdByStaffId: { type: string, format: uuid }
     CreatePromotionRequest:

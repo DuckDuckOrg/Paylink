@@ -686,9 +686,15 @@ FR-20.
   "history": [
     {
       "fromState": null,
-      "toState": "FUNDSHELD",
+      "toState": "INITIATED",
       "transitionEvent": "PAYMENT_ACCEPTED",
       "occurredAt": "2026-12-04T18:01:00Z"
+    },
+    {
+      "fromState": "INITIATED",
+      "toState": "FUNDSHELD",
+      "transitionEvent": "CHECKS_PASSED",
+      "occurredAt": "2026-12-04T18:01:03Z"
     },
     {
       "fromState": "FUNDSHELD",
@@ -724,6 +730,17 @@ FR-20, FR-11.
 {
   "paymentRef": "PL-2026-000123",
   "items": [
+    {
+      "historyId": "…",
+      "fromState": null,
+      "toState": "INITIATED",
+      "transitionEvent": "PAYMENT_ACCEPTED",
+      "expectedStateVersion": 0,
+      "actorType": "CUSTOMER",
+      "actorId": "…",
+      "reason": null,
+      "occurredAt": "2026-12-04T18:01:00Z"
+    },
     {
       "historyId": "…",
       "fromState": "SENTTOBILLER",
@@ -804,7 +821,7 @@ FR-16, FR-24. Creates a new version; earlier versions stay immutable.
 
 #### 27. `GET /admin/promotions`
 
-FR-16, FR-24. Query: `billerId`, `status`, `limit`, `cursor`. Returns promotion views with Cairo-time windows.
+FR-16, FR-24. Query: `billerId`, `status`, `limit`, `cursor`. Returns promotion views; instants are UTC ISO and the window endpoints are inclusive in `Africa/Cairo`.
 
 #### 28. `POST /admin/promotions`
 
@@ -835,7 +852,7 @@ FR-24.
 }
 ```
 
-`200`. Only fields present are changed. Changes affect only later quotes. Errors: `400`, `401 STEP_UP_REQUIRED`, `403`, `404`, `409`.
+`200`. Only fields present are changed; a `null` `startsAt`/`endsAt` means "keep the stored date" and a `null` `feeOverrideEgp` clears the override. Changes affect only later quotes. Errors: `400`, `401 STEP_UP_REQUIRED`, `403`, `404`, `409`.
 
 ---
 

@@ -54,9 +54,9 @@ else claimed by this request
     else eligible
         == 3. Open refund request (T15) ==
 
-        PP -> S3DB : T15 local commit: CAS (paymentRef, Completed) -> RefundRequested; insert RefundRequest; state history; S3 audit row; outbox; IDEMPOTENCY_RECORD -> COMPLETED with response_status=202 + response_snapshot
+        PP -> S3DB : T15 local commit: CAS (paymentRef, Completed) -> RefundRequested; insert RefundRequest; state history; S3 audit row; outbox; IDEMPOTENCY_RECORD -> COMPLETED with response_status=201 + response_snapshot
         S3DB --> PP : RefundRequested, refundRequestId
-        PP --> GW : 202 Accepted - awaiting support approval
+        PP --> GW : 201 Created - awaiting support approval
         GW --> Customer : refund request received
 
         == 4. Support lookup by reference (FR-20 / US-20) ==
@@ -79,12 +79,12 @@ else claimed by this request
 
             == 5. Refund saga: S3 commits the step, S2 moves money, S3 confirms ==
 
-            PP -> S3DB : local commit: SAGA_INSTANCE(refund) + SAGA_STEP(credit_wallet)=STARTED, refund status PENDING_CREDIT, S3 audit, outbox
+            PP -> S3DB : local commit: SAGA_INSTANCE(refund) + SAGA_STEP(credit_wallet)=STARTED, approval_id recorded (refund stays REQUESTED), S3 audit, outbox
             PP -> Ledger : creditRefund(sagaId, step=credit_wallet, principal, fee, commission, holdBusinessDate)
             note right of Ledger
               S2 applies the credit and its allowance restore in
               one local READ COMMITTED transaction with row locks, keyed by
-              (sagaId, step). A duplicate call returns the
+              refundRequestId. A duplicate call returns the
               stored result and moves no money twice.
             end note
 
@@ -102,7 +102,8 @@ else claimed by this request
                 note right of PP
                   The payment stays RefundRequested with funds
                   untouched on the S2 side. Retry is idempotent by
-                  (sagaId, credit_wallet): an Unknown ack is
+                  refundRequestId (the S3 saga step records
+                  (sagaId, credit_wallet)): an Unknown ack is
                   re-read from S2 before any compensation.
                 end note
                 PP -> Ledger : readRefundStep(sagaId, credit_wallet)
@@ -111,7 +112,7 @@ else claimed by this request
                     PP -> S3DB : T17 commit as above - no second credit
                 else no credit committed
                     PP -> S3DB : SAGA_INSTANCE=UNKNOWN, support escalation; funds stay in place; S3 audit
-                    PP --> GW : 202 in progress - retry with the same approvalId
+                    PP --> GW : 503 credit unconfirmed - retry with the same approvalId
                     GW --> Support : refund not applied yet; retry is safe
                 end
             end
