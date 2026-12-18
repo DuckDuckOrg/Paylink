@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "npm --prefix platform run build && npm run build:services",
-    "build:services": "for app in apps/*; do npm --prefix \"$app\" run build || exit 1; done",
+    "build:services": "npm run prisma:generate && for app in apps/*; do npm --prefix \"$app\" run build || exit 1; done",
     "build:s1": "npm --prefix apps/s1-access-security run build",
     "build:s2": "npm --prefix apps/s2-account-ledger run build",
     "build:s3": "npm --prefix apps/s3-payment-orchestration run build",
@@ -31,6 +31,7 @@
     "test": "NODE_OPTIONS=--experimental-vm-modules jest",
     "test:integration": "test -n \"$INTEGRATION_DATABASE_URL\" || { echo 'INTEGRATION_DATABASE_URL is required' >&2; exit 1; }; NODE_OPTIONS=--experimental-vm-modules jest --runInBand --testPathPattern test/integration",
     "test:cov": "NODE_OPTIONS=--experimental-vm-modules jest --coverage",
+    "coverage:domain": "node scripts/check-domain-coverage.mjs",
     "prisma:generate": "for app in apps/*; do npm --prefix \"$app\" run prisma:generate || exit 1; done",
     "prisma:migrate:deploy": "for app in apps/*; do npm --prefix \"$app\" run prisma:migrate:deploy || exit 1; done"
   },
@@ -93,6 +94,10 @@
       "!**/main.ts"
     ],
     "coverageDirectory": "./coverage",
+    "coverageReporters": ["text", "json-summary"],
+    "coverageThreshold": {
+      "global": { "lines": 68 }
+    },
     "testEnvironment": "node",
     "setupFiles": [
       "<rootDir>/test/setup.ts"
