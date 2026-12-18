@@ -26,6 +26,14 @@ interface AuthWithInternalAdapter {
   $context: Promise<{ internalAdapter: InternalAdapter }>;
 }
 
+/** Phone-derived Better Auth emails are `{phone}@paylink.local`. */
+const PAYLINK_PHONE_EMAIL = /^(01[0-9]{9})@paylink\.local$/i;
+
+function phoneFromEmail(email: string): string | null {
+  const match = PAYLINK_PHONE_EMAIL.exec(email.trim());
+  return match ? match[1] : null;
+}
+
 function toAccountView(user: BetterAuthUser): AccountView | null {
   const classified = classifyRole(user.role);
   if (!classified) {
@@ -38,7 +46,7 @@ function toAccountView(user: BetterAuthUser): AccountView | null {
     role: classified.role,
     accountStatus: user.banned === true ? 'BLOCKED' : 'ACTIVE',
     email: user.email,
-    phone: null,
+    phone: phoneFromEmail(user.email),
   };
 }
 

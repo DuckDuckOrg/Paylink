@@ -3,6 +3,7 @@ import type { INestApplication } from '@nestjs/common';
 import { configureApp } from '@paylink/platform';
 import request from 'supertest';
 import { AppModule } from '../../apps/s1-access-security/src/app.module';
+import { GatewayService } from '../../apps/s1-access-security/src/gateway/gateway.service';
 import type { AuthPrincipal } from '../../apps/s1-access-security/src/auth-rbac/domain/auth-principal';
 import { SessionVerifier } from '../../apps/s1-access-security/src/auth-rbac/ports/session-verifier.port';
 
@@ -38,6 +39,8 @@ describe('F2 - S1-RBAC-01 unauthenticated HTTP is 401 problem+json', () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SessionVerifier)
       .useValue(sessions)
+      .overrideProvider(GatewayService)
+      .useValue({ forward: async () => ({ status: 200, headers: {}, body: '{}' }) })
       .compile();
 
     app = moduleRef.createNestApplication();

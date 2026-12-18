@@ -4,6 +4,8 @@ import type { NotificationChannel } from '@prisma/client';
 export interface OtpNotification {
   /** Actor id from S1. A real adapter resolves it to a phone or push token. */
   recipientRef: string;
+  /** Email (or other address) when S1 included it on the OTP event. */
+  recipientAddress?: string;
   channel: NotificationChannel;
   code: string;
   /** Rendered OTP text, built in memory and never persisted. */
