@@ -1,27 +1,25 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { Money } from '@paylink/platform';
 
-const BPS_DIVISOR = 10_000n;
-
-/**
- * Exact decimal rounding (half-up, two decimal places) using integer minor
- * units (piastres) so floating-point precision loss is impossible.
- */
+/** One half-up rounding, applied once when the quote is created. */
 @Injectable()
 export class RoundingPolicy {
-  roundHalfUp(value: string): Money {
-    return Money.roundHalfUp(value);
+  roundHalfUp(amount: Money): Money {
+    return Money.roundHalfUp(amount.amount);
   }
 
-  /** Computes `amountEgp * bps / 10000` rounded half-up to 2 decimals. */
-  multiplyBps(amountEgp: string, bps: number): string {
-    const minor = BigInt(Money.from(amountEgp).amount.replace('.', ''));
-    const product = minor * BigInt(bps);
-    const quotient = product / BPS_DIVISOR;
-    const remainder = product % BPS_DIVISOR;
-    const rounded = remainder * 2n >= BPS_DIVISOR ? quotient + 1n : quotient;
-    const whole = rounded / 100n;
-    const cents = (rounded % 100n).toString().padStart(2, '0');
-    return `${whole}.${cents}`;
+  /** Rounds an arbitrary decimal string once, half-up, to EGP. */
+  roundDecimal(value: string): Money {
+    return Money.roundHalfUp(value);
   }
+}
+
+export function requireFeeRuleAmount(value: unknown, field: string): Money {
+  if (value === null || value === undefined) {
+    throw new UnprocessableEntityException({
+      code: 'FEE_RULE_INVALID',
+      message: `Fee rule is missing ${field}`,
+    });
+  }
+  return Money.from((value as { toFixed(scale: number): string }).toFixed(2));
 }

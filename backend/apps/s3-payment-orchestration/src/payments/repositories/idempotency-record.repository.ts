@@ -3,11 +3,19 @@ import { Prisma } from '@prisma/client';
 import type { ActorType, IdempotencyRecord } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import type { IdempotencyClaim } from '../domain/idempotency-claim';
+import type { IdempotencyResponse } from '../domain/idempotency-response';
+import type { PaymentTransaction } from '../unit-of-work.port';
+import { clientFor } from './prisma-unit-of-work';
 
 const isUniqueViolation = (error: unknown): boolean =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 
-const keyOf = (record: IdempotencyRecord) => ({
+type IdempotencyKey = Pick<
+  IdempotencyRecord,
+  'actorType' | 'actorId' | 'endpoint' | 'idempotencyKey'
+>;
+
+const keyOf = (record: IdempotencyKey) => ({
   actorType: record.actorType,
   actorId: record.actorId,
   endpoint: record.endpoint,
@@ -20,7 +28,7 @@ const keyOf = (record: IdempotencyRecord) => ({
  * different payload hash is reported, never stored as a CONFLICT row.
  */
 export abstract class IdempotencyRecordRepository {
-  abstract claim(record: IdempotencyRecord): Promise<IdempotencyClaim>;
+  abstract claim(record: Prisma.IdempotencyRecordUncheckedCreateInput): Promise<IdempotencyClaim>;
   abstract find(
     actorType: ActorType,
     actorId: string,
@@ -29,7 +37,13 @@ export abstract class IdempotencyRecordRepository {
   ): Promise<IdempotencyRecord | null>;
   abstract complete(
     record: IdempotencyRecord,
-    transaction?: Prisma.TransactionClient,
+    response: IdempotencyResponse,
+    transaction?: PaymentTransaction,
+  ): Promise<void>;
+  abstract attachPayment(
+    record: IdempotencyRecord,
+    paymentRef: string,
+    transaction?: PaymentTransaction,
   ): Promise<void>;
   abstract findById(id: string): Promise<IdempotencyRecord | null>;
   abstract findMany(args?: Prisma.IdempotencyRecordFindManyArgs): Promise<IdempotencyRecord[]>;
@@ -42,7 +56,7 @@ export class PrismaIdempotencyRecordRepository extends IdempotencyRecordReposito
     super();
   }
 
-  async claim(record: IdempotencyRecord): Promise<IdempotencyClaim> {
+  async claim(record: Prisma.IdempotencyRecordUncheckedCreateInput): Promise<IdempotencyClaim> {
     try {
       const created = await this.prisma.idempotencyRecord.create({ data: record });
       return { record: created, claimed: true, payloadHashMatches: true };
@@ -83,15 +97,32 @@ export class PrismaIdempotencyRecordRepository extends IdempotencyRecordReposito
     });
   }
 
-  async complete(record: IdempotencyRecord, transaction?: Prisma.TransactionClient): Promise<void> {
-    await (transaction ?? this.prisma).idempotencyRecord.update({
-      where: { actorType_actorId_endpoint_idempotencyKey: keyOf(record) },
+  async complete(
+    record: IdempotencyRecord,
+    response: IdempotencyResponse,
+    transaction?: PaymentTransaction,
+  ): Promise<void> {
+    await clientFor(this.prisma, transaction).idempotencyRecord.updateMany({
+      // The first completed response wins: a loser must never overwrite it.
+      where: { ...keyOf(record), status: 'IN_FLIGHT' },
       data: {
         status: 'COMPLETED',
-        responseStatus: record.responseStatus,
-        responseSnapshot: record.responseSnapshot ?? Prisma.JsonNull,
-        completedAt: record.completedAt ?? new Date(),
+        responseStatus: response.status,
+        responseSnapshot: response.body as Prisma.InputJsonValue,
+        completedAt: new Date(),
+        ...(response.paymentRef ? { paymentRef: response.paymentRef } : {}),
       },
+    });
+  }
+
+  async attachPayment(
+    record: IdempotencyRecord,
+    paymentRef: string,
+    transaction?: PaymentTransaction,
+  ): Promise<void> {
+    await clientFor(this.prisma, transaction).idempotencyRecord.updateMany({
+      where: { ...keyOf(record), status: 'IN_FLIGHT' },
+      data: { paymentRef },
     });
   }
 

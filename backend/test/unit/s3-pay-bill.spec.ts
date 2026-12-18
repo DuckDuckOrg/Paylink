@@ -1,614 +1,555 @@
 import { jest } from '@jest/globals';
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
-import { PaymentsService } from '../../apps/s3-payment-orchestration/src/payments/payments.service';
-import { createTestPayBillRuntime } from '../../apps/s3-payment-orchestration/src/payments/pay-bill.service';
-import { FeeCalculator } from '../../apps/s3-payment-orchestration/src/fees-commissions/fee-calculator.service';
-import { FlatFeeStrategy } from '../../apps/s3-payment-orchestration/src/fees-commissions/flat-fee-strategy.service';
-import { PercentWithFloorStrategy } from '../../apps/s3-payment-orchestration/src/fees-commissions/percent-with-floor-strategy.service';
-import { TieredFeeStrategy } from '../../apps/s3-payment-orchestration/src/fees-commissions/tiered-fee-strategy.service';
-import { ZeroFeeStrategy } from '../../apps/s3-payment-orchestration/src/fees-commissions/zero-fee-strategy.service';
-import { PromotionPolicy } from '../../apps/s3-payment-orchestration/src/fees-commissions/promotion-policy.service';
-import { RoundingPolicy } from '../../apps/s3-payment-orchestration/src/fees-commissions/rounding-policy.service';
-import { QuoteFactory } from '../../apps/s3-payment-orchestration/src/fees-commissions/quote-factory.service';
-import { CommissionCalculator } from '../../apps/s3-payment-orchestration/src/fees-commissions/commission-calculator.service';
+import { HttpException } from '@nestjs/common';
+import { payloadHash } from '../../apps/s3-payment-orchestration/src/payments/domain/payload-hash';
+import { BillerIntegrationError } from '../../apps/s3-payment-orchestration/src/payments/ports/biller-integration-port.port';
+import { actor, buildS3, uuid } from '../doubles/s3-fakes';
 
-const BILLER_ID = '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11';
-const SERVICE_ID = '4f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e22';
-const QUOTE_ID = '5f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e33';
-const FEE_RULE_ID = '6f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e44';
-const CUSTOMER_ID = '00000000-0000-4000-8000-000000000001';
-const AGENT_ID = '00000000-0000-4000-8000-000000000002';
-const WALLET_ID = '7f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e55';
+const BILLER = uuid(10);
+const SERVICE = uuid(11);
+const CUSTOMER = uuid(1);
+const AGENT = uuid(3);
+const KEY = 'key-12345678';
 
-const fields = [{ fieldName: 'meterNumber', value: 'M-123' }];
+async function errorCode(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (error) {
+    const response = (error as HttpException).getResponse() as { code?: string };
+    return response?.code ?? 'NO_CODE';
+  }
+  throw new Error('expected the call to reject');
+}
 
-const buildCalculator = () => {
-  const rounding = new RoundingPolicy();
-  return {
-    rounding,
-    quoteFactory: new QuoteFactory(
-      new FeeCalculator(
-        new FlatFeeStrategy(),
-        new PercentWithFloorStrategy(rounding),
-        new TieredFeeStrategy(),
-        new ZeroFeeStrategy(),
-        new PromotionPolicy(),
-      ),
-    ),
-    commissionCalculator: new CommissionCalculator(rounding),
+async function arrange(
+  options: {
+    actorType?: 'CUSTOMER' | 'AGENT';
+    amountEgp?: string;
+    feeEgp?: string;
+    expiresInMs?: number;
+    ownerId?: string;
+  } = {},
+) {
+  const trace: string[] = [];
+  const s3 = buildS3({ trace });
+  const now = new Date('2026-12-17T12:00:00Z');
+  s3.catalog.add({ serviceId: SERVICE, billerId: BILLER });
+
+  const amountEgp = options.amountEgp ?? '100.00';
+  const feeEgp = options.feeEgp ?? '2.50';
+  const principal =
+    options.actorType === 'AGENT'
+      ? actor({ actorId: AGENT, actorType: 'AGENT' })
+      : actor({ actorId: CUSTOMER, actorType: 'CUSTOMER' });
+
+  const request = {
+    quoteId: undefined as unknown as string,
+    billerFields: [{ fieldName: 'meter', value: 'ELC-1' }],
+    ...(options.actorType === 'AGENT' ? { customerId: CUSTOMER } : {}),
   };
-};
+
+  const quote = await s3.quoteRows.create({
+    customerId: options.ownerId ?? (options.actorType === 'AGENT' ? AGENT : CUSTOMER),
+    billerServiceId: SERVICE,
+    feeRuleId: uuid(100),
+    feeRuleVersion: 1,
+    amountEgp,
+    feeEgp,
+    totalEgp: (Number(amountEgp) + Number(feeEgp)).toFixed(2),
+    currency: 'EGP',
+    payloadHash: payloadHash({
+      billerId: BILLER,
+      serviceId: SERVICE,
+      fields: request.billerFields,
+      amountEgp,
+    }),
+    createdAt: now,
+    expiresAt: new Date(now.getTime() + (options.expiresInMs ?? 5 * 60 * 1000)),
+  });
+  request.quoteId = quote.quoteId;
+
+  return { s3, quote, request, principal, trace, now };
+}
+
+function pay(context: Awaited<ReturnType<typeof arrange>>, request = context.request) {
+  return context.s3.service.payBill(request, KEY, context.principal);
+}
+
+function paymentOf(context: Awaited<ReturnType<typeof arrange>>) {
+  return [...context.s3.payments.rows.values()][0];
+}
 
 describe('S3-PAY-03 - payBill', () => {
-  const makeHarness = (
-    overrides: {
-      settlementCycle?: 'REAL_TIME' | 'BATCH';
-      expiresAt?: Date;
-      consumedAt?: Date | null;
-      payOutcome?: {
-        outcome: 'SUCCESS' | 'REFUSAL' | 'TIMEOUT' | 'ACCEPTED' | 'ENQUEUED' | 'ERROR';
-        externalReference?: string;
-        reason?: string;
-      };
-      manualBlocked?: boolean;
-      velocityBlocked?: boolean;
-      limitAllowed?: boolean;
-      insufficientFunds?: boolean;
-    } = {},
-  ) => {
-    const { quoteFactory, commissionCalculator } = buildCalculator();
-    const rule = {
-      feeRuleId: FEE_RULE_ID,
-      billerId: BILLER_ID,
-      version: 1,
-      formulaType: 'FLAT' as const,
-      flatAmountEgp: '2.50',
-      rateBps: null,
-      minFeeEgp: null,
-      maxFeeEgp: null,
-      tierThresholdEgp: null,
-      effectiveFrom: new Date('2026-12-01T00:00:00Z'),
-      effectiveTo: null,
-      createdByStaffId: 'staff-1',
-    };
-    const draft = quoteFactory.build({
-      customerId: CUSTOMER_ID,
-      billerId: BILLER_ID,
-      serviceId: SERVICE_ID,
-      amountEgp: '350.00',
-      rule,
-      promotion: null,
-      fields,
-      now: new Date(),
-    });
-    const quoteRecord = {
-      quoteId: QUOTE_ID,
-      ...draft,
-      expiresAt: overrides.expiresAt ?? new Date(Date.now() + 5 * 60_000),
-      createdAt: new Date(),
-      consumedAt: overrides.consumedAt ?? null,
-    };
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-17T12:00:00Z'));
+  });
+  afterEach(() => jest.useRealTimers());
 
-    const payments = new Map<string, Record<string, unknown>>();
-    const history: Array<Record<string, unknown>> = [];
-    const retries: Array<Record<string, unknown>> = [];
-    const audits: Array<Record<string, unknown>> = [];
-    const outboxEvents: Array<Record<string, unknown>> = [];
-    const commissions: Array<Record<string, unknown>> = [];
-    const refundRecords: Array<Record<string, unknown>> = [];
-    const idempotencyRows = new Map<string, Record<string, unknown>>();
-    const sagas = new Map<string, Record<string, unknown>>();
+  it('S3-PAY-03 - commits payment, history, audit, outbox, quote consumption and idempotency together', async () => {
+    const context = await arrange();
 
-    const paymentRepo = {
-      findByRef: jest.fn(async (ref: string) => payments.get(ref) ?? null),
-      save: jest.fn(async (p: Record<string, unknown>) => {
-        payments.set(String(p.paymentRef), p);
-        return p;
-      }),
-    };
-    const catalog = {
-      getService: jest.fn(async () => ({
-        billerId: BILLER_ID,
-        billerCode: overrides.settlementCycle === 'BATCH' ? 'NETCO' : 'ELECTROCO',
-        billerEnabled: true,
-        settlementCycle: overrides.settlementCycle ?? 'REAL_TIME',
-        serviceId: SERVICE_ID,
-        serviceEnabled: true,
-        inputFields: [
-          {
-            fieldName: 'meterNumber',
-            dataType: 'STRING',
-            required: true,
-            validationRegex: '^M-[0-9]+$',
-            displayOrder: 1,
-          },
-        ],
-      })),
-    };
-    const integration = {
-      pay: jest.fn(
-        async () =>
-          overrides.payOutcome ?? {
-            outcome: 'SUCCESS',
-            externalReference: 'ELC-EXT-1',
-          },
-      ),
-    };
-    const feeRules = {
-      findById: jest.fn(async () => rule),
-    };
-    const promotions = {};
-    const quotes = {
-      findById: jest.fn(async (id: string) => (id === QUOTE_ID ? quoteRecord : null)),
-      consume: jest.fn(async (id: string, at: Date) => {
-        if (quoteRecord.consumedAt) return false;
-        quoteRecord.consumedAt = at;
-        return true;
-      }),
-    };
-    const ledger = {
-      getWalletContext: jest.fn(async () => ({
-        customerId: CUSTOMER_ID,
-        walletId: WALLET_ID,
-        verificationTier: 'BASIC',
-        accountStatus: 'ACTIVE',
-        walletStatus: 'ACTIVE',
-      })),
-      placeHold: jest.fn(async () => {
-        if (overrides.insufficientFunds) {
-          throw new UnprocessableEntityException({
-            code: 'INSUFFICIENT_FUNDS',
-            message: 'Insufficient available balance.',
-          });
-        }
-        return {
-          holdId: 'hold-1',
-          walletId: WALLET_ID,
-          ledgerTransactionId: 'lt-hold-1',
-        };
-      }),
-      settleHold: jest.fn(async () => ({
-        settlementId: 'settle-1',
-        ledgerTransactionId: 'lt-settle-1',
-      })),
-      releaseHold: jest.fn(async () => ({
-        releaseId: 'release-1',
-        ledgerTransactionId: 'lt-release-1',
-      })),
-    };
-    const fraud = {
-      reserveAllowance: jest.fn(async () =>
-        overrides.limitAllowed === false
-          ? {
-              allowed: false,
-              code: 'PAYMENT_LIMIT_EXCEEDED',
-              reason: 'Daily limit exceeded',
-              businessDate: '2026-12-18',
-            }
-          : { allowed: true, businessDate: '2026-12-18', limitRuleId: 'lr-1' },
-      ),
-      releaseAllowance: jest.fn(async () => undefined),
-    };
-    const manualBlock = {
-      isBlocked: jest.fn(async () => Boolean(overrides.manualBlocked)),
-    };
-    const velocityBlock = {
-      isBlocked: jest.fn(async () => Boolean(overrides.velocityBlocked)),
-    };
+    const view = await pay(context);
 
-    const txContext = {
-      claimIdempotency: jest.fn(async (input: Record<string, unknown>) => {
-        const k = `${input.actorType}|${input.actorId}|${input.endpoint}|${input.idempotencyKey}`;
-        const existing = idempotencyRows.get(k);
-        if (!existing) {
-          const row = {
-            ...input,
-            status: 'IN_FLIGHT',
-            responseStatus: null,
-            responseSnapshot: null,
-            completedAt: null,
-          };
-          idempotencyRows.set(k, row);
-          return { record: row, claimed: true, payloadHashMatches: true };
-        }
-        return {
-          record: existing,
-          claimed: false,
-          payloadHashMatches: existing.payloadHash === input.payloadHash,
-        };
-      }),
-      completeIdempotency: jest.fn(async (input: Record<string, unknown>) => {
-        const k = `${input.actorType}|${input.actorId}|${input.endpoint}|${input.idempotencyKey}`;
-        const existing = idempotencyRows.get(k);
-        if (existing) {
-          Object.assign(existing, {
-            status: 'COMPLETED',
-            responseStatus: input.responseStatus,
-            responseSnapshot: input.responseSnapshot,
-            paymentRef: input.paymentRef ?? existing.paymentRef,
-            completedAt: input.completedAt,
-          });
-        }
-      }),
-      consumeQuote: quotes.consume,
-      createPayment: jest.fn(async (p: Record<string, unknown>) => {
-        payments.set(String(p.paymentRef), p);
-        return p;
-      }),
-      transitionPayment: jest.fn(async (input: Record<string, unknown>) => {
-        const existing = payments.get(String(input.paymentRef));
-        if (
-          !existing ||
-          existing.state !== input.expectedState ||
-          existing.stateVersion !== input.expectedStateVersion
-        ) {
-          throw new ConflictException({
-            code: 'STATE_CONFLICT',
-            message: 'Concurrent state change',
-          });
-        }
-        const updated = {
-          ...existing,
-          state: input.toState,
-          stateVersion: Number(existing.stateVersion) + 1,
-          rejectionReason: input.rejectionReason ?? existing.rejectionReason ?? null,
-          completedAt: input.completedAt ?? existing.completedAt ?? null,
-          refundDeadline: input.refundDeadline ?? existing.refundDeadline ?? null,
-          updatedAt: input.occurredAt,
-        };
-        payments.set(String(input.paymentRef), updated);
-        return updated;
-      }),
-      appendHistory: jest.fn(async (h: Record<string, unknown>) => {
-        history.push(h);
-        return h;
-      }),
-      scheduleRetry: jest.fn(async (r: Record<string, unknown>) => {
-        retries.push(r);
-        return r;
-      }),
-      createRefundRecord: jest.fn(async (rr: Record<string, unknown>) => {
-        refundRecords.push(rr);
-        return rr;
-      }),
-      createCommission: jest.fn(async (c: Record<string, unknown>) => {
-        commissions.push(c);
-        return c;
-      }),
-      appendAudit: jest.fn(async (a: Record<string, unknown>) => {
-        audits.push(a);
-        return a;
-      }),
-      appendOutbox: jest.fn(async (o: Record<string, unknown>) => {
-        outboxEvents.push(o);
-        return o;
-      }),
-    };
-
-    const sagaRepo = {
-      start: jest.fn(
-        async (
-          sagaType: string,
-          paymentRef: string,
-          steps: Array<{ step: string; compensation?: string }>,
-        ) => {
-          const key = `${sagaType}:${paymentRef}`;
-          let s = sagas.get(key);
-          if (!s) {
-            s = {
-              sagaId: `saga-${sagas.size + 1}`,
-              sagaType,
-              paymentRef,
-              status: 'STARTED',
-              steps: steps.map((st) => ({ step: st.step, status: 'PENDING' })),
-            };
-            sagas.set(key, s);
-          }
-          return s;
-        },
-      ),
-      find: jest.fn(
-        async (sagaType: string, paymentRef: string) =>
-          sagas.get(`${sagaType}:${paymentRef}`) ?? null,
-      ),
-      setStatus: jest.fn(async (sagaId: string, status: string) => {
-        for (const s of sagas.values()) {
-          if (s.sagaId === sagaId) s.status = status;
-        }
-      }),
-      startStep: jest.fn(async () => undefined),
-      completeStep: jest.fn(async () => undefined),
-      failStep: jest.fn(async () => undefined),
-      completeCompensation: jest.fn(async () => undefined),
-    };
-
-    const service = new PaymentsService(
-      paymentRepo as never,
-      catalog as never,
-      integration as never,
-      feeRules as never,
-      promotions as never,
-      quotes as never,
-      quoteFactory,
-      createTestPayBillRuntime({
-        tx: txContext as never,
-        catalog: catalog as never,
-        integration: integration as never,
-        feeRules: feeRules as never,
-        quotes: quotes as never,
-        ledger: ledger as never,
-        fraud: fraud as never,
-        manualBlock: manualBlock as never,
-        velocityBlock: velocityBlock as never,
-        commissionCalculator,
-        sagaRepo: sagaRepo as never,
-      }),
-    );
-
-    return {
-      service,
-      payments,
-      history,
-      retries,
-      audits,
-      outboxEvents,
-      commissions,
-      refundRecords,
-      ledger,
-      fraud,
-      integration,
-      velocityBlock,
-    };
-  };
-
-  it('S3-PAY-03 - completes a live biller payment (T1->T2->T4->T5) and writes history, audit, and outbox', async () => {
-    const h = makeHarness();
-
-    const result = await h.service.payBill(
-      { quoteId: QUOTE_ID, billerFields: fields },
-      'idem-pay-0001',
-      { actorId: CUSTOMER_ID, actorType: 'CUSTOMER' },
-    );
-
-    expect(result).toMatchObject({
-      customerId: CUSTOMER_ID,
-      agentId: null,
-      walletId: WALLET_ID,
-      billerId: BILLER_ID,
-      serviceId: SERVICE_ID,
-      amountEgp: '350.00',
-      feeEgp: '2.50',
-      totalEgp: '352.50',
-      state: 'COMPLETED',
-    });
-    expect(result.paymentRef).toMatch(/^PL-/);
-    expect(result.refundDeadline).toBeTruthy();
-    expect(h.ledger.placeHold).toHaveBeenCalledTimes(1);
-    expect(h.ledger.settleHold).toHaveBeenCalledTimes(1);
-    expect(h.history.map((x) => `${x.fromState}->${x.toState}`)).toEqual([
-      'null->INITIATED',
-      'INITIATED->FUNDSHELD',
-      'FUNDSHELD->SENTTOBILLER',
-      'SENTTOBILLER->COMPLETED',
+    expect(view.state).toBe('COMPLETED');
+    const payment = paymentOf(context);
+    expect(payment).toMatchObject({ state: 'COMPLETED', stateVersion: 3 });
+    expect(context.s3.history.rows.map((row) => row.toState)).toEqual([
+      'INITIATED',
+      'FUNDSHELD',
+      'SENTTOBILLER',
+      'COMPLETED',
     ]);
-    expect(h.outboxEvents.some((e) => e.eventType === 'payment.completed')).toBe(true);
-    expect(h.outboxEvents.some((e) => e.aggregateType === 'PaymentResult')).toBe(true);
-    expect(h.audits.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it('S3-PAY-03 - accrues 40% agent commission on completed agent-assisted payment', async () => {
-    const h = makeHarness();
-
-    const result = await h.service.payBill(
-      { quoteId: QUOTE_ID, billerFields: fields, customerId: CUSTOMER_ID },
-      'idem-pay-agent-1',
-      { actorId: AGENT_ID, actorType: 'AGENT' },
-    );
-
-    expect(result.state).toBe('COMPLETED');
-    expect(result.agentId).toBe(AGENT_ID);
-    expect(h.ledger.settleHold).toHaveBeenCalledWith(
-      expect.objectContaining({ commissionEgp: '1.00' }),
-    );
-    expect(h.commissions).toHaveLength(1);
-    expect(h.commissions[0]).toMatchObject({
-      agentId: AGENT_ID,
-      baseFeeEgp: '2.50',
-      rateBps: 4000,
-      amountEgp: '1.00',
-      status: 'ACCRUED',
+    expect(context.s3.audit.entries.map((entry) => entry.action)).toEqual([
+      'PAYMENT_INITIATED',
+      'PAYMENT_FUNDS_HELD',
+      'PAYMENT_DISPATCHED',
+      'PAYMENT_COMPLETED',
+    ]);
+    expect(context.s3.outbox.events.map((event) => event.eventType)).toEqual([
+      'payment.initiated',
+      'payment.funds_held',
+      'payment.sent_to_biller',
+      'payment.completed',
+      'payment.analytics.recorded',
+    ]);
+    expect(context.quote.consumedAt).toBeInstanceOf(Date);
+    const record = [...context.s3.idempotencyRows.rows.values()][0];
+    expect(record).toMatchObject({
+      status: 'COMPLETED',
+      responseStatus: 201,
+      paymentRef: view.paymentRef,
     });
   });
 
-  it('Hard Case 1 - replays stored response on duplicate Idempotency-Key without a second debit or biller call', async () => {
-    const h = makeHarness();
+  it('S3-PAY-03 - an expired quote is 422 QUOTE_EXPIRED and writes no hold', async () => {
+    const context = await arrange({ expiresInMs: 0 });
 
-    const first = await h.service.payBill(
-      { quoteId: QUOTE_ID, billerFields: fields },
-      'idem-pay-dup-1',
-      { actorId: CUSTOMER_ID, actorType: 'CUSTOMER' },
+    await expect(errorCode(pay(context))).resolves.toBe('QUOTE_EXPIRED');
+    expect(context.s3.payments.rows.size).toBe(0);
+    expect(context.s3.ledger.holdCount).toBe(0);
+  });
+
+  it('S3-PAY-03 - the quote boundary at expires_at is expired', async () => {
+    const context = await arrange({ expiresInMs: 1 });
+    jest.setSystemTime(new Date('2026-12-17T12:00:00.001Z'));
+
+    await expect(errorCode(pay(context))).resolves.toBe('QUOTE_EXPIRED');
+  });
+
+  it('S3-PAY-03 - a consumed quote without a payment is 409 STATE_CONFLICT', async () => {
+    const context = await arrange();
+    context.quote.consumedAt = new Date();
+
+    await expect(errorCode(pay(context))).resolves.toBe('STATE_CONFLICT');
+    expect(context.s3.ledger.holdCount).toBe(0);
+    // A 409 may belong to another in-flight request with the same key; it must
+    // not complete the shared record with the loser's error.
+    const record = [...context.s3.idempotencyRows.rows.values()][0];
+    expect(record).toMatchObject({ status: 'IN_FLIGHT', responseStatus: null });
+  });
+
+  it('S3-PAY-03 - a consumed quote of another actor is never resumed', async () => {
+    const context = await arrange();
+    await pay(context);
+
+    const other = actor({ actorId: uuid(9), actorType: 'CUSTOMER' });
+    await expect(
+      context.s3.service.payBill(context.request, 'key-other-123', other),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'FORBIDDEN' }),
+    });
+  });
+
+  it('S3-PAY-03 - a retry after a lost T5 commit settles the stored step and completes', async () => {
+    const context = await arrange();
+    const paymentRef = 'PL-RECOVER-1';
+    await context.s3.payments.create({
+      paymentRef,
+      customerId: CUSTOMER,
+      walletId: uuid(20),
+      billerId: BILLER,
+      serviceId: SERVICE,
+      quoteId: context.quote.quoteId,
+      amountEgp: '100.00',
+      feeEgp: '2.50',
+      totalEgp: '102.50',
+      currency: 'EGP',
+      state: 'SENTTOBILLER',
+      stateVersion: 2,
+      actorType: 'CUSTOMER',
+      actorId: CUSTOMER,
+    });
+    context.quote.consumedAt = new Date();
+
+    const settle = await context.s3.sagas.start('payment_settle', paymentRef, [
+      { step: 'settle_funds', compensation: 'reverse_settle' },
+    ]);
+    await context.s3.sagas.setStatus(settle.sagaId, 'COMPLETED');
+
+    const claim = await context.s3.idempotency.claim({
+      actorType: context.principal.actorType,
+      actorId: context.principal.actorId,
+      endpoint: 'POST /payments',
+      key: KEY,
+      hash: payloadHash({
+        actorType: context.principal.actorType,
+        actorId: context.principal.actorId,
+        endpoint: 'POST /payments',
+        quoteId: context.request.quoteId,
+        billerFields: context.request.billerFields,
+      }),
+      now: context.now,
+      retentionUntil: new Date('2033-01-01'),
+    });
+    if (claim.kind !== 'PROCEED') throw new Error('expected a claim');
+    await context.s3.idempotency.attachPayment(claim.record, paymentRef);
+
+    const view = await pay(context);
+
+    expect(view.state).toBe('COMPLETED');
+    expect(context.s3.ledger.settleCount).toBe(0);
+    expect([...context.s3.payments.rows.values()][0]).toMatchObject({
+      paymentRef,
+      state: 'COMPLETED',
+      stateVersion: 3,
+    });
+  });
+
+  it('S3-PAY-03 - an agent payment requires customerId', async () => {
+    const context = await arrange({ actorType: 'AGENT' });
+    const { customerId: _ignored, ...withoutCustomer } = context.request;
+
+    await expect(errorCode(pay(context, withoutCustomer))).resolves.toBe('VALIDATION_ERROR');
+    expect(context.s3.payments.rows.size).toBe(0);
+  });
+
+  it('S3-PAY-03 - a customerId supplied by a customer is ignored', async () => {
+    const context = await arrange();
+    const view = await pay(context, { ...context.request, customerId: uuid(99) });
+
+    expect(view.customerId).toBe(CUSTOMER);
+    expect(paymentOf(context).customerId).toBe(CUSTOMER);
+  });
+
+  it('S3-PAY-03 - a quote owned by another actor is 403', async () => {
+    const context = await arrange({ ownerId: uuid(88) });
+
+    await expect(errorCode(pay(context))).resolves.toBe('FORBIDDEN');
+    expect(context.s3.ledger.holdCount).toBe(0);
+  });
+
+  it('S3-PAY-03 - mismatched biller fields are 422 QUOTE_MISMATCH before hold', async () => {
+    const context = await arrange();
+
+    await expect(
+      errorCode(
+        pay(context, {
+          ...context.request,
+          billerFields: [{ fieldName: 'meter', value: 'OTHER' }],
+        }),
+      ),
+    ).resolves.toBe('QUOTE_MISMATCH');
+    expect(context.s3.ledger.holdCount).toBe(0);
+    expect(context.s3.payments.rows.size).toBe(0);
+  });
+
+  it.each(['4.99', '10000.01'])(
+    'S3-PAY-03 - a bill amount of %s is rejected before the hold',
+    async (amount) => {
+      const context = await arrange({ amountEgp: amount, feeEgp: '1.00' });
+
+      await expect(errorCode(pay(context))).resolves.toBe('AMOUNT_OUT_OF_RANGE');
+      expect(context.s3.ledger.holdCount).toBe(0);
+      expect(context.s3.payments.rows.size).toBe(0);
+    },
+  );
+
+  it('S3-PAY-03 - a manual block rejects with ACCOUNT_BLOCKED and moves no funds', async () => {
+    const context = await arrange();
+    context.s3.manual.blocked = true;
+
+    await expect(errorCode(pay(context))).resolves.toBe('ACCOUNT_BLOCKED');
+    expect(context.s3.ledger.holdCount).toBe(0);
+    expect(paymentOf(context).state).toBe('REJECTED');
+  });
+
+  it('S3-PAY-03 - a ledger outage returns 503 S2_UNAVAILABLE and does not reject the payment', async () => {
+    const context = await arrange();
+    context.s3.ledger.timeoutHoldBeforeCommit = true;
+
+    await expect(pay(context)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'S2_UNAVAILABLE' }),
+    });
+    const payment = paymentOf(context);
+    expect(payment.state).toBe('INITIATED');
+    expect((await context.s3.sagas.find('payment_hold', payment.paymentRef))?.status).toBe(
+      'UNKNOWN',
     );
-    const second = await h.service.payBill(
-      { quoteId: QUOTE_ID, billerFields: fields },
-      'idem-pay-dup-1',
-      { actorId: CUSTOMER_ID, actorType: 'CUSTOMER' },
+  });
+
+  it('S3-PAY-03 - a velocity block rejects with ACCOUNT_BLOCKED', async () => {
+    const context = await arrange();
+    context.s3.velocity.blocked = true;
+
+    await expect(errorCode(pay(context))).resolves.toBe('ACCOUNT_BLOCKED');
+    expect(context.s3.ledger.holdCount).toBe(0);
+  });
+
+  it('S3-PAY-03 - a fraud decision rejects with its reason code', async () => {
+    const context = await arrange();
+    context.s3.fraud.decision = {
+      allowed: false,
+      reasonCode: 'PAYMENT_LIMIT_EXCEEDED',
+      reason: 'daily allowance exceeded',
+    };
+
+    await expect(errorCode(pay(context))).resolves.toBe('PAYMENT_LIMIT_EXCEEDED');
+    expect(context.s3.ledger.holdCount).toBe(0);
+  });
+
+  it('S3-PAY-03 - a rejection commits Rejected with history, audit and outbox and no ledger line', async () => {
+    const context = await arrange();
+    context.s3.manual.blocked = true;
+
+    await errorCode(pay(context));
+
+    expect(paymentOf(context).state).toBe('REJECTED');
+    expect(context.s3.history.rows.map((row) => row.toState)).toEqual(['INITIATED', 'REJECTED']);
+    expect(context.s3.audit.entries.map((entry) => entry.action)).toContain('PAYMENT_REJECTED');
+    expect(context.s3.outbox.events.map((event) => event.eventType)).toContain('payment.rejected');
+    expect(context.s3.ledger.holdCount).toBe(0);
+  });
+
+  it('S3-PAY-03 - holds the quoted total before the biller call', async () => {
+    const context = await arrange();
+    await pay(context);
+
+    expect(context.trace.indexOf('ledger:hold')).toBeGreaterThanOrEqual(0);
+    expect(context.trace.indexOf('ledger:hold')).toBeLessThan(context.trace.indexOf('biller:pay'));
+  });
+
+  it('S3-PAY-03 - an insufficient-funds refusal rejects the payment', async () => {
+    const context = await arrange();
+    context.s3.ledger.refuseHold = true;
+
+    await expect(errorCode(pay(context))).resolves.toBe('INSUFFICIENT_FUNDS');
+    expect(paymentOf(context).state).toBe('REJECTED');
+  });
+
+  it('S3-PAY-03 - a failed hold runs no release when nothing was held', async () => {
+    const context = await arrange();
+    context.s3.ledger.refuseHold = true;
+
+    await errorCode(pay(context));
+    expect(context.s3.ledger.releaseCount).toBe(0);
+  });
+
+  it('S3-PAY-03 - a timeout reads the step and adopts a committed hold', async () => {
+    const context = await arrange();
+    context.s3.ledger.timeoutHoldAfterCommit = true;
+
+    const view = await pay(context);
+
+    expect(view.state).toBe('COMPLETED');
+    expect(context.s3.ledger.holdCount).toBe(1);
+  });
+
+  it('S3-PAY-03 - a timeout with no committed hold keeps saga UNKNOWN and returns 503', async () => {
+    const context = await arrange();
+    context.s3.ledger.timeoutHoldBeforeCommit = true;
+
+    await expect(pay(context)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'S2_UNAVAILABLE' }),
+    });
+    expect(paymentOf(context).state).toBe('INITIATED');
+  });
+
+  it('S3-PAY-03 - an explicit refusal releases the hold then fails', async () => {
+    const context = await arrange();
+    context.s3.biller.paymentResult = { outcome: 'REFUSED', code: 'DECLINED' };
+
+    const view = await pay(context);
+
+    expect(view.state).toBe('FAILED');
+    expect(context.s3.ledger.releaseCount).toBe(1);
+    expect(context.s3.refunds.rows).toHaveLength(1);
+    expect(context.s3.refunds.rows[0]).toMatchObject({ refundType: 'HOLD_RELEASE' });
+  });
+
+  it('S3-PAY-03 - a live timeout becomes Unknown and keeps the hold', async () => {
+    const context = await arrange();
+    context.s3.biller.payError = new BillerIntegrationError('TIMEOUT', 'no answer');
+
+    const view = await pay(context);
+
+    expect(view.state).toBe('UNKNOWN');
+    expect(context.s3.ledger.holdCount).toBe(1);
+    expect(context.s3.ledger.releaseCount).toBe(0);
+    expect(context.s3.retries.rows).toEqual([
+      expect.objectContaining({ retryKind: 'TIMEOUT_REQUERY', status: 'PENDING' }),
+    ]);
+  });
+
+  it('S3-PAY-03 - a NetCo payment becomes PendingBatch and keeps the hold', async () => {
+    const context = await arrange();
+    context.s3.catalog.services.get(SERVICE)!.batchOnly = true;
+
+    const view = await pay(context);
+
+    expect(view.state).toBe('PENDINGBATCH');
+    expect(context.s3.ledger.holdCount).toBe(1);
+    expect(context.s3.ledger.releaseCount).toBe(0);
+    expect(context.s3.retries.rows).toEqual([
+      expect.objectContaining({ retryKind: 'BATCH_RESULT' }),
+    ]);
+  });
+
+  it('S3-PAY-03 - a settle failure leaves the payment SentToBiller, never Completed', async () => {
+    const context = await arrange();
+    context.s3.ledger.refuseSettle = true;
+
+    await expect(pay(context)).rejects.toThrow();
+    expect(paymentOf(context).state).toBe('SENTTOBILLER');
+  });
+
+  it('S3-PAY-03 - a release failure leaves the payment SentToBiller, never Failed', async () => {
+    const context = await arrange();
+    context.s3.biller.paymentResult = { outcome: 'REFUSED' };
+    context.s3.ledger.refuseRelease = true;
+
+    const view = await pay(context);
+
+    expect(view.state).toBe('SENTTOBILLER');
+    expect(paymentOf(context).state).toBe('SENTTOBILLER');
+  });
+
+  it('S3-PAY-03 - a dispatch abort before send follows T19', async () => {
+    const context = await arrange();
+    context.s3.biller.dispatchableError = new BillerIntegrationError(
+      'NOT_DISPATCHED',
+      'breaker open',
     );
+
+    const view = await pay(context);
+
+    expect(view.state).toBe('FAILED');
+    expect(context.s3.ledger.releaseCount).toBe(1);
+    expect(context.s3.refunds.rows[0]).toMatchObject({ refundType: 'HOLD_RELEASE' });
+    expect(context.s3.biller.payCalls).toEqual([]);
+  });
+
+  it('S3-PAY-03 - a retry with the same key returns the stored 201 body and holds once', async () => {
+    const context = await arrange();
+    const first = await pay(context);
+    const second = await pay(context);
 
     expect(second).toEqual(first);
-    expect(h.ledger.placeHold).toHaveBeenCalledTimes(1);
-    expect(h.ledger.settleHold).toHaveBeenCalledTimes(1);
-    expect(h.integration.pay).toHaveBeenCalledTimes(1);
-    expect(h.velocityBlock.isBlocked).toHaveBeenCalledTimes(1);
+    expect(context.s3.ledger.holdCount).toBe(1);
+    expect(context.s3.payments.rows.size).toBe(1);
   });
 
-  it('S3-PAY-03 - rejects reused Idempotency-Key with a different payload with 409 Conflict', async () => {
-    const h = makeHarness();
-
-    await h.service.payBill({ quoteId: QUOTE_ID, billerFields: fields }, 'idem-pay-reuse-1', {
-      actorId: CUSTOMER_ID,
-      actorType: 'CUSTOMER',
-    });
+  it('S3-PAY-03 - a retry with a different payload returns 409 IDEMPOTENCY_KEY_REUSED', async () => {
+    const context = await arrange();
+    await pay(context);
 
     await expect(
-      h.service.payBill(
-        { quoteId: QUOTE_ID, billerFields: [{ fieldName: 'meterNumber', value: 'M-999' }] },
-        'idem-pay-reuse-1',
-        { actorId: CUSTOMER_ID, actorType: 'CUSTOMER' },
+      errorCode(
+        context.s3.service.payBill(
+          { ...context.request, billerFields: [{ fieldName: 'meter', value: 'OTHER' }] },
+          KEY,
+          context.principal,
+        ),
       ),
-    ).rejects.toBeInstanceOf(ConflictException);
+    ).resolves.toBe('IDEMPOTENCY_KEY_REUSED');
+    expect(context.s3.ledger.holdCount).toBe(1);
   });
 
-  it('S3-PAY-03 - rejects missing Idempotency-Key with 400 BadRequest and non-customer/agent with 403 Forbidden', async () => {
-    const h = makeHarness();
-    await expect(
-      h.service.payBill({ quoteId: QUOTE_ID, billerFields: fields }, undefined, {
-        actorId: CUSTOMER_ID,
-        actorType: 'CUSTOMER',
-      }),
-    ).rejects.toBeInstanceOf(BadRequestException);
+  it('S3-PAY-03 - an agent payment accrues 40% of the fee as commission', async () => {
+    const context = await arrange({ actorType: 'AGENT' });
 
-    await expect(
-      h.service.payBill({ quoteId: QUOTE_ID, billerFields: fields }, 'idem-pay-staff', {
-        actorId: CUSTOMER_ID,
-        actorType: 'STAFF',
-      }),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-  });
+    await pay(context);
 
-  it('S3-PAY-03 - rejects expired quote (T3 -> REJECTED) before placing any hold', async () => {
-    const h = makeHarness({ expiresAt: new Date(Date.now() - 1000) });
-
-    await expect(
-      h.service.payBill({ quoteId: QUOTE_ID, billerFields: fields }, 'idem-pay-exp', {
-        actorId: CUSTOMER_ID,
-        actorType: 'CUSTOMER',
-      }),
-    ).rejects.toBeInstanceOf(UnprocessableEntityException);
-
-    expect(h.ledger.placeHold).not.toHaveBeenCalled();
-    expect([...h.payments.values()][0].state).toBe('REJECTED');
-  });
-
-  it('S3-PAY-03 - rejects blocked or velocity-blocked customer (T3 -> REJECTED) before hold', async () => {
-    const h1 = makeHarness({ manualBlocked: true });
-    await expect(
-      h1.service.payBill({ quoteId: QUOTE_ID, billerFields: fields }, 'idem-pay-blk', {
-        actorId: CUSTOMER_ID,
-        actorType: 'CUSTOMER',
-      }),
-    ).rejects.toBeInstanceOf(UnprocessableEntityException);
-    expect(h1.ledger.placeHold).not.toHaveBeenCalled();
-
-    const h2 = makeHarness({ velocityBlocked: true });
-    await expect(
-      h2.service.payBill({ quoteId: QUOTE_ID, billerFields: fields }, 'idem-pay-vel', {
-        actorId: CUSTOMER_ID,
-        actorType: 'CUSTOMER',
-      }),
-    ).rejects.toBeInstanceOf(UnprocessableEntityException);
-    expect(h2.ledger.placeHold).not.toHaveBeenCalled();
-  });
-
-  it('S3-PAY-03 - releases S4 daily allowance when S2 hold fails for INSUFFICIENT_FUNDS', async () => {
-    const h = makeHarness({ insufficientFunds: true });
-
-    await expect(
-      h.service.payBill({ quoteId: QUOTE_ID, billerFields: fields }, 'idem-pay-insuff', {
-        actorId: CUSTOMER_ID,
-        actorType: 'CUSTOMER',
-      }),
-    ).rejects.toBeInstanceOf(UnprocessableEntityException);
-
-    expect(h.fraud.reserveAllowance).toHaveBeenCalledTimes(1);
-    expect(h.fraud.releaseAllowance).toHaveBeenCalledTimes(1);
-    expect([...h.payments.values()][0].state).toBe('REJECTED');
-  });
-
-  it('Hard Case 3 - releases hold, creates HOLD_RELEASE RefundRecord, and returns FAILED on biller refusal (T6)', async () => {
-    const h = makeHarness({
-      payOutcome: { outcome: 'REFUSAL', reason: 'AMOUNT_MISMATCH' },
+    expect(context.s3.commissions.rows).toHaveLength(1);
+    expect(context.s3.commissions.rows[0]).toMatchObject({
+      agentId: AGENT,
+      status: 'ACCRUED',
+      rateBps: 4000,
     });
+    expect(context.s3.commissions.rows[0].amountEgp.toFixed(2)).toBe('1.00');
+  });
 
-    const result = await h.service.payBill(
-      { quoteId: QUOTE_ID, billerFields: fields },
-      'idem-pay-refuse',
-      { actorId: CUSTOMER_ID, actorType: 'CUSTOMER' },
-    );
+  const analytics = (context: Awaited<ReturnType<typeof arrange>>) =>
+    context.s3.outbox.events.filter((event) => event.eventType === 'payment.analytics.recorded');
 
-    expect(result.state).toBe('FAILED');
-    expect(result.rejectionReason).toBe('AMOUNT_MISMATCH');
-    expect(h.ledger.releaseHold).toHaveBeenCalledTimes(1);
-    expect(h.fraud.releaseAllowance).toHaveBeenCalledTimes(1);
-    expect(h.refundRecords).toHaveLength(1);
-    expect(h.refundRecords[0]).toMatchObject({
-      refundType: 'HOLD_RELEASE',
-      principalEgp: '350.00',
-      feeEgp: '2.50',
-      status: 'POSTED',
+  it('#74 - a completed payment writes payment.analytics.recorded after payment.completed', async () => {
+    const context = await arrange();
+
+    await pay(context);
+
+    const types = context.s3.outbox.events.map((event) => event.eventType);
+    expect(types.slice(-2)).toEqual(['payment.completed', 'payment.analytics.recorded']);
+    expect(analytics(context)).toEqual([
+      expect.objectContaining({
+        aggregateType: 'PaymentAnalytics',
+        aggregateId: paymentOf(context).paymentRef,
+        payload: expect.objectContaining({
+          state: 'COMPLETED',
+          paymentCount: 1,
+          paymentAmountEgp: '100.00',
+          feeEgp: '2.50',
+          commissionEgp: '0.00',
+        }),
+      }),
+    ]);
+  });
+
+  it('#74 - an agent payment snapshot carries the accrued commission', async () => {
+    const context = await arrange({ actorType: 'AGENT' });
+
+    await pay(context);
+
+    expect(analytics(context)[0].payload).toMatchObject({
+      state: 'COMPLETED',
+      commissionEgp: '1.00',
     });
   });
 
-  it('Hard Case 2 - keeps hold and schedules 1-min requery on live biller timeout (T7 -> UNKNOWN)', async () => {
-    const h = makeHarness({
-      payOutcome: { outcome: 'TIMEOUT', reason: 'ElectroCo 12s timeout' },
-    });
+  it('#74 - a rejected payment writes one analytics row', async () => {
+    const context = await arrange();
+    context.s3.manual.blocked = true;
 
-    const result = await h.service.payBill(
-      { quoteId: QUOTE_ID, billerFields: fields },
-      'idem-pay-timeout',
-      { actorId: CUSTOMER_ID, actorType: 'CUSTOMER' },
-    );
+    await errorCode(pay(context));
 
-    expect(result.state).toBe('UNKNOWN');
-    expect(result.nextAction).toBeTruthy();
-    expect(h.ledger.releaseHold).not.toHaveBeenCalled();
-    expect(h.ledger.settleHold).not.toHaveBeenCalled();
-    expect(h.retries).toHaveLength(1);
-    expect(h.retries[0]).toMatchObject({
-      retryKind: 'TIMEOUT_REQUERY',
-      attemptNo: 1,
-      maxAttempts: 3,
-      status: 'PENDING',
-    });
+    expect(analytics(context)).toEqual([
+      expect.objectContaining({
+        aggregateId: paymentOf(context).paymentRef,
+        payload: expect.objectContaining({ state: 'REJECTED', commissionEgp: '0.00' }),
+      }),
+    ]);
   });
 
-  it('S3-PAY-03 - stays SENTTOBILLER when TopUpNet accepts async submission', async () => {
-    const h = makeHarness({
-      payOutcome: { outcome: 'ACCEPTED', externalReference: 'TUN-1' },
-    });
+  it('#74 - a failed payment writes one analytics row', async () => {
+    const context = await arrange();
+    context.s3.biller.paymentResult = { outcome: 'REFUSED', code: 'DECLINED' };
 
-    const result = await h.service.payBill(
-      { quoteId: QUOTE_ID, billerFields: fields },
-      'idem-pay-topupnet',
-      { actorId: CUSTOMER_ID, actorType: 'CUSTOMER' },
-    );
+    await pay(context);
 
-    expect(result.state).toBe('SENTTOBILLER');
-    expect(h.ledger.releaseHold).not.toHaveBeenCalled();
-    expect(h.ledger.settleHold).not.toHaveBeenCalled();
+    expect(analytics(context)).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({ state: 'FAILED', commissionEgp: '0.00' }),
+      }),
+    ]);
   });
 
-  it('S3-PAY-03 - moves NetCo batch payments to PENDINGBATCH (T8) and keeps funds held', async () => {
-    const h = makeHarness({
-      settlementCycle: 'BATCH',
-      payOutcome: { outcome: 'ENQUEUED', externalReference: 'NETCO-1' },
-    });
+  it('#74 - UNKNOWN and PENDINGBATCH write no analytics row', async () => {
+    const unknown = await arrange();
+    unknown.s3.biller.payError = new BillerIntegrationError('TIMEOUT', 'no answer');
+    await pay(unknown);
+    expect(analytics(unknown)).toEqual([]);
 
-    const result = await h.service.payBill(
-      { quoteId: QUOTE_ID, billerFields: fields },
-      'idem-pay-netco',
-      { actorId: CUSTOMER_ID, actorType: 'CUSTOMER' },
-    );
-
-    expect(result.state).toBe('PENDINGBATCH');
-    expect(h.ledger.releaseHold).not.toHaveBeenCalled();
-    expect(h.ledger.settleHold).not.toHaveBeenCalled();
-    expect(h.retries).toHaveLength(1);
-    expect(h.retries[0]).toMatchObject({ retryKind: 'BATCH_RESULT', status: 'PENDING' });
+    const batch = await arrange();
+    batch.s3.catalog.services.get(SERVICE)!.batchOnly = true;
+    await pay(batch);
+    expect(analytics(batch)).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 generator client {
   provider      = "prisma-client-js"
-  binaryTargets = ["native", "debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+  binaryTargets = ["debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
 }
 
 datasource db {
@@ -216,6 +216,8 @@ model Payment {
   updatedAt       DateTime         @updatedAt @map("updated_at")
   completedAt     DateTime?        @map("completed_at")
   refundDeadline  DateTime?        @map("refund_deadline")
+  /// Full support evidence (up to 500 chars); history/audit keep a 255 prefix.
+  resolutionEvidence String? @map("resolution_evidence") @db.Text
 
   quote         Quote?        @relation(fields: [quoteId], references: [quoteId])
 

@@ -1,26 +1,21 @@
 import { Injectable } from '@nestjs/common';
-import { RoundingPolicy } from './rounding-policy.service';
+import { Money } from '@paylink/platform';
+import { FeeMath } from './fee-math';
 
-export const DEFAULT_AGENT_COMMISSION_RATE_BPS = 4000;
-
-export interface CommissionCalculationResult {
-  baseFeeEgp: string;
-  rateBps: number;
-  amountEgp: string;
-}
-
+/**
+ * Agent commission is 40% of the collected service fee, rounded half-up once.
+ * A zero-fee promotion therefore yields zero commission. The reversal is the
+ * same amount on a linked REVERSED row; it is never a second accrual.
+ */
 @Injectable()
 export class CommissionCalculator {
-  constructor(private readonly rounding: RoundingPolicy) {}
+  static readonly RATE_BPS = 4000;
 
-  calculate(
-    feeEgp: string,
-    rateBps = DEFAULT_AGENT_COMMISSION_RATE_BPS,
-  ): CommissionCalculationResult {
-    return {
-      baseFeeEgp: feeEgp,
-      rateBps,
-      amountEgp: this.rounding.multiplyBps(feeEgp, rateBps),
-    };
+  calculate(fee: Money, _agentId: string): Money {
+    return FeeMath.multiplyBps(fee, CommissionCalculator.RATE_BPS);
+  }
+
+  reverse(fee: Money, agentId: string): Money {
+    return this.calculate(fee, agentId);
   }
 }

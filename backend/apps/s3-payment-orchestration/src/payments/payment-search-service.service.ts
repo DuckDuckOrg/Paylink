@@ -1,148 +1,102 @@
-import { ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import type { Payment, PaymentStateHistory, RefundRequest } from '@prisma/client';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { authorizePaymentRead, ownerScope } from './domain/payment-access';
+import { decodePaymentCursor, encodePaymentCursor } from './domain/payment-cursor';
+import { toRefundRequestView, type PaymentDetail } from './domain/payment-detail';
+import { toPaymentStateHistoryView, type PaymentHistoryView } from './domain/payment-history-view';
+import type { PaymentPage } from './domain/payment-page';
+import { toPaymentView } from './domain/payment-view';
 import type { PaymentSearchQueryDto } from './dto/payments.dto';
-import type { PaymentSearchFilter } from './dto/payment-search.filter';
-import type { PaymentActor, PaymentView } from './pay-bill.service';
-import { toPaymentView } from './pay-bill.service';
-import { PaymentReadDependencies } from './payment-read.dependencies';
+import { PaymentClosedPolicy } from './payment-closed-policy.service';
+import type { ActorContext } from './ports/actor-context.port';
 import { PaymentRepository } from './repositories/payment.repository';
+import { PaymentStateHistoryRepository } from './repositories/payment-state-history.repository';
+import { RefundRecordRepository } from './repositories/refund-record.repository';
+import { RefundRequestRepository } from './repositories/refund-request.repository';
 
-export interface PaymentSearchView {
-  items: PaymentView[];
-  nextCursor: string | null;
-}
-
-export interface PaymentDetailView extends PaymentView {
-  closed: boolean;
-  refundRequest: RefundRequest | null;
-  history: PaymentStateHistory[];
-}
-
-export interface PaymentHistoryView {
-  paymentRef: string;
-  items: PaymentStateHistory[];
-}
-
-/** Owner-scoped read side of the payment API. */
+/** Read use-cases for payments: search, detail and state history. */
 @Injectable()
 export class PaymentSearchService {
   constructor(
-    private readonly repository: PaymentRepository,
-    @Optional() private readonly readDeps?: PaymentReadDependencies,
+    private readonly payments: PaymentRepository,
+    private readonly history: PaymentStateHistoryRepository,
+    private readonly refundRequests: RefundRequestRepository,
+    private readonly refundRecords: RefundRecordRepository,
+    private readonly closed: PaymentClosedPolicy,
   ) {}
 
-  async searchPayments(
-    query: PaymentSearchQueryDto,
-    actor: PaymentActor = {},
-  ): Promise<PaymentSearchView> {
-    const filter = this.scopeSearch(query, actor);
-    const rows = await this.repository.search(filter);
-    const limit = filter.limit ?? 50;
+  async search(query: PaymentSearchQueryDto, actor: ActorContext): Promise<PaymentPage> {
+    const from = query.from ? new Date(query.from) : undefined;
+    const to = query.to ? new Date(query.to) : undefined;
+    if (from && to && from.getTime() > to.getTime()) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: '`from` must not be after `to`.',
+      });
+    }
+
+    const limit = query.limit ?? 25;
+    const rows = await this.payments.search({
+      paymentRef: query.paymentRef,
+      customerId: query.customerId,
+      agentId: query.agentId,
+      billerId: query.billerId,
+      state: query.state,
+      from,
+      to,
+      after: query.cursor ? decodePaymentCursor(query.cursor) : undefined,
+      ownerActor: ownerScope(actor),
+      limit: limit + 1,
+    });
+
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
     return {
-      items: rows.map((row) => toPaymentView(row)),
-      nextCursor: rows.length === limit ? (rows[rows.length - 1]?.paymentRef ?? null) : null,
+      items: items.map(toPaymentView),
+      nextCursor:
+        rows.length > limit && last
+          ? encodePaymentCursor({ createdAt: last.createdAt, paymentRef: last.paymentRef })
+          : null,
     };
   }
 
-  async getPayment(paymentRef: string, actor: PaymentActor = {}): Promise<PaymentDetailView> {
-    const payment = await this.requirePayment(paymentRef);
-    this.assertCanView(payment, actor);
-    const [history, refundRequest] = await Promise.all([
-      this.readDeps ? this.readDeps.historyRepo.findByPayment(paymentRef) : Promise.resolve([]),
-      this.readDeps
-        ? this.readDeps.refundRequests.findLatestForPayment(paymentRef)
-        : Promise.resolve(null),
+  async getDetail(paymentRef: string, actor: ActorContext): Promise<PaymentDetail> {
+    const payment = await this.requirePayment(paymentRef, actor);
+    const [history, refundRequests, refundRecords] = await Promise.all([
+      this.history.findByPayment(paymentRef),
+      this.refundRequests.findByPayment(paymentRef),
+      this.refundRecords.findByPayment(paymentRef),
     ]);
+
+    const open = refundRequests.find((request) => request.status === 'REQUESTED') ?? null;
+    const refundRequest = open ?? refundRequests[0] ?? null;
+    const holdReleasePosted = refundRecords.some(
+      (record) => record.refundType === 'HOLD_RELEASE' && record.status === 'POSTED',
+    );
+
     return {
       ...toPaymentView(payment),
-      closed: this.readDeps ? this.readDeps.closedPolicy.isClosed(payment) : false,
-      refundRequest,
-      history,
+      closed: this.closed.isClosed(payment, new Date(), {
+        hasOpenRefundRequest: open !== null,
+        holdReleasePosted,
+      }),
+      refundRequest: refundRequest ? toRefundRequestView(refundRequest) : null,
+      history: history.map(toPaymentStateHistoryView),
     };
   }
 
-  async getPaymentHistory(
-    paymentRef: string,
-    actor: PaymentActor = {},
-  ): Promise<PaymentHistoryView> {
-    const payment = await this.requirePayment(paymentRef);
-    this.assertCanView(payment, actor);
-    const items = this.readDeps ? await this.readDeps.historyRepo.findByPayment(paymentRef) : [];
-    return { paymentRef, items };
+  async getHistory(paymentRef: string, actor: ActorContext): Promise<PaymentHistoryView> {
+    const payment = await this.requirePayment(paymentRef, actor);
+    const history = await this.history.findByPayment(payment.paymentRef);
+    return { paymentRef: payment.paymentRef, items: history.map(toPaymentStateHistoryView) };
   }
 
-  private async requirePayment(paymentRef: string): Promise<Payment> {
-    const payment = await this.repository.findByRef(paymentRef);
+  /** Missing is 404 before ownership is checked; an unreadable payment is 403. */
+  private async requirePayment(paymentRef: string, actor: ActorContext) {
+    const payment = await this.payments.findByRef(paymentRef);
     if (!payment) {
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'Payment not found.' });
     }
+    authorizePaymentRead(payment, actor);
     return payment;
-  }
-
-  private assertCanView(payment: Payment, actor: PaymentActor): void {
-    if (actor.actorType === 'STAFF') {
-      return;
-    }
-    if (actor.actorId) {
-      if (actor.actorType === 'CUSTOMER' && payment.customerId === actor.actorId) {
-        return;
-      }
-      if (actor.actorType === 'AGENT' && payment.agentId === actor.actorId) {
-        return;
-      }
-    }
-    throw new ForbiddenException({
-      code: 'FORBIDDEN',
-      message: 'Payment is not visible to this actor.',
-    });
-  }
-
-  private scopeSearch(query: PaymentSearchQueryDto, actor: PaymentActor): PaymentSearchFilter {
-    const base: PaymentSearchFilter = {
-      paymentRef: query.paymentRef,
-      billerId: query.billerId,
-      state: query.state,
-      from: query.from ? new Date(query.from) : undefined,
-      to: query.to ? new Date(query.to) : undefined,
-      cursor: query.cursor,
-      limit: query.limit,
-    };
-    if (actor.actorType === 'STAFF') {
-      return { ...base, customerId: query.customerId, agentId: query.agentId };
-    }
-    if (!actor.actorId) {
-      throw new ForbiddenException({
-        code: 'FORBIDDEN',
-        message: 'Authenticated actor context is required.',
-      });
-    }
-    if (actor.actorType === 'CUSTOMER') {
-      if (query.customerId && query.customerId !== actor.actorId) {
-        throw new ForbiddenException({
-          code: 'FORBIDDEN',
-          message: 'Customers may only search their own payments.',
-        });
-      }
-      if (query.agentId) {
-        throw new ForbiddenException({
-          code: 'FORBIDDEN',
-          message: 'Customers may not search by agent.',
-        });
-      }
-      return { ...base, customerId: actor.actorId };
-    }
-    if (actor.actorType === 'AGENT') {
-      if (query.agentId && query.agentId !== actor.actorId) {
-        throw new ForbiddenException({
-          code: 'FORBIDDEN',
-          message: 'Agents may only search their own payments.',
-        });
-      }
-      return { ...base, agentId: actor.actorId, customerId: query.customerId };
-    }
-    throw new ForbiddenException({
-      code: 'FORBIDDEN',
-      message: 'Unsupported actor type for payment search.',
-    });
   }
 }

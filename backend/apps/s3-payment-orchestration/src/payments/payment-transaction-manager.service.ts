@@ -1,335 +1,184 @@
 import { ConflictException, Injectable } from '@nestjs/common';
-import { withTransactionRetry } from '@paylink/platform';
-import { Prisma } from '@prisma/client';
-import type {
-  ActorType,
-  AgentCommission,
-  AuditRecord,
-  CommissionStatus,
-  IdempotencyRecord,
-  Payment,
-  PaymentActorType,
-  PaymentRetry,
-  PaymentState,
-  PaymentStateHistory,
-  RefundRecord,
-  RefundRecordStatus,
-  RefundRequest,
-  RefundRequestStatus,
-  RefundType,
-  RetryKind,
-  RetryStatus,
-} from '@prisma/client';
-import { PrismaService } from '../database/prisma.service';
-import { OutboxService } from '../outbox/outbox-service.service';
+import type { IdempotencyRecord, Payment, Prisma } from '@prisma/client';
+import { QuoteRepository } from '../fees-commissions/repositories/quote.repository';
+import type { PaymentEvent } from './domain/payment-event';
+import { IdempotencyStore } from './idempotency-store.service';
+import { PaymentAnalyticsProjector } from './payment-analytics.projector';
 import { PaymentStateMachine } from './payment-state-machine.service';
-import type { IdempotencyClaim } from './domain/idempotency-claim';
+import { AuditPort } from './ports/audit-port.port';
+import { OutboxPort } from './ports/outbox-port.port';
+import type { ActorContext } from './ports/actor-context.port';
+import { PaymentRepository } from './repositories/payment.repository';
+import { PaymentStateHistoryRepository } from './repositories/payment-state-history.repository';
+import { PaymentTransaction, PaymentUnitOfWork } from './unit-of-work.port';
 
-export interface PaymentTxContext {
-  claimIdempotency(input: IdempotencyRecord): Promise<IdempotencyClaim>;
-  completeIdempotency(input: {
-    actorType: ActorType;
-    actorId: string;
-    endpoint: string;
-    idempotencyKey: string;
-    responseStatus: number;
-    responseSnapshot: Prisma.InputJsonValue | null;
-    paymentRef?: string | null;
-    completedAt: Date;
-  }): Promise<void>;
-  consumeQuote(quoteId: string, consumedAt: Date): Promise<boolean>;
-  createPayment(payment: {
-    paymentRef: string;
-    customerId: string;
-    agentId: string | null;
-    walletId: string;
-    quoteId: string | null;
-    billerId: string;
-    serviceId: string;
-    amountEgp: string;
-    feeEgp: string;
-    totalEgp: string;
-    currency: string;
-    state: PaymentState;
-    stateVersion: number;
-    actorType: PaymentActorType;
-    actorId: string;
-    rejectionReason: string | null;
-    createdAt: Date;
-    updatedAt: Date;
-    completedAt: Date | null;
-    refundDeadline: Date | null;
-  }): Promise<Payment>;
-  transitionPayment(input: {
-    paymentRef: string;
-    expectedState: PaymentState;
-    expectedStateVersion: number;
-    toState: PaymentState;
-    rejectionReason?: string | null;
-    completedAt?: Date | null;
-    refundDeadline?: Date | null;
-    occurredAt: Date;
-  }): Promise<Payment>;
-  appendHistory(history: {
-    historyId: string;
-    paymentRef: string;
-    fromState: string | null;
-    toState: string;
-    transitionEvent: string;
-    expectedStateVersion: number;
-    actorType: string;
-    actorId: string;
-    reason: string | null;
-    occurredAt: Date;
-  }): Promise<PaymentStateHistory>;
-  scheduleRetry(retry: {
-    retryId: string;
-    paymentRef: string;
-    retryKind: RetryKind;
-    attemptNo: number;
-    maxAttempts: number;
-    nextDueAt: Date;
-    status: RetryStatus;
-    lastResult: string | null;
-  }): Promise<PaymentRetry>;
-  createRefundRecord(record: {
-    refundId: string;
-    paymentRef: string;
-    refundRequestId: string | null;
-    refundType: RefundType;
-    principalEgp: string;
-    feeEgp: string;
-    commissionEgp: string;
-    status: RefundRecordStatus;
-    ledgerTransactionId: string | null;
-    auditId: string | null;
-    reason: string | null;
-  }): Promise<RefundRecord>;
-  createCommission(commission: {
-    commissionId: string;
-    paymentRef: string;
-    agentId: string;
-    settlementId: string | null;
-    ledgerTransactionId: string | null;
-    baseFeeEgp: string;
-    rateBps: number;
-    amountEgp: string;
-    status: CommissionStatus;
-    auditId: string | null;
-    accruedAt: Date;
-  }): Promise<AgentCommission>;
-  appendAudit(audit: {
-    auditId: string;
-    actorType: ActorType;
-    actorId: string;
-    actorLabel: string;
-    action: string;
-    entityType: string;
-    entityId: string;
-    paymentRef: string | null;
-    reason: string | null;
-    occurredAt: Date;
-    retentionUntil: Date;
-  }): Promise<AuditRecord>;
-  appendOutbox(event: {
-    eventType: string;
-    aggregateType: string;
-    aggregateId: string;
-    payload: Prisma.InputJsonValue;
-    occurredAt: Date;
-  }): Promise<void>;
-  markRetriesDone(paymentRef: string): Promise<void>;
-  createRefundRequest(input: {
-    refundRequestId: string;
-    paymentRef: string;
-    requestedByCustomerId: string | null;
-    priorState: string | null;
-    refundDeadline: Date;
-    reason: string | null;
-    status: RefundRequestStatus;
-    requestedAt: Date;
-  }): Promise<RefundRequest>;
-  updateRefundRequest(
-    refundRequestId: string,
-    data: {
-      status: RefundRequestStatus;
-      decidedAt: Date;
-      approvedByStaffId?: string | null;
-      auditId?: string | null;
-    },
-  ): Promise<RefundRequest>;
-  reverseCommission(paymentRef: string): Promise<void>;
+export interface OpenPaymentInput {
+  payment: Prisma.PaymentUncheckedCreateInput;
+  quoteId: string;
+  actor: ActorContext;
+  idempotency: IdempotencyRecord;
+  now: Date;
 }
 
-const isUniqueViolation = (error: unknown): boolean =>
-  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+export interface TransitionPaymentInput {
+  payment: Payment;
+  event: PaymentEvent;
+  actor: ActorContext;
+  auditAction: string;
+  reason?: string | null;
+  data?: Prisma.PaymentUpdateManyMutationInput;
+  outboxEventType: string;
+  outboxPayload: Record<string, unknown>;
+  now: Date;
+  /** Extra rows that must commit with the transition (commission, idempotency). */
+  withinTransaction?: (transaction: PaymentTransaction, payment: Payment) => Promise<void>;
+}
 
+/**
+ * The local-commit boundary for payment state. One transaction writes the
+ * compare-and-set, history, S3 audit row, outbox event and any attached rows;
+ * a lost race rolls all of them back together.
+ */
 @Injectable()
 export class PaymentTransactionManager {
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly outbox: OutboxService,
+    private readonly unitOfWork: PaymentUnitOfWork,
+    private readonly payments: PaymentRepository,
+    private readonly history: PaymentStateHistoryRepository,
+    private readonly quotes: QuoteRepository,
     private readonly stateMachine: PaymentStateMachine,
+    private readonly idempotency: IdempotencyStore,
+    private readonly audit: AuditPort,
+    private readonly outbox: OutboxPort,
+    private readonly analytics: PaymentAnalyticsProjector,
   ) {}
 
-  run<T>(work: (tx: PaymentTxContext) => Promise<T>): Promise<T> {
-    return withTransactionRetry(() =>
-      this.prisma.$transaction((client) => work(this.wrap(client))),
-    );
+  /** T1: payment, history, audit, outbox, quote consumption and idempotency attach. */
+  open(input: OpenPaymentInput): Promise<Payment> {
+    return this.unitOfWork.run(async (transaction) => {
+      const consumed = await this.quotes.consume(input.quoteId, input.now, transaction);
+      if (!consumed) {
+        throw new ConflictException({
+          code: 'STATE_CONFLICT',
+          message: 'This quote was already used by another payment.',
+        });
+      }
+
+      const payment = await this.payments.create(input.payment, transaction);
+
+      await this.history.append(
+        {
+          paymentRef: payment.paymentRef,
+          fromState: null,
+          toState: 'INITIATED',
+          transitionEvent: 'PAYMENT_ACCEPTED',
+          expectedStateVersion: 0,
+          actorType: input.actor.actorType,
+          actorId: input.actor.actorId,
+          reason: null,
+          occurredAt: input.now,
+        },
+        transaction,
+      );
+
+      await this.audit.record(
+        {
+          actorType: input.actor.actorType,
+          actorId: input.actor.actorId,
+          actorLabel: input.actor.actorType,
+          action: 'PAYMENT_INITIATED',
+          entityType: 'Payment',
+          entityId: payment.paymentRef,
+          paymentRef: payment.paymentRef,
+          occurredAt: input.now,
+        },
+        transaction,
+      );
+
+      await this.outbox.append(
+        {
+          eventType: 'payment.initiated',
+          aggregateType: 'Payment',
+          aggregateId: payment.paymentRef,
+          payload: { paymentRef: payment.paymentRef, quoteId: input.quoteId },
+          occurredAt: input.now,
+        },
+        transaction,
+      );
+
+      await this.idempotency.attachPayment(input.idempotency, payment.paymentRef, transaction);
+
+      return payment;
+    });
   }
 
-  private wrap(client: Prisma.TransactionClient): PaymentTxContext {
-    return {
-      claimIdempotency: async (record) => {
-        try {
-          const created = await client.idempotencyRecord.create({
-            data: {
-              ...record,
-              responseSnapshot:
-                record.responseSnapshot === null
-                  ? Prisma.JsonNull
-                  : (record.responseSnapshot as Prisma.InputJsonValue),
-            },
-          });
-          return { record: created, claimed: true, payloadHashMatches: true };
-        } catch (error) {
-          if (!isUniqueViolation(error)) {
-            throw error;
-          }
-          const existing = await client.idempotencyRecord.findUnique({
-            where: {
-              actorType_actorId_endpoint_idempotencyKey: {
-                actorType: record.actorType,
-                actorId: record.actorId,
-                endpoint: record.endpoint,
-                idempotencyKey: record.idempotencyKey,
-              },
-            },
-          });
-          if (!existing) {
-            throw error;
-          }
-          return {
-            record: existing,
-            claimed: false,
-            payloadHashMatches: existing.payloadHash === record.payloadHash,
-          };
-        }
-      },
-      completeIdempotency: async (input) => {
-        await client.idempotencyRecord.update({
-          where: {
-            actorType_actorId_endpoint_idempotencyKey: {
-              actorType: input.actorType,
-              actorId: input.actorId,
-              endpoint: input.endpoint,
-              idempotencyKey: input.idempotencyKey,
-            },
-          },
-          data: {
-            status: 'COMPLETED',
-            responseStatus: input.responseStatus,
-            responseSnapshot:
-              input.responseSnapshot === null ? Prisma.JsonNull : input.responseSnapshot,
-            paymentRef: input.paymentRef ?? undefined,
-            completedAt: input.completedAt,
-          },
+  /** One documented transition with its history, audit, outbox and attached rows. */
+  transition(input: TransitionPaymentInput): Promise<Payment> {
+    const toState = this.stateMachine.next(input.payment.state, input.event);
+
+    return this.unitOfWork.run(async (transaction) => {
+      const updated = await this.payments.transition(
+        input.payment.paymentRef,
+        input.payment.state,
+        input.payment.stateVersion,
+        { state: toState, ...input.data },
+        transaction,
+      );
+      if (!updated) {
+        throw new ConflictException({
+          code: 'STATE_CONFLICT',
+          message: 'The payment changed while this transition was being applied.',
         });
-      },
-      consumeQuote: async (quoteId, consumedAt) => {
-        const updated = await client.quote.updateMany({
-          where: { quoteId, consumedAt: null },
-          data: { consumedAt },
-        });
-        return updated.count === 1;
-      },
-      createPayment: (payment) =>
-        client.payment.create({
-          data: {
-            ...payment,
-            amountEgp: new Prisma.Decimal(payment.amountEgp),
-            feeEgp: new Prisma.Decimal(payment.feeEgp),
-            totalEgp: new Prisma.Decimal(payment.totalEgp),
-          },
-        }),
-      transitionPayment: async (input) => {
-        this.stateMachine.assertTransition(
-          input.expectedState,
-          input.toState,
-          `${input.expectedState}->${input.toState}`,
-        );
-        const result = await client.payment.updateMany({
-          where: {
-            paymentRef: input.paymentRef,
-            state: input.expectedState,
-            stateVersion: input.expectedStateVersion,
-          },
-          data: {
-            state: input.toState,
-            stateVersion: input.expectedStateVersion + 1,
-            ...(input.rejectionReason !== undefined
-              ? { rejectionReason: input.rejectionReason }
-              : {}),
-            ...(input.completedAt !== undefined ? { completedAt: input.completedAt } : {}),
-            ...(input.refundDeadline !== undefined ? { refundDeadline: input.refundDeadline } : {}),
-            updatedAt: input.occurredAt,
-          },
-        });
-        if (result.count !== 1) {
-          throw new ConflictException({
-            code: 'STATE_CONFLICT',
-            message: `Compare-and-set failed for payment ${input.paymentRef}.`,
-          });
-        }
-        const updated = await client.payment.findUnique({
-          where: { paymentRef: input.paymentRef },
-        });
-        if (!updated) {
-          throw new ConflictException({
-            code: 'STATE_CONFLICT',
-            message: `Payment ${input.paymentRef} disappeared.`,
-          });
-        }
-        return updated;
-      },
-      appendHistory: (history) => client.paymentStateHistory.create({ data: history }),
-      scheduleRetry: (retry) => client.paymentRetry.create({ data: retry }),
-      createRefundRecord: (record) =>
-        client.refundRecord.create({
-          data: {
-            ...record,
-            principalEgp: new Prisma.Decimal(record.principalEgp),
-            feeEgp: new Prisma.Decimal(record.feeEgp),
-            commissionEgp: new Prisma.Decimal(record.commissionEgp),
-          },
-        }),
-      createCommission: (commission) =>
-        client.agentCommission.create({
-          data: {
-            ...commission,
-            baseFeeEgp: new Prisma.Decimal(commission.baseFeeEgp),
-            amountEgp: new Prisma.Decimal(commission.amountEgp),
-          },
-        }),
-      appendAudit: (audit) => client.auditRecord.create({ data: audit }),
-      appendOutbox: async (event) => {
-        await this.outbox.append(event, client);
-      },
-      markRetriesDone: async (paymentRef) => {
-        await client.paymentRetry.updateMany({
-          where: { paymentRef, status: 'PENDING' },
-          data: { status: 'DONE', lastResult: 'RESOLVED' },
-        });
-      },
-      createRefundRequest: (input) => client.refundRequest.create({ data: input }),
-      updateRefundRequest: (refundRequestId, data) =>
-        client.refundRequest.update({ where: { refundRequestId }, data }),
-      reverseCommission: async (paymentRef) => {
-        await client.agentCommission.updateMany({
-          where: { paymentRef, status: 'ACCRUED' },
-          data: { status: 'REVERSED' },
-        });
-      },
-    };
+      }
+
+      await this.history.append(
+        {
+          paymentRef: updated.paymentRef,
+          fromState: input.payment.state,
+          toState,
+          transitionEvent: input.event,
+          expectedStateVersion: input.payment.stateVersion,
+          actorType: input.actor.actorType,
+          actorId: input.actor.actorId,
+          reason: input.reason ?? null,
+          occurredAt: input.now,
+        },
+        transaction,
+      );
+
+      await this.audit.record(
+        {
+          actorType: input.actor.actorType,
+          actorId: input.actor.actorId,
+          actorLabel: input.actor.actorType,
+          action: input.auditAction,
+          entityType: 'Payment',
+          entityId: updated.paymentRef,
+          paymentRef: updated.paymentRef,
+          reason: input.reason ?? null,
+          occurredAt: input.now,
+        },
+        transaction,
+      );
+
+      await this.outbox.append(
+        {
+          eventType: input.outboxEventType,
+          aggregateType: 'Payment',
+          aggregateId: updated.paymentRef,
+          payload: input.outboxPayload,
+          occurredAt: input.now,
+        },
+        transaction,
+      );
+
+      await input.withinTransaction?.(transaction, updated);
+
+      // The snapshot is part of the same local commit: a failure here rolls
+      // the payment CAS, history, audit and every outbox row back together.
+      await this.analytics.record(input.event, updated, transaction, input.now);
+
+      return updated;
+    });
   }
 }

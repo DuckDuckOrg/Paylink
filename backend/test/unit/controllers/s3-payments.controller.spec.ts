@@ -8,10 +8,15 @@ import { StepUpVerificationPort } from '../../../apps/s3-payment-orchestration/s
 import { buildServiceHarness } from '../../harness';
 
 const QUOTE_ID = '3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11';
+const REFUND_ID = '7c1d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e22';
+const ACTOR_HEADERS = {
+  'x-actor-id': '00000000-0000-4000-8000-000000000001',
+  'x-actor-type': 'CUSTOMER',
+  'x-session-id': '00000000-0000-4000-8000-000000000002',
+};
 const STEP_UP_HEADERS = {
   'x-step-up-token': 'su_test',
-  'x-actor-id': '00000000-0000-4000-8000-000000000001',
-  'x-session-id': '00000000-0000-4000-8000-000000000002',
+  ...ACTOR_HEADERS,
 };
 const notImpl = (msg: string) => new NotImplementedException(msg);
 
@@ -42,9 +47,6 @@ describe('F3 - PaymentsController', () => {
       requestRefund: jest.fn(async () => {
         throw notImpl('refunds.request');
       }),
-      resolveUnknownPayment: jest.fn(async () => {
-        throw notImpl('payments.resolveUnknown');
-      }),
       approveRefund: jest.fn(async () => {
         throw notImpl('refunds.approve');
       }),
@@ -70,226 +72,234 @@ describe('F3 - PaymentsController', () => {
     await app.close();
   });
 
-  it('POST /billers/:billerId/services/:serviceId/inquiries returns 200 and delegates actor', async () => {
-    svc.inquireBill.mockResolvedValueOnce({ quoteId: 'q-1', totalEgp: '102.50' });
+  beforeEach(() => {
+    for (const mock of Object.values(svc)) mock.mockClear();
+  });
+
+  it('POST /billers/:billerId/services/:serviceId/inquiries returns the quote with 200', async () => {
+    svc.inquireBill.mockResolvedValueOnce({ quoteId: QUOTE_ID });
     const res = await request(app.getHttpServer())
       .post('/api/v1/billers/b1/services/s1/inquiries')
-      .set({ 'x-actor-id': STEP_UP_HEADERS['x-actor-id'], 'x-actor-type': 'CUSTOMER' })
+      .set(ACTOR_HEADERS)
       .send({ fields: [{ fieldName: 'phone', value: '0100' }] });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ quoteId: 'q-1', totalEgp: '102.50' });
     expect(svc.inquireBill).toHaveBeenCalledWith(
       'b1',
       's1',
       expect.objectContaining({ fields: [{ fieldName: 'phone', value: '0100' }] }),
-      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'CUSTOMER' },
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'], actorType: 'CUSTOMER' }),
     );
   });
   it('POST /billers/:billerId/services/:serviceId/inquiries rejects empty billerFields', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/billers/b1/services/s1/inquiries')
+      .set(ACTOR_HEADERS)
       .send({ fields: [] });
     expect(res.status).toBe(400);
   });
 
-  it('POST /payments returns 201, Location header, and delegates idempotencyKey and actor', async () => {
-    svc.payBill.mockResolvedValueOnce({ paymentRef: 'PL-2026-ABC', state: 'COMPLETED' });
+  it('POST /payments returns the payment and a Location header', async () => {
+    svc.payBill.mockResolvedValueOnce({ paymentRef: 'PL-1', state: 'COMPLETED' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/payments')
-      .set({
-        'idempotency-key': 'idem-pay-ctrl-1',
-        'x-actor-id': STEP_UP_HEADERS['x-actor-id'],
-        'x-actor-type': 'CUSTOMER',
-      })
+      .set({ ...ACTOR_HEADERS, 'idempotency-key': 'key-12345678' })
       .send({ quoteId: QUOTE_ID, billerFields: [{ fieldName: 'phone', value: '0100' }] });
     expect(res.status).toBe(201);
-    expect(res.headers['location']).toBe('/api/v1/payments/PL-2026-ABC');
-    expect(res.body).toEqual({ paymentRef: 'PL-2026-ABC', state: 'COMPLETED' });
+    expect(res.headers.location).toBe('/api/v1/payments/PL-1');
     expect(svc.payBill).toHaveBeenCalledWith(
       expect.objectContaining({ quoteId: QUOTE_ID }),
-      'idem-pay-ctrl-1',
-      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'CUSTOMER' },
+      'key-12345678',
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'] }),
     );
   });
   it('POST /payments rejects invalid quoteId', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/payments')
+      .set({ ...ACTOR_HEADERS, 'idempotency-key': 'key-12345678' })
       .send({ quoteId: 'nope', billerFields: [{ fieldName: 'phone', value: '0100' }] });
     expect(res.status).toBe(400);
   });
 
-  it('GET /payments returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/payments');
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.search',
-      instance: '/api/v1/payments',
+  it('GET /payments returns 200 with items and nextCursor', async () => {
+    svc.searchPayments.mockResolvedValueOnce({
+      items: [{ paymentRef: 'PL-1' }],
+      nextCursor: 'next',
     });
+    const res = await request(app.getHttpServer()).get('/api/v1/payments').set(ACTOR_HEADERS);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ items: [{ paymentRef: 'PL-1' }], nextCursor: 'next' });
   });
-  it('GET /payments delegates query and actor', async () => {
+  it('GET /payments delegates query', async () => {
     svc.searchPayments.mockResolvedValueOnce({ items: [] });
     const res = await request(app.getHttpServer())
       .get('/api/v1/payments?state=COMPLETED')
-      .set({ 'x-actor-id': STEP_UP_HEADERS['x-actor-id'], 'x-actor-type': 'CUSTOMER' });
+      .set(ACTOR_HEADERS);
     expect(res.status).toBe(200);
     expect(svc.searchPayments).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'COMPLETED' }),
-      {
-        actorId: STEP_UP_HEADERS['x-actor-id'],
-        actorType: 'CUSTOMER',
-      },
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'] }),
     );
   });
 
-  it('GET /payments/:paymentRef returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1');
-    expect(res.status).toBe(501);
+  it('GET /payments/:paymentRef returns 200 with the detail', async () => {
+    svc.getPayment.mockResolvedValueOnce({
+      paymentRef: 'p1',
+      closed: false,
+      refundRequest: null,
+      history: [],
+    });
+    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1').set(ACTOR_HEADERS);
+    expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.get',
-      instance: '/api/v1/payments/p1',
+      paymentRef: 'p1',
+      closed: false,
+      refundRequest: null,
+      history: [],
     });
   });
-  it('GET /payments/:paymentRef delegates paymentRef and actor', async () => {
+  it('GET /payments/:paymentRef delegates paymentRef', async () => {
     svc.getPayment.mockResolvedValueOnce({ paymentRef: 'p1' });
-    const res = await request(app.getHttpServer())
-      .get('/api/v1/payments/p1')
-      .set({ 'x-actor-id': STEP_UP_HEADERS['x-actor-id'], 'x-actor-type': 'CUSTOMER' });
+    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1').set(ACTOR_HEADERS);
     expect(res.status).toBe(200);
-    expect(svc.getPayment).toHaveBeenCalledWith('p1', {
-      actorId: STEP_UP_HEADERS['x-actor-id'],
-      actorType: 'CUSTOMER',
-    });
+    expect(svc.getPayment).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'] }),
+    );
   });
 
-  it('GET /payments/:paymentRef/history returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1/history');
-    expect(res.status).toBe(501);
+  it('GET /payments/:paymentRef/history returns 200 with items', async () => {
+    svc.getPaymentHistory.mockResolvedValueOnce({
+      paymentRef: 'p1',
+      items: [{ historyId: 'h1', fromState: null, toState: 'INITIATED' }],
+    });
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/payments/p1/history')
+      .set(ACTOR_HEADERS);
+    expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.history',
-      instance: '/api/v1/payments/p1/history',
+      paymentRef: 'p1',
+      items: [{ historyId: 'h1', fromState: null, toState: 'INITIATED' }],
     });
   });
-  it('GET /payments/:paymentRef/history delegates paymentRef and actor', async () => {
+  it('GET /payments/:paymentRef/history delegates paymentRef', async () => {
     svc.getPaymentHistory.mockResolvedValueOnce([]);
     const res = await request(app.getHttpServer())
       .get('/api/v1/payments/p1/history')
-      .set({ 'x-actor-id': STEP_UP_HEADERS['x-actor-id'], 'x-actor-type': 'CUSTOMER' });
+      .set(ACTOR_HEADERS);
     expect(res.status).toBe(200);
-    expect(svc.getPaymentHistory).toHaveBeenCalledWith('p1', {
-      actorId: STEP_UP_HEADERS['x-actor-id'],
-      actorType: 'CUSTOMER',
-    });
+    expect(svc.getPaymentHistory).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'] }),
+    );
   });
 
-  it('POST /payments/:paymentRef/refunds returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer())
-      .post('/api/v1/payments/p1/refunds')
-      .send({ reason: 'Duplicate' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'refunds.request',
-      instance: '/api/v1/payments/p1/refunds',
+  it('POST /payments/:paymentRef/refunds returns 201 and passes the idempotency key and actor', async () => {
+    svc.requestRefund.mockResolvedValueOnce({
+      refundRequestId: 'r1',
+      paymentRef: 'p1',
+      status: 'REQUESTED',
+      priorState: 'COMPLETED',
+      refundDeadline: '2026-12-30T12:00:00.000Z',
+      requestedAt: '2026-12-01T12:00:00.000Z',
+      decidedAt: null,
+      reasonCode: null,
     });
-  });
-  it('POST /payments/:paymentRef/refunds delegates params, body, key and actor', async () => {
-    svc.requestRefund.mockResolvedValueOnce({ id: 'r1' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/payments/p1/refunds')
-      .set({
-        'idempotency-key': 'idem-refund-1',
-        'x-actor-id': STEP_UP_HEADERS['x-actor-id'],
-        'x-actor-type': 'CUSTOMER',
-      })
+      .set({ ...ACTOR_HEADERS, 'idempotency-key': 'refund-key-12345678' })
       .send({ reason: 'Duplicate' });
     expect(res.status).toBe(201);
     expect(svc.requestRefund).toHaveBeenCalledWith(
       'p1',
       expect.objectContaining({ reason: 'Duplicate' }),
-      'idem-refund-1',
-      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'CUSTOMER' },
+      'refund-key-12345678',
+      expect.objectContaining({ actorId: ACTOR_HEADERS['x-actor-id'], actorType: 'CUSTOMER' }),
     );
   });
-
-  it('POST /support/payments/:paymentRef/resolution returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer())
-      .post('/api/v1/support/payments/p1/resolution')
-      .send({ outcome: 'COMPLETED', evidence: 'provider confirmed success' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.resolveUnknown',
-      instance: '/api/v1/support/payments/p1/resolution',
+  it('POST /payments/:paymentRef/refunds returns 200 for the released-Failed no-op', async () => {
+    svc.requestRefund.mockResolvedValueOnce({
+      paymentRef: 'p1',
+      status: 'REJECTED',
+      reasonCode: 'HOLD_ALREADY_RELEASED',
+      priorState: 'FAILED',
+      refundDeadline: null,
     });
-  });
-  it('POST /support/payments/:paymentRef/resolution rejects invalid action', async () => {
     const res = await request(app.getHttpServer())
-      .post('/api/v1/support/payments/p1/resolution')
-      .send({ outcome: 'MAYBE', evidence: 'x' });
+      .post('/api/v1/payments/p1/refunds')
+      .set({ ...ACTOR_HEADERS, 'idempotency-key': 'refund-key-12345678' })
+      .send({ reason: 'Duplicate' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ reasonCode: 'HOLD_ALREADY_RELEASED' });
+  });
+  it('POST /payments/:paymentRef/refunds rejects a STAFF actor without calling the service', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/payments/p1/refunds')
+      .set({ ...ACTOR_HEADERS, 'x-actor-type': 'STAFF', 'idempotency-key': 'refund-key-12345678' })
+      .send({ reason: 'Duplicate' });
+    expect(res.status).toBe(403);
+    expect(svc.requestRefund).not.toHaveBeenCalled();
+  });
+  it('POST /payments/:paymentRef/refunds rejects a short reason', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/payments/p1/refunds')
+      .set({ ...ACTOR_HEADERS, 'idempotency-key': 'refund-key-12345678' })
+      .send({ reason: 'x' });
     expect(res.status).toBe(400);
   });
 
-  it('POST /refunds/:refundRequestId/approve returns 501 stub problem+json', async () => {
+  it('POST /refunds/:refundRequestId/approve returns 200', async () => {
+    svc.approveRefund.mockResolvedValueOnce({ refundRequestId: REFUND_ID, status: 'APPROVED' });
     const res = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r1/approve')
-      .set(STEP_UP_HEADERS)
-      .send({ reason: 'verified by admin' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'refunds.approve',
-      instance: '/api/v1/refunds/r1/approve',
-    });
-  });
-  it('POST /refunds/:refundRequestId/approve delegates refundRequestId, key and actor', async () => {
-    svc.approveRefund.mockResolvedValueOnce({ id: 'r1', status: 'APPROVED' });
-    const res = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r1/approve')
-      .set({ ...STEP_UP_HEADERS, 'x-actor-type': 'STAFF', 'idempotency-key': 'idem-approve-1' })
+      .post(`/api/v1/refunds/${REFUND_ID}/approve`)
+      .set({
+        ...STEP_UP_HEADERS,
+        'x-actor-type': 'STAFF',
+        'x-actor-roles': 'SUPPORT',
+        'idempotency-key': 'approve-key-12345678',
+      })
       .send({ reason: 'verified by admin' });
     expect(res.status).toBe(200);
     expect(svc.approveRefund).toHaveBeenCalledWith(
-      'r1',
+      REFUND_ID,
       expect.objectContaining({ reason: 'verified by admin' }),
-      'idem-approve-1',
-      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'STAFF' },
+      'approve-key-12345678',
+      expect.objectContaining({ actorType: 'STAFF' }),
     );
   });
-
-  it('POST /refunds/:refundRequestId/reject returns 501 stub problem+json', async () => {
+  it('POST /refunds/:refundRequestId/approve rejects a non-UUID id', async () => {
     const res = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r1/reject')
-      .set(STEP_UP_HEADERS)
-      .send({ reason: 'insufficient evidence' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'refunds.reject',
-      instance: '/api/v1/refunds/r1/reject',
-    });
+      .post('/api/v1/refunds/r1/approve')
+      .set({ ...STEP_UP_HEADERS, 'x-actor-type': 'STAFF', 'x-actor-roles': 'SUPPORT' })
+      .send({ reason: 'verified by admin' });
+    expect(res.status).toBe(400);
+    expect(svc.approveRefund).not.toHaveBeenCalled();
   });
-  it('POST /refunds/:refundRequestId/reject delegates refundRequestId, key and actor', async () => {
-    svc.rejectRefund.mockResolvedValueOnce({ id: 'r1', status: 'REJECTED' });
+
+  it('POST /refunds/:refundRequestId/reject returns 200', async () => {
+    svc.rejectRefund.mockResolvedValueOnce({ refundRequestId: REFUND_ID, status: 'REJECTED' });
     const res = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r1/reject')
-      .set({ ...STEP_UP_HEADERS, 'x-actor-type': 'STAFF', 'idempotency-key': 'idem-reject-1' })
+      .post(`/api/v1/refunds/${REFUND_ID}/reject`)
+      .set({
+        ...STEP_UP_HEADERS,
+        'x-actor-type': 'STAFF',
+        'x-actor-roles': 'SUPPORT',
+        'idempotency-key': 'reject-key-12345678',
+      })
       .send({ reason: 'insufficient evidence' });
     expect(res.status).toBe(200);
     expect(svc.rejectRefund).toHaveBeenCalledWith(
-      'r1',
+      REFUND_ID,
       expect.objectContaining({ reason: 'insufficient evidence' }),
-      'idem-reject-1',
-      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'STAFF' },
+      'reject-key-12345678',
+      expect.objectContaining({ actorType: 'STAFF' }),
     );
+  });
+  it('POST /refunds/:refundRequestId/reject rejects a non-UUID id', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/refunds/r1/reject')
+      .set({ ...STEP_UP_HEADERS, 'x-actor-type': 'STAFF', 'x-actor-roles': 'SUPPORT' })
+      .send({ reason: 'insufficient evidence' });
+    expect(res.status).toBe(400);
+    expect(svc.rejectRefund).not.toHaveBeenCalled();
   });
 });

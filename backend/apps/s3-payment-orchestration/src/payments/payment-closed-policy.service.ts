@@ -1,23 +1,35 @@
 import { Injectable } from '@nestjs/common';
-import type { PaymentState } from '@prisma/client';
+import type { Payment } from '@prisma/client';
 
-const TERMINAL_STATES: ReadonlySet<PaymentState> = new Set([
-  'COMPLETED',
-  'FAILED',
-  'REJECTED',
-  'REFUNDED',
-]);
+/** The facts `closed` needs beyond the payment row; both are read, never stored. */
+export interface ClosureFacts {
+  hasOpenRefundRequest: boolean;
+  holdReleasePosted: boolean;
+}
 
-/** A payment is closed for refund purposes once its refund window has passed. */
+/**
+ * `Closed` is a derived reporting predicate (requirements glossary, A12), not a
+ * stored state: Completed closes after its refund window with no open refund,
+ * Failed closes once its hold release commits, and Rejected/Refunded are
+ * terminal.
+ */
 @Injectable()
 export class PaymentClosedPolicy {
-  isClosed(
-    payment: { state: PaymentState; refundDeadline: Date | null },
-    now: Date = new Date(),
-  ): boolean {
-    if (payment.refundDeadline) {
-      return payment.refundDeadline.getTime() <= now.getTime();
+  isClosed(payment: Payment, now: Date, facts: ClosureFacts): boolean {
+    switch (payment.state) {
+      case 'COMPLETED':
+        return (
+          payment.refundDeadline !== null &&
+          now.getTime() > payment.refundDeadline.getTime() &&
+          !facts.hasOpenRefundRequest
+        );
+      case 'FAILED':
+        return facts.holdReleasePosted;
+      case 'REJECTED':
+      case 'REFUNDED':
+        return true;
+      default:
+        return false;
     }
-    return TERMINAL_STATES.has(payment.state);
   }
 }

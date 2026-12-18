@@ -98,19 +98,19 @@ Rules:
 
 ## S3 payment orchestration
 
-- [ ] **S3-1 `feat(s3): implement bill inquiry and payment creation`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/22))
+- [x] **S3-1 `feat(s3): implement bill inquiry and payment creation`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/22))
   - SPEC `S3-PAY-01`, `S3-PAY-03`. Done when a retry returns the stored
     response with no double debit.
-- [ ] **S3-2 `feat(s3): implement payment search, detail and history`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/23))
+- [x] **S3-2 `feat(s3): implement payment search, detail and history`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/23))
   - SPEC `S3-PAY-02`, `S3-PAY-04`, `S3-PAY-05`. Done when an actor sees only
     payments it may see.
-- [ ] **S3-3 `feat(s3): implement fee rule and promotion admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/24))
+- [x] **S3-3 `feat(s3): implement fee rule and promotion admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/24))
   - SPEC `S3-FEE-01`, `S3-FEE-02`, `S3-FEE-03`, `S3-FEE-04`, `S3-FEE-05`. Done when an overlapping rule is versioned
     deterministically.
-- [ ] **S3-4 `feat(s3): implement refund request, approve and reject`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/25))
+- [x] **S3-4 `feat(s3): implement refund request, approve and reject`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/25))
   - SPEC `S3-REF-01`, `S3-REF-02`, `S3-REF-03`. Done when only a refundable payment
     can be requested and a decision is idempotent.
-- [ ] **S3-5 `feat(s3): resolve Unknown payments with evidence`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/26))
+- [x] **S3-5 `feat(s3): resolve Unknown payments with evidence`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/26))
   - SPEC `S3-UNKNOWN-01`. Done when only `Unknown` resolves and the ledger decides the outcome.
 
 ## S4 fraud & risk

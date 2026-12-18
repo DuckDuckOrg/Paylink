@@ -11,6 +11,8 @@ import { configureApp } from '@paylink/platform';
 import request from 'supertest';
 import { PaymentsController } from '../../apps/s3-payment-orchestration/src/payments/payments.controller';
 import { PaymentsService } from '../../apps/s3-payment-orchestration/src/payments/payments.service';
+import { ActorContextPort } from '../../apps/s3-payment-orchestration/src/payments/ports/actor-context.port';
+import { PaymentActorGuard } from '../../apps/s3-payment-orchestration/src/payments/payment-actor.guard';
 import { StepUpGuard } from '../../apps/s3-payment-orchestration/src/step-up/step-up.guard';
 import { StepUpVerificationPort } from '../../apps/s3-payment-orchestration/src/step-up/step-up-verification.port';
 
@@ -37,9 +39,14 @@ describe('S3 step-up enforcement over HTTP', () => {
   let resolveUnknownPayment: jest.Mock;
   let searchPayments: jest.Mock;
 
+  const REFUND_ID = '7c1d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e22';
+  const ACTOR_ID = '00000000-0000-4000-8000-000000000001';
+
   const headers = {
     'x-step-up-token': 'su_token',
-    'x-actor-id': 'actor-1',
+    'x-actor-id': ACTOR_ID,
+    'x-actor-type': 'STAFF',
+    'x-actor-roles': 'SUPPORT',
     'x-session-id': 'session-1',
   };
 
@@ -58,6 +65,18 @@ describe('S3 step-up enforcement over HTTP', () => {
           useValue: { approveRefund, rejectRefund, resolveUnknownPayment, searchPayments },
         },
         { provide: StepUpVerificationPort, useValue: verification },
+        {
+          provide: ActorContextPort,
+          useValue: {
+            current: async () => ({
+              actorId: '00000000-0000-4000-8000-000000000001',
+              actorType: 'STAFF',
+              sessionId: 'session-1',
+              roles: ['SUPPORT'],
+            }),
+          },
+        },
+        PaymentActorGuard,
         { provide: APP_GUARD, useClass: StepUpGuard },
         Reflector,
       ],
@@ -74,7 +93,7 @@ describe('S3 step-up enforcement over HTTP', () => {
 
   it('rejects a missing step-up token before the operation runs', async () => {
     const response = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r-1/approve')
+      .post(`/api/v1/refunds/${REFUND_ID}/approve`)
       .send({ reason: 'duplicate bill' });
 
     expect(response.status).toBe(401);
@@ -86,7 +105,7 @@ describe('S3 step-up enforcement over HTTP', () => {
     verification.error = new UnauthorizedException('consumed');
 
     const response = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r-1/approve')
+      .post(`/api/v1/refunds/${REFUND_ID}/approve`)
       .set(headers)
       .send({ reason: 'duplicate bill' });
 
@@ -96,13 +115,13 @@ describe('S3 step-up enforcement over HTTP', () => {
 
   it('binds the verification to the exact action, actor and session', async () => {
     const response = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r-1/approve')
+      .post(`/api/v1/refunds/${REFUND_ID}/approve`)
       .set(headers)
       .send({ reason: 'duplicate bill' });
 
     expect(response.status).toBe(200);
     expect(verification.calls).toEqual([
-      { token: 'su_token', action: 'REFUND_APPROVE', actorId: 'actor-1', sessionId: 'session-1' },
+      { token: 'su_token', action: 'REFUND_APPROVE', actorId: ACTOR_ID, sessionId: 'session-1' },
     ]);
     expect(approveRefund).toHaveBeenCalledTimes(1);
   });
@@ -111,7 +130,7 @@ describe('S3 step-up enforcement over HTTP', () => {
     verification.error = new ForbiddenException('mismatch');
 
     const response = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r-1/reject')
+      .post(`/api/v1/refunds/${REFUND_ID}/reject`)
       .set(headers)
       .send({ reason: 'duplicate bill' });
 
@@ -124,7 +143,7 @@ describe('S3 step-up enforcement over HTTP', () => {
     verification.error = new ServiceUnavailableException('S1 down');
 
     const response = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r-1/approve')
+      .post(`/api/v1/refunds/${REFUND_ID}/approve`)
       .set(headers)
       .send({ reason: 'duplicate bill' });
 
@@ -134,14 +153,14 @@ describe('S3 step-up enforcement over HTTP', () => {
 
   it('does not let one consumed token authorize a second operation', async () => {
     const first = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r-1/approve')
+      .post(`/api/v1/refunds/${REFUND_ID}/approve`)
       .set(headers)
       .send({ reason: 'duplicate bill' });
     expect(first.status).toBe(200);
 
     verification.error = new UnauthorizedException('consumed');
     const second = await request(app.getHttpServer())
-      .post('/api/v1/refunds/r-1/approve')
+      .post(`/api/v1/refunds/${REFUND_ID}/approve`)
       .set(headers)
       .send({ reason: 'duplicate bill' });
 

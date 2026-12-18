@@ -1,30 +1,21 @@
 import { Injectable } from '@nestjs/common';
-import { Money } from '@paylink/platform';
-import type { PromotionStatus } from '@prisma/client';
+import { PromotionRepository } from './repositories/promotion.repository';
+import type { Promotion } from '@prisma/client';
 
-export interface PromotionInput {
-  promotionId: string;
-  status: PromotionStatus;
-  startsAt: Date;
-  endsAt: Date;
-  feeOverrideEgp: { toString(): string } | string | null;
-}
-
+/** A promotion is active only inside its inclusive window and while ACTIVE. */
 @Injectable()
 export class PromotionPolicy {
-  resolve(
-    promotion: PromotionInput | null | undefined,
-    now: Date,
-  ): { promotionId: string; feeOverrideEgp: string } | null {
-    if (!promotion || promotion.status !== 'ACTIVE') {
-      return null;
-    }
-    if (now < promotion.startsAt || now > promotion.endsAt) {
-      return null;
-    }
-    return {
-      promotionId: promotion.promotionId,
-      feeOverrideEgp: Money.from(promotion.feeOverrideEgp?.toString() ?? '0.00').amount,
-    };
+  constructor(private readonly promotions: PromotionRepository) {}
+
+  activePromotion(billerId: string, date: Date): Promise<Promotion | null> {
+    return this.promotions.findActive(billerId, date);
+  }
+
+  isActive(promotion: Promotion, date: Date): boolean {
+    return (
+      promotion.status === 'ACTIVE' &&
+      promotion.startsAt.getTime() <= date.getTime() &&
+      promotion.endsAt.getTime() >= date.getTime()
+    );
   }
 }

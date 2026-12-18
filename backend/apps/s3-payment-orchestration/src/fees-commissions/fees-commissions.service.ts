@@ -4,13 +4,33 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
-  Optional,
-  UnprocessableEntityException,
 } from '@nestjs/common';
-import { TransactionRetryExhaustedError } from '@paylink/platform';
-import { createHash } from 'node:crypto';
-import type { ActorType, FeeFormulaType, PromotionStatus } from '@prisma/client';
-import { isUUID } from 'class-validator';
+import { Money } from '@paylink/platform';
+import type { IdempotencyRecord, Quote } from '@prisma/client';
+import { CommissionCalculator } from './commission-calculator.service';
+import { FeeCalculator } from './fee-calculator.service';
+import { FeesCommissionsPort, type QuoteCommand } from './ports/fees-commissions-port.port';
+import { QuoteFactory } from './quote-factory.service';
+import { QuoteRepository } from './repositories/quote.repository';
+import {
+  FeeRuleVersioningService,
+  IDEMPOTENCY_RETENTION_DAYS,
+} from './fee-rule-versioning-service.service';
+import { FeeRuleRepository, type FeeRulePageQuery } from './repositories/fee-rule.repository';
+import { PromotionRepository, type PromotionPageQuery } from './repositories/promotion.repository';
+import { decodeCursor, encodeCursor } from '../common/keyset-cursor';
+import { toFeeRuleView, type FeeRulePage, type FeeRuleView } from './domain/fee-rule-view';
+import { toPromotionView, type PromotionPage, type PromotionView } from './domain/promotion-view';
+import {
+  hashPromotionPayload,
+  mergePromotion,
+  validatePromotionWindow,
+} from './domain/promotion-validation';
+import { ActorContextPort, type ActorContext } from '../payments/ports/actor-context.port';
+import { AuditPort } from '../payments/ports/audit-port.port';
+import { IdempotencyStore } from '../payments/idempotency-store.service';
+import type { IdempotencyResponse } from '../payments/domain/idempotency-response';
+import { PaymentUnitOfWork } from '../payments/unit-of-work.port';
 import type {
   CreateFeeRuleRequestDto,
   CreatePromotionRequestDto,
@@ -18,221 +38,180 @@ import type {
   PromotionsQueryDto,
   UpdatePromotionRequestDto,
 } from './dto/fees-commissions.dto';
-import {
-  decodeFeeRuleCursor,
-  decodePromotionCursor,
-  encodeFeeRuleCursor,
-  encodePromotionCursor,
-} from './domain/opaque-cursor';
-import { toFeeRuleView, type FeeRuleView } from './entities/fee-rule.entity';
-import { toPromotionView, type PromotionView } from './entities/promotion.entity';
-import { FeeRuleVersioningService } from './fee-rule-versioning-service.service';
-import { BillerExistsPort } from './ports/biller-exists.port';
-import { UnitOfWork } from './ports/unit-of-work.port';
-import {
-  AuditRecordRepository,
-  type AuditEntryCommand,
-} from './repositories/audit-record.repository';
-import { FeeRuleRepository, FeeRuleVersionConflictError } from './repositories/fee-rule.repository';
-import {
-  FEE_RULE_CREATE_ENDPOINT,
-  FeeIdempotencyRepository,
-  PROMOTION_CREATE_ENDPOINT,
-  type IdempotencyRecordState,
-} from './repositories/idempotency-record.repository';
-import { PromotionRepository, type PromotionUpdateData } from './repositories/promotion.repository';
 
-/** Audit is retained for seven years; idempotency follows the 90-day hot window. */
-export const AUDIT_RETENTION_YEARS = 7;
-export const IDEMPOTENCY_RETENTION_DAYS = 90;
-const VERSION_ATTEMPTS = 3;
-const FORMULA_TYPES = ['FLAT', 'PERCENT_WITH_FLOOR', 'TIERED', 'ZERO'] as const;
-const PROMOTION_STATUSES = ['SCHEDULED', 'ACTIVE', 'ENDED', 'DISABLED'] as const;
-
-/** Gateway-derived principal; S1's route policy is the only role source. */
-export interface FeeAdminActor {
-  actorId?: string;
-  actorType?: string;
-}
-
-interface StaffPrincipal {
-  actorId: string;
-  actorType: ActorType;
-}
-
-interface FeeRulePage {
-  items: FeeRuleView[];
-  nextCursor: string | null;
-}
-
-interface PromotionPage {
-  items: PromotionView[];
-  nextCursor: string | null;
-}
-
-const canonical = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(canonical);
-  }
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, entry]) => [key, canonical(entry)]),
-    );
-  }
-  return value;
-};
-
-const hashPayload = (request: unknown): string =>
-  createHash('sha256')
-    .update(JSON.stringify(canonical(request)))
-    .digest('hex');
-
-const addDays = (date: Date, days: number): Date =>
-  new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
-
-const addYears = (date: Date, years: number): Date => {
-  const result = new Date(date);
-  result.setFullYear(result.getFullYear() + years);
-  return result;
-};
+export const PROMOTION_CREATE_ENDPOINT = 'POST /admin/promotions';
+const DAY_MS = 24 * 60 * 60 * 1000;
+const addDays = (date: Date, days: number): Date => new Date(date.getTime() + days * DAY_MS);
 
 @Injectable()
-export class FeesCommissionsService {
+export class FeesCommissionsService extends FeesCommissionsPort {
   constructor(
-    private readonly feeRules: FeeRuleRepository,
+    protected readonly repository: QuoteRepository,
+    private readonly fees: FeeCalculator,
+    private readonly quotes: QuoteFactory,
+    private readonly commissions: CommissionCalculator,
+    private readonly rules: FeeRuleRepository,
     private readonly promotions: PromotionRepository,
-    private readonly idempotency: FeeIdempotencyRepository,
-    private readonly audit: AuditRecordRepository,
-    private readonly unitOfWork: UnitOfWork,
-    private readonly billers: BillerExistsPort,
-    @Optional() private readonly versioning?: FeeRuleVersioningService,
-  ) {}
+    private readonly versions: FeeRuleVersioningService,
+    private readonly actors: ActorContextPort,
+    private readonly audit: AuditPort,
+    private readonly idempotency: IdempotencyStore,
+    private readonly unitOfWork: PaymentUnitOfWork,
+  ) {
+    super();
+  }
+
+  async quote(command: QuoteCommand): Promise<Quote> {
+    const calculation = await this.fees.calculate(command.billerId, command.amount, command.at);
+    return this.repository.create(
+      this.quotes.create({
+        customerId: command.customerId,
+        billerServiceId: command.billerServiceId,
+        amount: command.amount,
+        fee: calculation.fee,
+        rule: calculation.effectiveRule,
+        promotionId: calculation.promotionId,
+        payloadHash: command.payloadHash,
+        now: command.at,
+      }),
+    );
+  }
+
+  async calculateCommission(fee: Money, agentId: string): Promise<Money> {
+    return this.commissions.calculate(fee, agentId);
+  }
 
   async listFeeRules(query: FeeRulesQueryDto): Promise<FeeRulePage> {
+    this.requireAdminOrAuditor(await this.actors.current());
     const limit = query.limit ?? 25;
-    const after = query.cursor ? decodeFeeRuleCursor(query.cursor) : undefined;
-    const rows = await this.feeRules.findPage({
+    const after = query.cursor ? this.decodeFeeRuleCursor(query.cursor) : undefined;
+    const pageQuery: FeeRulePageQuery = {
       billerId: query.billerId,
       effectiveAt: query.effectiveAt ? new Date(query.effectiveAt) : undefined,
       after,
       take: limit + 1,
-    });
-    const page = rows.slice(0, limit);
-    const last = page[page.length - 1];
-    const nextCursor =
-      rows.length > limit && last
-        ? encodeFeeRuleCursor({
-            effectiveFrom: last.effectiveFrom,
-            version: last.version,
-            feeRuleId: last.feeRuleId,
-          })
-        : null;
-    return { items: page.map(toFeeRuleView), nextCursor };
+    };
+    const rows = await this.rules.findPage(pageQuery);
+
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    return {
+      items: items.map(toFeeRuleView),
+      nextCursor:
+        rows.length > limit && last
+          ? encodeCursor('fee-rules.list', {
+              at: last.effectiveFrom,
+              id: last.feeRuleId,
+              rank: last.version,
+            })
+          : null,
+    };
   }
 
   async createFeeRule(
     request: CreateFeeRuleRequestDto,
-    actor: FeeAdminActor,
     idempotencyKey?: string,
   ): Promise<FeeRuleView> {
-    const principal = this.staff(actor);
-    this.validateFeeRule(request);
-    await this.requireBiller(request.billerId);
-
-    let claim: IdempotencyRecordState | undefined;
-    if (idempotencyKey) {
-      const claimed = await this.claim(
-        principal,
-        FEE_RULE_CREATE_ENDPOINT,
-        idempotencyKey,
-        request,
-      );
-      if (this.isCompletedReplay(claimed)) {
-        return claimed.responseSnapshot as FeeRuleView;
-      }
-      claim = claimed;
-    }
-    return this.writeFeeRule(request, principal, claim);
+    const actor = await this.actors.current();
+    return this.versions.createVersion(request, actor, idempotencyKey);
   }
 
   async listPromotions(query: PromotionsQueryDto): Promise<PromotionPage> {
+    this.requireAdminOrAuditor(await this.actors.current());
     const limit = query.limit ?? 25;
-    const after = query.cursor ? decodePromotionCursor(query.cursor) : undefined;
-    const rows = await this.promotions.findPage({
+    const after = query.cursor ? this.decodePromotionCursor(query.cursor) : undefined;
+    const pageQuery: PromotionPageQuery = {
       billerId: query.billerId,
-      status: query.status as PromotionStatus | undefined,
+      status: query.status,
       after,
       take: limit + 1,
-    });
-    const page = rows.slice(0, limit);
-    const last = page[page.length - 1];
-    const nextCursor =
-      rows.length > limit && last
-        ? encodePromotionCursor({ startsAt: last.startsAt, promotionId: last.promotionId })
-        : null;
-    return { items: page.map(toPromotionView), nextCursor };
+    };
+    const rows = await this.promotions.findPage(pageQuery);
+
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    return {
+      items: items.map(toPromotionView),
+      nextCursor:
+        rows.length > limit && last
+          ? encodeCursor('promotions.list', {
+              at: last.startsAt,
+              id: last.promotionId,
+            })
+          : null,
+    };
   }
 
   async createPromotion(
     request: CreatePromotionRequestDto,
-    actor: FeeAdminActor,
     idempotencyKey?: string,
   ): Promise<PromotionView> {
-    const principal = this.staff(actor);
+    const actor = await this.requireAdmin();
     const startsAt = new Date(request.startsAt);
     const endsAt = new Date(request.endsAt);
-    if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || startsAt >= endsAt) {
-      throw new BadRequestException({
-        code: 'VALIDATION_FAILED',
-        message: 'Invalid promotion window.',
-      });
-    }
-    await this.requireBiller(request.billerId);
+    validatePromotionWindow(startsAt, endsAt);
 
-    let claim: IdempotencyRecordState | undefined;
-    if (idempotencyKey) {
-      const claimed = await this.claim(
-        principal,
-        PROMOTION_CREATE_ENDPOINT,
-        idempotencyKey,
-        request,
-      );
-      if (this.isCompletedReplay(claimed)) {
-        return claimed.responseSnapshot as PromotionView;
-      }
-      claim = claimed;
-    }
     const now = new Date();
-    const status = this.promotionStatus(startsAt, endsAt, now);
-    const data = {
-      billerId: request.billerId,
-      name: request.name,
-      startsAt,
-      endsAt,
-      feeOverrideEgp: request.feeOverrideEgp,
-      status,
-      createdByStaffId: principal.actorId,
-    };
+    let claim: IdempotencyRecord | undefined;
+    if (idempotencyKey) {
+      const decision = await this.idempotency.claim({
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        endpoint: PROMOTION_CREATE_ENDPOINT,
+        key: idempotencyKey,
+        hash: hashPromotionPayload(request),
+        now,
+        retentionUntil: addDays(now, IDEMPOTENCY_RETENTION_DAYS),
+      });
+      if (decision.kind === 'REPLAY') {
+        return decision.record.responseSnapshot as unknown as PromotionView;
+      }
+      if (!decision.claimed) {
+        throw new ConflictException({
+          code: 'STATE_CONFLICT',
+          message: 'An identical request is still in flight.',
+        });
+      }
+      claim = decision.record;
+    }
 
     return this.unitOfWork.run(async (transaction) => {
-      const created = await this.promotions.create(data, transaction);
+      const created = await this.promotions.create(
+        {
+          billerId: request.billerId,
+          name: request.name,
+          startsAt,
+          endsAt,
+          feeOverrideEgp: request.feeOverrideEgp,
+          // The window already gates application, so a future window is
+          // effectively scheduled; there is no scheduler in this slice.
+          status: 'ACTIVE',
+          createdByStaffId: actor.actorId,
+        },
+        transaction,
+      );
       const view = toPromotionView(created);
       const occurredAt = new Date();
-      await this.audit.append(
-        this.auditEntry(
-          principal,
-          'PROMOTION_CREATE',
-          'Promotion',
-          created.promotionId,
-          `${status} ${view.startsAt}..${view.endsAt}`,
+      await this.audit.record(
+        {
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          actorLabel: `staff:${actor.actorId}`.slice(0, 80),
+          action: 'PROMOTION_CREATE',
+          entityType: 'Promotion',
+          entityId: created.promotionId,
+          paymentRef: null,
+          reason: `created ${view.name} from=${view.startsAt} to=${view.endsAt}`,
           occurredAt,
-        ),
+        },
         transaction,
       );
       if (claim) {
-        await this.complete(claim, view, 201, occurredAt, transaction);
+        await this.idempotency.complete(
+          claim,
+          { status: 201, body: view as unknown as IdempotencyResponse['body'] },
+          transaction,
+        );
       }
       return view;
     });
@@ -241,277 +220,66 @@ export class FeesCommissionsService {
   async updatePromotion(
     promotionId: string,
     request: UpdatePromotionRequestDto,
-    actor: FeeAdminActor,
   ): Promise<PromotionView> {
-    const principal = this.staff(actor);
-    if (Object.keys(request).length === 0) {
-      throw new BadRequestException({
-        code: 'VALIDATION_FAILED',
-        message: 'At least one promotion field is required.',
-      });
-    }
-    if (request.startsAt === null || request.endsAt === null || request.feeOverrideEgp === null) {
-      throw new BadRequestException({
-        code: 'VALIDATION_FAILED',
-        message: 'Promotion window and fee override cannot be null.',
-      });
-    }
-
-    const data: PromotionUpdateData = {};
-    if (request.status !== undefined) {
-      if (!PROMOTION_STATUSES.includes(request.status as (typeof PROMOTION_STATUSES)[number])) {
-        throw new BadRequestException({
-          code: 'VALIDATION_FAILED',
-          message: 'Invalid promotion status.',
-        });
-      }
-      data.status = request.status as PromotionStatus;
-    }
-    if (request.startsAt !== undefined) {
-      const startsAt = new Date(request.startsAt);
-      if (Number.isNaN(startsAt.getTime())) {
-        throw new BadRequestException({ code: 'VALIDATION_FAILED', message: 'Invalid startsAt.' });
-      }
-      data.startsAt = startsAt;
-    }
-    if (request.endsAt !== undefined) {
-      const endsAt = new Date(request.endsAt);
-      if (Number.isNaN(endsAt.getTime())) {
-        throw new BadRequestException({ code: 'VALIDATION_FAILED', message: 'Invalid endsAt.' });
-      }
-      data.endsAt = endsAt;
-    }
-    if (request.feeOverrideEgp !== undefined) {
-      data.feeOverrideEgp = request.feeOverrideEgp;
-    }
+    const actor = await this.requireAdmin();
 
     return this.unitOfWork.run(async (transaction) => {
-      const existing = await this.promotions.findById(promotionId, transaction);
-      if (!existing) {
-        throw this.notFound('Promotion not found.');
+      const stored = await this.promotions.findById(promotionId, transaction);
+      if (!stored) {
+        throw new NotFoundException({ code: 'NOT_FOUND', message: 'Promotion not found.' });
       }
-      const startsAt = data.startsAt ?? existing.startsAt;
-      const endsAt = data.endsAt ?? existing.endsAt;
-      if (startsAt >= endsAt) {
-        throw new BadRequestException({
-          code: 'VALIDATION_FAILED',
-          message: 'Invalid promotion window.',
-        });
-      }
-      const now = new Date();
-      if (data.status === 'ACTIVE' && (now < startsAt || now > endsAt)) {
-        throw new ConflictException({
-          message: 'A promotion can be ACTIVE only inside its window.',
-          code: 'STATE_CONFLICT',
-        });
-      }
-      const updated = await this.promotions.update(promotionId, data, transaction);
-      const occurredAt = new Date();
-      await this.audit.append(
-        this.auditEntry(
-          principal,
-          'PROMOTION_UPDATE',
-          'Promotion',
-          promotionId,
-          Object.keys(data).join(','),
-          occurredAt,
-        ),
+      const changes = mergePromotion(stored, request);
+      const updated = await this.promotions.update(promotionId, changes, transaction);
+      const view = toPromotionView(updated);
+      await this.audit.record(
+        {
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          actorLabel: `staff:${actor.actorId}`.slice(0, 80),
+          action: 'PROMOTION_UPDATE',
+          entityType: 'Promotion',
+          entityId: updated.promotionId,
+          paymentRef: null,
+          reason: `updated ${view.name} status=${view.status} from=${view.startsAt} to=${view.endsAt}`,
+          occurredAt: new Date(),
+        },
         transaction,
       );
-      return toPromotionView(updated);
+      return view;
     });
   }
 
-  private async writeFeeRule(
-    request: CreateFeeRuleRequestDto,
-    principal: StaffPrincipal,
-    claim?: IdempotencyRecordState,
-  ): Promise<FeeRuleView> {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await this.unitOfWork.run(async (transaction) => {
-          const maxVersion = await this.feeRules.findMaxVersion(request.billerId, transaction);
-          const version = this.versioning
-            ? this.versioning.nextVersion(maxVersion)
-            : maxVersion + 1;
-          const created = await this.feeRules.create(
-            {
-              billerId: request.billerId,
-              version,
-              formulaType: request.formulaType as FeeFormulaType,
-              flatAmountEgp: request.flatAmountEgp ?? null,
-              rateBps: request.rateBps ?? null,
-              minFeeEgp: request.minFeeEgp ?? null,
-              maxFeeEgp: request.maxFeeEgp ?? null,
-              tierThresholdEgp: request.tierThresholdEgp ?? null,
-              effectiveFrom: new Date(request.effectiveFrom),
-              effectiveTo: request.effectiveTo ? new Date(request.effectiveTo) : null,
-              createdByStaffId: principal.actorId,
-            },
-            transaction,
-          );
-          const view = toFeeRuleView(created);
-          const occurredAt = new Date();
-          await this.audit.append(
-            this.auditEntry(
-              principal,
-              'FEE_RULE_CREATE',
-              'FeeRule',
-              created.feeRuleId,
-              `v${created.version} ${created.formulaType} from=${view.effectiveFrom} to=${view.effectiveTo ?? 'open'}`,
-              occurredAt,
-            ),
-            transaction,
-          );
-          if (claim) {
-            await this.complete(claim, view, 201, occurredAt, transaction);
-          }
-          return view;
-        });
-      } catch (error) {
-        const retryable =
-          error instanceof FeeRuleVersionConflictError ||
-          error instanceof TransactionRetryExhaustedError;
-        if (retryable && attempt < VERSION_ATTEMPTS) {
-          continue;
-        }
-        if (retryable) {
-          throw new ConflictException({
-            message: 'Fee rule version could not be assigned; retry.',
-            code: 'STATE_CONFLICT',
-          });
-        }
-        throw error;
-      }
+  private async requireAdmin(): Promise<ActorContext> {
+    const actor = await this.actors.current();
+    if (actor.actorType !== 'STAFF' || !actor.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Only an admin may change fee configuration.');
     }
+    return actor;
   }
 
-  private async claim(
-    principal: StaffPrincipal,
-    endpoint: string,
-    idempotencyKey: string,
-    request: unknown,
-  ): Promise<IdempotencyRecordState> {
-    const startedAt = new Date();
-    const result = await this.idempotency.claim({
-      actorType: principal.actorType,
-      actorId: principal.actorId,
-      endpoint,
-      idempotencyKey,
-      payloadHash: hashPayload(request),
-      startedAt,
-      retentionUntil: addDays(startedAt, IDEMPOTENCY_RETENTION_DAYS),
-    });
-    if (!result.claimed) {
-      if (!result.payloadHashMatches) {
-        throw new ConflictException({
-          message: 'Idempotency key was reused with a different payload.',
-          code: 'IDEMPOTENCY_KEY_REUSED',
-        });
-      }
-      if (result.record.status === 'COMPLETED' && result.record.responseSnapshot) {
-        return result.record;
-      }
-      throw new ConflictException({
-        message: 'An identical request is still in flight.',
-        code: 'STATE_CONFLICT',
-      });
-    }
-    return result.record;
-  }
-
-  /** A completed claim with a stored snapshot replays the original response. */
-  private isCompletedReplay(claim: IdempotencyRecordState): boolean {
-    return claim.status === 'COMPLETED' && Boolean(claim.responseSnapshot);
-  }
-
-  private async complete(
-    claim: IdempotencyRecordState,
-    response: unknown,
-    responseStatus: number,
-    completedAt: Date,
-    transaction: Parameters<Parameters<UnitOfWork['run']>[0]>[0],
-  ): Promise<void> {
-    await this.idempotency.complete(
-      { ...claim, status: 'COMPLETED', responseStatus, responseSnapshot: response, completedAt },
-      transaction,
-    );
-  }
-
-  private validateFeeRule(request: CreateFeeRuleRequestDto): void {
-    const invalid = (message: string): never => {
-      throw new UnprocessableEntityException({
-        code: 'UNPROCESSABLE_ENTITY',
-        message,
-      });
-    };
-    if (!FORMULA_TYPES.includes(request.formulaType as (typeof FORMULA_TYPES)[number])) {
-      invalid('Unknown fee formula type.');
-    }
-    if (request.formulaType === 'FLAT' && !request.flatAmountEgp) {
-      invalid('FLAT rules require flatAmountEgp.');
-    }
+  private requireAdminOrAuditor(actor: ActorContext): void {
     if (
-      request.formulaType === 'PERCENT_WITH_FLOOR' &&
-      (request.rateBps === undefined || request.rateBps === null || !request.minFeeEgp)
+      actor.actorType !== 'STAFF' ||
+      (!actor.roles.includes('ADMIN') && !actor.roles.includes('AUDITOR'))
     ) {
-      invalid('PERCENT_WITH_FLOOR rules require rateBps and minFeeEgp.');
-    }
-    if (
-      request.formulaType === 'TIERED' &&
-      (!request.tierThresholdEgp || !request.flatAmountEgp || !request.maxFeeEgp)
-    ) {
-      invalid('TIERED rules require tierThresholdEgp, flatAmountEgp and maxFeeEgp.');
-    }
-    const from = new Date(request.effectiveFrom);
-    const to = request.effectiveTo ? new Date(request.effectiveTo) : undefined;
-    if (Number.isNaN(from.getTime()) || (to && (Number.isNaN(to.getTime()) || to <= from))) {
-      invalid('Invalid effective window.');
+      throw new ForbiddenException('Only an admin or auditor may read fee configuration.');
     }
   }
 
-  private promotionStatus(startsAt: Date, endsAt: Date, now: Date): PromotionStatus {
-    if (now < startsAt) {
-      return 'SCHEDULED';
+  private decodeFeeRuleCursor(cursor: string) {
+    const position = decodeCursor('fee-rules.list', cursor);
+    if (position.rank === undefined) {
+      throw new BadRequestException('cursor is invalid');
     }
-    return now > endsAt ? 'ENDED' : 'ACTIVE';
-  }
-
-  private staff(actor: FeeAdminActor): StaffPrincipal {
-    if (!actor.actorId || !isUUID(actor.actorId) || actor.actorType !== 'STAFF') {
-      throw new ForbiddenException('Only staff may change fee and promotion configuration.');
-    }
-    return { actorId: actor.actorId, actorType: 'STAFF' };
-  }
-
-  private async requireBiller(billerId: string): Promise<void> {
-    if (!(await this.billers.exists(billerId))) {
-      throw this.notFound('Biller not found.');
-    }
-  }
-
-  private notFound(message: string): NotFoundException {
-    return new NotFoundException({ code: 'NOT_FOUND', message });
-  }
-
-  private auditEntry(
-    principal: StaffPrincipal,
-    action: string,
-    entityType: string,
-    entityId: string,
-    reason: string,
-    occurredAt: Date,
-  ): AuditEntryCommand {
     return {
-      actorType: principal.actorType,
-      actorId: principal.actorId,
-      actorLabel: `staff:${principal.actorId}`.slice(0, 80),
-      action,
-      entityType,
-      entityId,
-      reason,
-      occurredAt,
-      retentionUntil: addYears(occurredAt, AUDIT_RETENTION_YEARS),
+      effectiveFrom: position.at,
+      version: position.rank,
+      feeRuleId: position.id,
     };
+  }
+
+  private decodePromotionCursor(cursor: string) {
+    const position = decodeCursor('promotions.list', cursor);
+    return { startsAt: position.at, promotionId: position.id };
   }
 }

@@ -12,11 +12,17 @@ skinparam noteBorderColor #B8860B
 
 package "S3 :: Unknown Resolver" {
   package "Boundary" {
+    class UnknownResolutionController <<controller>> {
+      -resolution: UnknownResolutionService
+      +resolve(paymentRef: String, request: ResolveUnknownRequest, idempotencyKey: String, actor: ActorContext): Promise<PaymentView>
+    }
+
     class UnknownResolverWorker <<worker>> {
-      -resolver: UnknownResolutionService
       -scheduler: RequeryScheduler
-      +runDue(now: Instant): Promise<Int>
-      +tick(): Promise<void>
+      -timer: Timeout
+      +tick(now: Instant): Promise<void>
+      +onApplicationBootstrap(): void
+      +onModuleDestroy(): void
     }
   }
 
@@ -28,9 +34,14 @@ package "S3 :: Unknown Resolver" {
       -escalation: EscalationService
       -policy: RetryPolicy
       -calendar: BusinessCalendar
+      -transactions: PaymentTransactionManager
+      -idempotency: IdempotencyStore
+      -funds: PaymentFundsService
       +scheduleRequery(paymentRef: String): Promise<PaymentRetry>
       +resolve(paymentRef: String): Promise<ResolutionOutcome>
       +applyResult(outcome: ResolutionOutcome): Promise<PaymentView>
+      +rescheduleAfterFailure(retry: PaymentRetry, now: Instant): Promise<void>
+      +resolveUnknownPayment(paymentRef: String, request: ResolveUnknownRequest, idempotencyKey: String, actor: ActorContext): Promise<PaymentView>
     }
 
     class RequeryScheduler <<service>> {
@@ -44,7 +55,7 @@ package "S3 :: Unknown Resolver" {
     class EscalationService <<service>> {
       -audit: AuditPort
       -notifications: EscalationNotifier
-      +escalate(paymentRef: String, deadline: Instant, reason: String): Promise<EscalationTicket>
+      +escalate(paymentRef: String, deadline: Instant, reason: String, now: Instant, transaction?: PaymentTransaction): Promise<EscalationTicket>
     }
 
     class RetryPolicy <<service>> {
@@ -94,6 +105,8 @@ package "S3 :: Unknown Resolver" {
       +event: String
       +result: BillerResult
       +resolvedAt: Instant
+      +retry: PaymentRetry
+      +view: PaymentView
     }
 
     class PaymentView <<value object>> {
@@ -126,6 +139,9 @@ package "S3 :: Unknown Resolver" {
       +save(retry: PaymentRetry): Promise<PaymentRetry>
       +findDue(now: Instant): Promise<List<PaymentRetry>>
       +findByPayment(paymentRef: String): Promise<List<PaymentRetry>>
+      +claim(retryId: UUID, attemptNo: Int, now: Instant, leaseUntil: Instant): Promise<Boolean>
+      +advance(retryId: UUID, attemptNo: Int, data: RetryUpdate): Promise<Boolean>
+      +complete(retryId: UUID, lastResult: String): Promise<void>
     }
 
     interface PaymentQueryPort <<port>> {
@@ -178,7 +194,7 @@ package "External Collaborators" {
   }
 }
 
-UnknownResolverWorker --> UnknownResolutionService
+UnknownResolutionController --> UnknownResolutionService
 UnknownResolverWorker --> RequeryScheduler
 RequeryScheduler --> PaymentRetryRepository
 RequeryScheduler --> UnknownResolutionService
@@ -215,6 +231,10 @@ note right of UnknownResolutionService
   escalates at T+1; NetCo holds escalate at T+2.
   Compare-and-set prevents concurrent workers from
   resolving the same payment twice.
+  The support route requires step-up PAYMENT_RESOLVE and stores
+  the full evidence on the payment (history/audit keep a
+  255-character prefix). The worker timer is config-gated,
+  unref'd and cleared on destroy.
   API tag: "S3 Unknown Resolver" — docs/api/api-endpoints.md
 end note
 

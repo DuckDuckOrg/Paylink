@@ -1,5 +1,5 @@
-import { BadRequestException } from '@nestjs/common';
 import { MONEY_EGP, PaginationQueryDto } from '@paylink/platform';
+import type { FeeFormulaType, PromotionStatus } from '@prisma/client';
 import {
   IsIn,
   IsInt,
@@ -13,25 +13,12 @@ import {
   Min,
 } from 'class-validator';
 
-const IDEMPOTENCY_KEY = /^[\x21-\x7E]{8,128}$/;
-
-/** `Idempotency-Key` is optional but, when present, 8-128 visible ASCII. */
-export function parseIdempotencyKey(value: string | undefined): string | undefined {
-  if (!value) {
-    return undefined;
-  }
-  if (!IDEMPOTENCY_KEY.test(value)) {
-    throw new BadRequestException('Idempotency-Key must be 8-128 visible ASCII characters.');
-  }
-  return value;
-}
-
 export class CreateFeeRuleRequestDto {
   @IsUUID()
   billerId!: string;
 
   @IsIn(['FLAT', 'PERCENT_WITH_FLOOR', 'TIERED', 'ZERO'])
-  formulaType!: string;
+  formulaType!: FeeFormulaType;
 
   @IsOptional()
   @Matches(MONEY_EGP)
@@ -84,7 +71,7 @@ export class CreatePromotionRequestDto {
 export class UpdatePromotionRequestDto {
   @IsOptional()
   @IsIn(['SCHEDULED', 'ACTIVE', 'ENDED', 'DISABLED'])
-  status?: string;
+  status?: PromotionStatus;
 
   @IsOptional()
   @IsISO8601()
@@ -116,5 +103,5 @@ export class PromotionsQueryDto extends PaginationQueryDto {
 
   @IsOptional()
   @IsIn(['SCHEDULED', 'ACTIVE', 'ENDED', 'DISABLED'])
-  status?: string;
+  status?: PromotionStatus;
 }

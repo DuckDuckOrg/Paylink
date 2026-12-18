@@ -1,34 +1,34 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import type { Response } from 'express';
-import { PaymentsService, type PaymentActor } from './payments.service';
+import { AllowedActorTypes } from './actor-types.decorator';
+import { CurrentActor } from './current-actor.decorator';
+import { PaymentActorGuard } from './payment-actor.guard';
+import type { PaymentDetail } from './domain/payment-detail';
+import type { PaymentHistoryView } from './domain/payment-history-view';
+import type { PaymentPage } from './domain/payment-page';
+import type { RefundRequestView } from './domain/payment-detail';
+import { PaymentsService, type PaymentView, type RefundRequestResult } from './payments.service';
 import { RequireStepUp } from '../step-up/require-step-up.decorator';
+import type { ActorContext } from './ports/actor-context.port';
 import {
   InquiryRequestDto,
   PaymentSearchQueryDto,
   PayRequestDto,
   RefundDecisionCommandDto,
-  ResolveUnknownRequestDto,
   RefundRequestCommandDto,
 } from './dto/payments.dto';
-
-const header = (value: string | string[] | undefined): string | undefined =>
-  (Array.isArray(value) ? value[0] : value) || undefined;
-
-const actorFromHeaders = (headers: Record<string, string | string[] | undefined>): PaymentActor => {
-  const roles = header(headers['x-actor-roles']);
-  return {
-    actorId: header(headers['x-actor-id']),
-    actorType: header(headers['x-actor-type']),
-    ...(roles
-      ? {
-          roles: roles
-            .split(',')
-            .map((role) => role.trim())
-            .filter(Boolean),
-        }
-      : {}),
-  };
-};
 
 @Controller()
 export class PaymentsController {
@@ -36,109 +36,104 @@ export class PaymentsController {
 
   @Post('billers/:billerId/services/:serviceId/inquiries')
   @HttpCode(200)
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT')
   inquireBill(
     @Param('billerId') billerId: string,
     @Param('serviceId') serviceId: string,
     @Body() body: InquiryRequestDto,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-  ): Promise<unknown> {
-    return this.payments.inquireBill(billerId, serviceId, body, actorFromHeaders(headers));
+    @CurrentActor() actor: ActorContext,
+  ) {
+    return this.payments.inquireBill(billerId, serviceId, body, actor);
   }
 
   @Post('payments')
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT')
   async payBill(
     @Body() body: PayRequestDto,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-    @Res({ passthrough: true }) res?: Response,
-  ): Promise<unknown> {
-    const result = await this.payments.payBill(
-      body,
-      header(headers['idempotency-key']),
-      actorFromHeaders(headers),
-    );
-    if (res && result?.paymentRef) {
-      res.setHeader('Location', `/api/v1/payments/${result.paymentRef}`);
-    }
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentActor() actor: ActorContext,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<PaymentView> {
+    const result = await this.payments.payBill(body, idempotencyKey, actor);
+    response.setHeader('Location', `/api/v1/payments/${result.paymentRef}`);
     return result;
   }
 
   @Get('payments')
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT', 'STAFF')
   searchPayments(
     @Query() query: PaymentSearchQueryDto,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-  ): Promise<unknown> {
-    return this.payments.searchPayments(query, actorFromHeaders(headers));
+    @CurrentActor() actor: ActorContext,
+  ): Promise<PaymentPage> {
+    return this.payments.searchPayments(query, actor);
   }
 
   @Get('payments/:paymentRef')
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT', 'STAFF')
   getPayment(
     @Param('paymentRef') paymentRef: string,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-  ): Promise<unknown> {
-    return this.payments.getPayment(paymentRef, actorFromHeaders(headers));
+    @CurrentActor() actor: ActorContext,
+  ): Promise<PaymentDetail> {
+    return this.payments.getPayment(paymentRef, actor);
   }
 
   @Get('payments/:paymentRef/history')
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT', 'STAFF')
   getPaymentHistory(
     @Param('paymentRef') paymentRef: string,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-  ): Promise<unknown> {
-    return this.payments.getPaymentHistory(paymentRef, actorFromHeaders(headers));
+    @CurrentActor() actor: ActorContext,
+  ): Promise<PaymentHistoryView> {
+    return this.payments.getPaymentHistory(paymentRef, actor);
   }
 
   @Post('payments/:paymentRef/refunds')
-  requestRefund(
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('CUSTOMER', 'AGENT')
+  async requestRefund(
     @Param('paymentRef') paymentRef: string,
     @Body() body: RefundRequestCommandDto,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-  ): Promise<unknown> {
-    return this.payments.requestRefund(
-      paymentRef,
-      body,
-      header(headers['idempotency-key']),
-      actorFromHeaders(headers),
-    );
-  }
-
-  @Post('support/payments/:paymentRef/resolution')
-  @HttpCode(200)
-  resolveUnknownPayment(
-    @Param('paymentRef') paymentRef: string,
-    @Body() body: ResolveUnknownRequestDto,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-  ): Promise<unknown> {
-    return this.payments.resolveUnknownPayment(paymentRef, body, actorFromHeaders(headers));
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentActor() actor: ActorContext,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<RefundRequestResult> {
+    const result = await this.payments.requestRefund(paymentRef, body, idempotencyKey, actor);
+    // Only the released-Failed no-op answers REJECTED; a created request is
+    // always REQUESTED (201). `reasonCode` exists on both views, so it cannot
+    // discriminate them.
+    response.status(result.status === 'REJECTED' ? 200 : 201);
+    return result;
   }
 
   @Post('refunds/:refundRequestId/approve')
   @RequireStepUp('REFUND_APPROVE')
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('STAFF')
   @HttpCode(200)
   approveRefund(
-    @Param('refundRequestId') refundRequestId: string,
+    @Param('refundRequestId', new ParseUUIDPipe()) refundRequestId: string,
     @Body() body: RefundDecisionCommandDto,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-  ): Promise<unknown> {
-    return this.payments.approveRefund(
-      refundRequestId,
-      body,
-      header(headers['idempotency-key']),
-      actorFromHeaders(headers),
-    );
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentActor() actor: ActorContext,
+  ): Promise<RefundRequestView> {
+    return this.payments.approveRefund(refundRequestId, body, idempotencyKey, actor);
   }
 
   @Post('refunds/:refundRequestId/reject')
   @RequireStepUp('REFUND_REJECT')
+  @UseGuards(PaymentActorGuard)
+  @AllowedActorTypes('STAFF')
   @HttpCode(200)
   rejectRefund(
-    @Param('refundRequestId') refundRequestId: string,
+    @Param('refundRequestId', new ParseUUIDPipe()) refundRequestId: string,
     @Body() body: RefundDecisionCommandDto,
-    @Headers() headers: Record<string, string | string[] | undefined>,
-  ): Promise<unknown> {
-    return this.payments.rejectRefund(
-      refundRequestId,
-      body,
-      header(headers['idempotency-key']),
-      actorFromHeaders(headers),
-    );
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @CurrentActor() actor: ActorContext,
+  ): Promise<RefundRequestView> {
+    return this.payments.rejectRefund(refundRequestId, body, idempotencyKey, actor);
   }
 }

@@ -1,24 +1,27 @@
-export interface CatalogFieldRule {
+export interface BillerFieldDefinition {
   fieldName: string;
-  dataType: 'STRING' | 'NUMBER' | 'PHONE';
+  regex: string | null;
   required: boolean;
-  validationRegex: string | null;
-  displayOrder: number;
 }
 
-export interface CatalogServiceDescriptor {
+/** The S5 catalog's read-only view of one biller service. */
+export interface BillerServiceDescriptor {
   billerId: string;
-  billerCode: string;
-  billerEnabled: boolean;
-  settlementCycle: 'REAL_TIME' | 'BATCH';
   serviceId: string;
-  serviceEnabled: boolean;
-  inputFields: CatalogFieldRule[];
+  billerCode: string;
+  serviceCode: string;
+  enabled: boolean;
+  batchOnly: boolean;
+  fields: BillerFieldDefinition[];
 }
 
+/**
+ * S5 owns billers, services and input fields. S3 reads them through this
+ * port; it never reads `s5_biller` tables.
+ */
 export abstract class BillerCatalogPort {
-  abstract getService(
-    billerId: string,
-    serviceId: string,
-  ): Promise<CatalogServiceDescriptor | null>;
+  abstract getService(billerId: string, serviceId: string): Promise<BillerServiceDescriptor | null>;
+
+  /** Resolves the biller of a service at payment time, from the quote. */
+  abstract getServiceById(serviceId: string): Promise<BillerServiceDescriptor | null>;
 }

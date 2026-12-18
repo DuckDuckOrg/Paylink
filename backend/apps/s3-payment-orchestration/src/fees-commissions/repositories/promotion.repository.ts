@@ -1,39 +1,45 @@
 import { Injectable } from '@nestjs/common';
-import type { Promotion, Prisma, PromotionStatus } from '@prisma/client';
+import type { Promotion, PromotionStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
-import type { FeesTransaction } from '../ports/unit-of-work.port';
-import { clientFor } from './fees-unit-of-work';
+import type { PaymentTransaction } from '../../payments/unit-of-work.port';
+import { clientFor } from '../../payments/repositories/prisma-unit-of-work';
 
+/** A promotion row as the service supplies it. */
+export interface NewPromotion {
+  billerId: string;
+  name: string;
+  startsAt: Date;
+  endsAt: Date;
+  feeOverrideEgp?: string | null;
+  status: PromotionStatus;
+  createdByStaffId: string;
+}
+
+/** One keyset page request; the service owns cursor encoding. */
 export interface PromotionPageQuery {
   billerId?: string;
   status?: PromotionStatus;
   after?: { startsAt: Date; promotionId: string };
+  /** Fetch limit + 1 to learn whether another page exists. */
   take: number;
-}
-
-export interface PromotionUpdateData {
-  status?: PromotionStatus;
-  startsAt?: Date;
-  endsAt?: Date;
-  feeOverrideEgp?: string;
 }
 
 /** A promotion is active only inside its window and while its status says so. */
 export abstract class PromotionRepository {
-  abstract save(promotion: Promotion, transaction?: FeesTransaction): Promise<Promotion>;
-  abstract findById(promotionId: string, transaction?: FeesTransaction): Promise<Promotion | null>;
+  abstract save(promotion: Promotion, transaction?: PaymentTransaction): Promise<Promotion>;
+  abstract findById(
+    promotionId: string,
+    transaction?: PaymentTransaction,
+  ): Promise<Promotion | null>;
   abstract findActive(billerId: string, date: Date): Promise<Promotion | null>;
   abstract findByBiller(billerId: string): Promise<Promotion[]>;
-  abstract findPage(query: PromotionPageQuery): Promise<Promotion[]>;
   abstract findMany(args?: Prisma.PromotionFindManyArgs): Promise<Promotion[]>;
-  abstract create(
-    data: Prisma.PromotionCreateInput,
-    transaction?: FeesTransaction,
-  ): Promise<Promotion>;
+  abstract findPage(query: PromotionPageQuery): Promise<Promotion[]>;
+  abstract create(data: NewPromotion, transaction?: PaymentTransaction): Promise<Promotion>;
   abstract update(
     promotionId: string,
-    data: PromotionUpdateData,
-    transaction?: FeesTransaction,
+    data: Prisma.PromotionUpdateInput,
+    transaction?: PaymentTransaction,
   ): Promise<Promotion>;
 }
 
@@ -43,7 +49,7 @@ export class PrismaPromotionRepository extends PromotionRepository {
     super();
   }
 
-  save(promotion: Promotion, transaction?: FeesTransaction): Promise<Promotion> {
+  save(promotion: Promotion, transaction?: PaymentTransaction): Promise<Promotion> {
     const { promotionId, ...data } = promotion;
     return clientFor(this.prisma, transaction).promotion.upsert({
       where: { promotionId },
@@ -52,7 +58,7 @@ export class PrismaPromotionRepository extends PromotionRepository {
     });
   }
 
-  findById(promotionId: string, transaction?: FeesTransaction): Promise<Promotion | null> {
+  findById(promotionId: string, transaction?: PaymentTransaction): Promise<Promotion | null> {
     return clientFor(this.prisma, transaction).promotion.findUnique({ where: { promotionId } });
   }
 
@@ -75,39 +81,48 @@ export class PrismaPromotionRepository extends PromotionRepository {
     });
   }
 
-  findPage({ billerId, status, after, take }: PromotionPageQuery): Promise<Promotion[]> {
-    const where: Prisma.PromotionWhereInput = {
-      ...(billerId ? { billerId } : {}),
-      ...(status ? { status } : {}),
-      ...(after
-        ? {
-            OR: [
-              { startsAt: { lt: after.startsAt } },
-              { startsAt: after.startsAt, promotionId: { lt: after.promotionId } },
-            ],
-          }
-        : {}),
-    };
-    return this.prisma.promotion.findMany({
-      where,
-      orderBy: [{ startsAt: 'desc' }, { promotionId: 'desc' }],
-      take,
-    });
-  }
-
   findMany(args?: Prisma.PromotionFindManyArgs): Promise<Promotion[]> {
     return this.prisma.promotion.findMany(args);
   }
 
-  create(data: Prisma.PromotionCreateInput, transaction?: FeesTransaction): Promise<Promotion> {
-    return clientFor(this.prisma, transaction).promotion.create({ data });
+  findPage(query: PromotionPageQuery): Promise<Promotion[]> {
+    const where: Prisma.PromotionWhereInput = {};
+    if (query.billerId) {
+      where.billerId = query.billerId;
+    }
+    if (query.status) {
+      where.status = query.status;
+    }
+    if (query.after) {
+      const { startsAt, promotionId } = query.after;
+      where.AND = [
+        {
+          OR: [{ startsAt: { lt: startsAt } }, { startsAt, promotionId: { lt: promotionId } }],
+        },
+      ];
+    }
+
+    return this.prisma.promotion.findMany({
+      where,
+      orderBy: [{ startsAt: 'desc' }, { promotionId: 'desc' }],
+      take: query.take,
+    });
+  }
+
+  create(data: NewPromotion, transaction?: PaymentTransaction): Promise<Promotion> {
+    return clientFor(this.prisma, transaction).promotion.create({
+      data: { ...data, feeOverrideEgp: data.feeOverrideEgp ?? null },
+    });
   }
 
   update(
     promotionId: string,
-    data: PromotionUpdateData,
-    transaction?: FeesTransaction,
+    data: Prisma.PromotionUpdateInput,
+    transaction?: PaymentTransaction,
   ): Promise<Promotion> {
-    return clientFor(this.prisma, transaction).promotion.update({ where: { promotionId }, data });
+    return clientFor(this.prisma, transaction).promotion.update({
+      where: { promotionId },
+      data,
+    });
   }
 }

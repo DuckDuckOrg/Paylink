@@ -1,35 +1,55 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { FeeRule } from '@prisma/client';
+import type { FeeFormulaType, FeeRule } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
-import type { FeesTransaction } from '../ports/unit-of-work.port';
-import { clientFor } from './fees-unit-of-work';
+import type { PaymentTransaction } from '../../payments/unit-of-work.port';
+import { clientFor } from '../../payments/repositories/prisma-unit-of-work';
 
+/** A server-assigned fee-rule version as the service supplies it. */
+export interface NewFeeRule {
+  billerId: string;
+  version: number;
+  formulaType: FeeFormulaType;
+  flatAmountEgp?: string | null;
+  rateBps?: number | null;
+  minFeeEgp?: string | null;
+  maxFeeEgp?: string | null;
+  tierThresholdEgp?: string | null;
+  effectiveFrom: Date;
+  effectiveTo?: Date | null;
+  createdByStaffId: string;
+}
+
+/** One keyset page request; the service owns cursor encoding. */
 export interface FeeRulePageQuery {
   billerId?: string;
   effectiveAt?: Date;
   after?: { effectiveFrom: Date; version: number; feeRuleId: string };
+  /** Fetch limit + 1 to learn whether another page exists. */
   take: number;
 }
 
-/** The unique `(billerId, version)` key lost a race; the caller re-reads and retries. */
+/** The unique `(billerId, version)` race, translated out of Prisma. */
 export class FeeRuleVersionConflictError extends Error {
   constructor() {
-    super('Fee rule version is already used.');
+    super('fee rule version already exists');
     this.name = 'FeeRuleVersionConflictError';
   }
 }
 
+const isUniqueViolation = (error: unknown): boolean =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+
 /** Fee rules are versioned per biller; the effective one is chosen by date. */
 export abstract class FeeRuleRepository {
-  abstract save(rule: FeeRule, transaction?: FeesTransaction): Promise<FeeRule>;
-  abstract findById(feeRuleId: string, transaction?: FeesTransaction): Promise<FeeRule | null>;
+  abstract save(rule: FeeRule): Promise<FeeRule>;
+  abstract findById(feeRuleId: string): Promise<FeeRule | null>;
   abstract findEffective(billerId: string, date: Date): Promise<FeeRule | null>;
   abstract findByBiller(billerId: string): Promise<FeeRule[]>;
-  abstract findPage(query: FeeRulePageQuery): Promise<FeeRule[]>;
-  abstract findMaxVersion(billerId: string, transaction?: FeesTransaction): Promise<number>;
   abstract findMany(args?: Prisma.FeeRuleFindManyArgs): Promise<FeeRule[]>;
-  abstract create(data: Prisma.FeeRuleCreateInput, transaction?: FeesTransaction): Promise<FeeRule>;
+  abstract findMaxVersion(billerId: string, transaction?: PaymentTransaction): Promise<number>;
+  abstract findPage(query: FeeRulePageQuery): Promise<FeeRule[]>;
+  abstract create(data: NewFeeRule, transaction?: PaymentTransaction): Promise<FeeRule>;
 }
 
 @Injectable()
@@ -38,17 +58,17 @@ export class PrismaFeeRuleRepository extends FeeRuleRepository {
     super();
   }
 
-  save(rule: FeeRule, transaction?: FeesTransaction): Promise<FeeRule> {
+  save(rule: FeeRule): Promise<FeeRule> {
     const { feeRuleId, ...data } = rule;
-    return clientFor(this.prisma, transaction).feeRule.upsert({
+    return this.prisma.feeRule.upsert({
       where: { feeRuleId },
       update: data,
       create: rule,
     });
   }
 
-  findById(feeRuleId: string, transaction?: FeesTransaction): Promise<FeeRule | null> {
-    return clientFor(this.prisma, transaction).feeRule.findUnique({ where: { feeRuleId } });
+  findById(feeRuleId: string): Promise<FeeRule | null> {
+    return this.prisma.feeRule.findUnique({ where: { feeRuleId } });
   }
 
   findEffective(billerId: string, date: Date): Promise<FeeRule | null> {
@@ -69,49 +89,55 @@ export class PrismaFeeRuleRepository extends FeeRuleRepository {
     });
   }
 
-  findPage({ billerId, effectiveAt, after, take }: FeeRulePageQuery): Promise<FeeRule[]> {
-    const where: Prisma.FeeRuleWhereInput = {
-      ...(billerId ? { billerId } : {}),
-      ...(effectiveAt ? { effectiveFrom: { lte: effectiveAt } } : {}),
-      ...(after
-        ? {
-            OR: [
-              { effectiveFrom: { lt: after.effectiveFrom } },
-              { effectiveFrom: after.effectiveFrom, version: { lt: after.version } },
-              {
-                effectiveFrom: after.effectiveFrom,
-                version: after.version,
-                feeRuleId: { lt: after.feeRuleId },
-              },
-            ],
-          }
-        : {}),
-    };
-    return this.prisma.feeRule.findMany({
-      where,
-      orderBy: [{ effectiveFrom: 'desc' }, { version: 'desc' }, { feeRuleId: 'desc' }],
-      take,
-    });
-  }
-
-  async findMaxVersion(billerId: string, transaction?: FeesTransaction): Promise<number> {
-    const row = await clientFor(this.prisma, transaction).feeRule.findFirst({
-      where: { billerId },
-      orderBy: { version: 'desc' },
-      select: { version: true },
-    });
-    return row?.version ?? 0;
-  }
-
   findMany(args?: Prisma.FeeRuleFindManyArgs): Promise<FeeRule[]> {
     return this.prisma.feeRule.findMany(args);
   }
 
-  async create(data: Prisma.FeeRuleCreateInput, transaction?: FeesTransaction): Promise<FeeRule> {
+  async findMaxVersion(billerId: string, transaction?: PaymentTransaction): Promise<number> {
+    const latest = await clientFor(this.prisma, transaction).feeRule.findFirst({
+      where: { billerId },
+      orderBy: { version: 'desc' },
+      select: { version: true },
+    });
+    return latest?.version ?? 0;
+  }
+
+  findPage(query: FeeRulePageQuery): Promise<FeeRule[]> {
+    const where: Prisma.FeeRuleWhereInput = {};
+    if (query.billerId) {
+      where.billerId = query.billerId;
+    }
+    if (query.effectiveAt) {
+      where.effectiveFrom = { lte: query.effectiveAt };
+      where.OR = [{ effectiveTo: null }, { effectiveTo: { gt: query.effectiveAt } }];
+    }
+    if (query.after) {
+      const { effectiveFrom, version, feeRuleId } = query.after;
+      where.AND = [
+        {
+          OR: [
+            { effectiveFrom: { lt: effectiveFrom } },
+            { effectiveFrom, version: { lt: version } },
+            { effectiveFrom, version, feeRuleId: { lt: feeRuleId } },
+          ],
+        },
+      ];
+    }
+
+    return this.prisma.feeRule.findMany({
+      where,
+      orderBy: [{ effectiveFrom: 'desc' }, { version: 'desc' }, { feeRuleId: 'desc' }],
+      take: query.take,
+    });
+  }
+
+  async create(data: NewFeeRule, transaction?: PaymentTransaction): Promise<FeeRule> {
     try {
-      return await clientFor(this.prisma, transaction).feeRule.create({ data });
+      return await clientFor(this.prisma, transaction).feeRule.create({
+        data: { ...data, effectiveTo: data.effectiveTo ?? null },
+      });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      if (isUniqueViolation(error)) {
         throw new FeeRuleVersionConflictError();
       }
       throw error;

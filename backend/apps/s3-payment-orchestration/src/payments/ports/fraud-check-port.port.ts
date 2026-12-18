@@ -1,27 +1,22 @@
-export interface ReserveAllowanceCommand {
+export interface PaymentContext {
   customerId: string;
-  verificationTier: 'BASIC' | 'VERIFIED';
+  walletId: string;
+  billerId: string;
   amountEgp: string;
-  totalEgp: string;
-  paymentRef: string;
-  occurredAt: string;
+  attemptId: string;
+  occurredAt: Date;
 }
 
-export interface ReserveAllowanceResult {
+export interface FraudDecision {
   allowed: boolean;
-  code?: 'PAYMENT_LIMIT_EXCEEDED';
+  reasonCode?: string;
   reason?: string;
-  businessDate: string;
-  limitRuleId?: string;
 }
 
-export interface ReleaseAllowanceCommand {
-  customerId: string;
-  businessDate: string;
-  totalEgp: string;
-}
-
+/**
+ * S4 owns velocity, limits and the daily allowance. S3 asks once per attempt
+ * and never reads `s4_fraud` tables.
+ */
 export abstract class FraudCheckPort {
-  abstract reserveAllowance(command: ReserveAllowanceCommand): Promise<ReserveAllowanceResult>;
-  abstract releaseAllowance(command: ReleaseAllowanceCommand): Promise<void>;
+  abstract check(context: PaymentContext): Promise<FraudDecision>;
 }

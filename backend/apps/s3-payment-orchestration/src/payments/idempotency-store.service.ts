@@ -1,100 +1,101 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { BadRequestException, ConflictException, HttpException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import type { ActorType, IdempotencyRecord } from '@prisma/client';
+import type { IdempotencyResponse } from './domain/idempotency-response';
 import { IdempotencyRecordRepository } from './repositories/idempotency-record.repository';
+import type { PaymentTransaction } from './unit-of-work.port';
 
-export const PAY_BILL_ENDPOINT = 'POST /payments';
-const IDEMPOTENCY_RETENTION_DAYS = 90;
+const VISIBLE_ASCII = /^[\x21-\x7e]{8,128}$/;
 
-const canonical = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(canonical);
-  }
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, entry]) => [key, canonical(entry)]),
-    );
-  }
-  return value;
-};
+export interface IdempotencyClaimInput {
+  actorType: ActorType;
+  actorId: string;
+  endpoint: string;
+  key: string;
+  hash: string;
+  now: Date;
+  retentionUntil: Date;
+}
 
-export function requirePaymentIdempotencyKey(raw: string | undefined): string {
-  const key = raw?.trim();
-  if (!key || key.length < 8 || key.length > 128 || /[^\x21-\x7e]/.test(key)) {
+export type IdempotencyDecision =
+  | { kind: 'PROCEED'; record: IdempotencyRecord; claimed: boolean }
+  | { kind: 'REPLAY'; record: IdempotencyRecord };
+
+/** OpenAPI `IdempotencyKey`: 8-128 visible ASCII characters. */
+export function requireIdempotencyKey(key: string | undefined): string {
+  if (!key || !VISIBLE_ASCII.test(key)) {
     throw new BadRequestException({
       code: 'VALIDATION_ERROR',
-      message: 'Idempotency-Key header is required and must be 8-128 visible ASCII characters.',
+      message: 'Idempotency-Key must be 8-128 visible ASCII characters.',
     });
   }
   return key;
 }
 
-export function hashPayRequestPayload(payload: unknown): string {
-  return createHash('sha256')
-    .update(JSON.stringify(canonical(payload)), 'utf8')
-    .digest('hex');
-}
-
-export function replayOrThrow(record: IdempotencyRecord): unknown | null {
-  if (record.status !== 'COMPLETED') {
-    return null;
-  }
-  if (record.responseStatus && record.responseStatus >= 400) {
-    throw new HttpException(
-      (record.responseSnapshot as Record<string, unknown>) ?? { message: 'Request failed' },
-      record.responseStatus,
-    );
-  }
-  return record.responseSnapshot ?? null;
-}
-
+/**
+ * Application rule around the durable unique claim: the key is scoped to the
+ * actor and endpoint, bound to the payload hash, replayed when complete and
+ * rejected when the same key carries a different payload. A conflict is never
+ * stored as a row.
+ */
 @Injectable()
 export class IdempotencyStore {
   constructor(private readonly records: IdempotencyRecordRepository) {}
 
-  async claim(
+  async claim(input: IdempotencyClaimInput): Promise<IdempotencyDecision> {
+    const claim = await this.records.claim({
+      actorType: input.actorType,
+      actorId: input.actorId,
+      endpoint: input.endpoint,
+      idempotencyKey: input.key,
+      payloadHash: input.hash,
+      status: 'IN_FLIGHT',
+      startedAt: input.now,
+      retentionUntil: input.retentionUntil,
+    });
+
+    if (!claim.claimed) {
+      if (!claim.payloadHashMatches) {
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_KEY_REUSED',
+          message: 'This Idempotency-Key was already used with a different payload.',
+        });
+      }
+      if (claim.record.status === 'COMPLETED') {
+        return { kind: 'REPLAY', record: claim.record };
+      }
+    }
+
+    // `claimed` is false for an in-flight duplicate: the caller decides whether
+    // to join the work or reject it, while payBill keeps its resume behaviour.
+    return { kind: 'PROCEED', record: claim.record, claimed: claim.claimed };
+  }
+
+  get(
     actorType: ActorType,
     actorId: string,
     endpoint: string,
     key: string,
-    payload: unknown,
-    now = new Date(),
-  ): Promise<{ record: IdempotencyRecord; replayed: unknown | null }> {
-    const retentionUntil = new Date(now.getTime() + IDEMPOTENCY_RETENTION_DAYS * 86_400_000);
-    const result = await this.records.claim({
-      idempotencyId: randomUUID(),
-      actorType,
-      actorId,
-      endpoint,
-      idempotencyKey: key,
-      payloadHash: hashPayRequestPayload(payload),
-      responseSnapshot: null,
-      responseStatus: null,
-      status: 'IN_FLIGHT',
-      paymentRef: null,
-      startedAt: now,
-      completedAt: null,
-      retentionUntil,
-    });
+  ): Promise<IdempotencyRecord | null> {
+    return this.records.find(actorType, actorId, endpoint, key);
+  }
 
-    if (!result.claimed) {
-      if (!result.payloadHashMatches) {
-        throw new ConflictException({
-          code: 'IDEMPOTENCY_KEY_REUSED',
-          message: 'Idempotency-Key reused with a different payload.',
-        });
-      }
-      if (result.record.status === 'COMPLETED') {
-        return { record: result.record, replayed: replayOrThrow(result.record) };
-      }
-      throw new ConflictException({
-        code: 'STATE_CONFLICT',
-        message: 'An identical payment request is still in flight.',
-      });
-    }
+  findById(idempotencyId: string): Promise<IdempotencyRecord | null> {
+    return this.records.findById(idempotencyId);
+  }
 
-    return { record: result.record, replayed: null };
+  complete(
+    record: IdempotencyRecord,
+    response: IdempotencyResponse,
+    transaction?: PaymentTransaction,
+  ): Promise<void> {
+    return this.records.complete(record, response, transaction);
+  }
+
+  attachPayment(
+    record: IdempotencyRecord,
+    paymentRef: string,
+    transaction?: PaymentTransaction,
+  ): Promise<void> {
+    return this.records.attachPayment(record, paymentRef, transaction);
   }
 }

@@ -1,86 +1,75 @@
 import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { Money } from '@paylink/platform';
-import type { FeeFormulaType } from '@prisma/client';
-import { FlatFeeStrategy, type FeeRuleInputs } from './flat-fee-strategy.service';
+import type { FeeRule } from '@prisma/client';
+import type { FeeCalculation } from './domain/fee-calculation';
+import { FeeFormulaStrategy } from './fee-formula-strategy';
+import { FeeMath } from './fee-math';
+import { FlatFeeStrategy } from './flat-fee-strategy.service';
 import { PercentWithFloorStrategy } from './percent-with-floor-strategy.service';
-import { PromotionPolicy, type PromotionInput } from './promotion-policy.service';
+import { PromotionPolicy } from './promotion-policy.service';
+import { FeeRuleRepository } from './repositories/fee-rule.repository';
+import { RoundingPolicy, requireFeeRuleAmount } from './rounding-policy.service';
 import { TieredFeeStrategy } from './tiered-fee-strategy.service';
 import { ZeroFeeStrategy } from './zero-fee-strategy.service';
 
-export interface FeeRuleForCalculation extends FeeRuleInputs {
-  feeRuleId: string;
-  version: number;
-  formulaType: FeeFormulaType;
-}
-
-export interface CalculateFeeInput {
-  amountEgp: string;
-  rule: FeeRuleForCalculation;
-  promotion?: PromotionInput | null;
-  now?: Date;
-}
-
-export interface FeeCalculationResult {
-  amountEgp: string;
-  feeEgp: string;
-  totalEgp: string;
-  feeRuleId: string;
-  feeRuleVersion: number;
-  promotionId: string | null;
-}
-
+/**
+ * Applies the effective fee rule to the bill amount: the formula rounds
+ * half-up once, the floor raises it, the cap lowers it, and an active
+ * promotion replaces it. The rule version and promotion are returned so the
+ * quote can lock them.
+ */
 @Injectable()
 export class FeeCalculator {
+  private readonly strategies: FeeFormulaStrategy[];
+
   constructor(
-    private readonly flat: FlatFeeStrategy,
-    private readonly percentWithFloor: PercentWithFloorStrategy,
-    private readonly tiered: TieredFeeStrategy,
-    private readonly zero: ZeroFeeStrategy,
-    private readonly promotionPolicy: PromotionPolicy,
-  ) {}
+    private readonly rules: FeeRuleRepository,
+    private readonly promotions: PromotionPolicy,
+    private readonly rounding: RoundingPolicy,
+    flat: FlatFeeStrategy,
+    percent: PercentWithFloorStrategy,
+    tiered: TieredFeeStrategy,
+    zero: ZeroFeeStrategy,
+  ) {
+    this.strategies = [flat, percent, tiered, zero];
+  }
 
-  calculate(input: CalculateFeeInput): FeeCalculationResult {
-    const amount = Money.from(input.amountEgp);
-    const now = input.now ?? new Date();
-    const activePromotion = this.promotionPolicy.resolve(input.promotion, now);
-
-    let feeAmount: string;
-    let promotionId: string | null = null;
-    if (activePromotion) {
-      feeAmount = activePromotion.feeOverrideEgp;
-      promotionId = activePromotion.promotionId;
-    } else {
-      feeAmount = this.computeByFormula(amount.amount, input.rule);
+  async calculate(billerId: string, amount: Money, date: Date): Promise<FeeCalculation> {
+    const effectiveRule = await this.rules.findEffective(billerId, date);
+    if (!effectiveRule) {
+      throw new UnprocessableEntityException({
+        code: 'FEE_RULE_MISSING',
+        message: 'No effective fee rule exists for this biller.',
+      });
     }
 
-    const fee = Money.from(feeAmount);
-    const total = amount.add(fee);
+    const promotion = await this.promotions.activePromotion(billerId, date);
+    // §2.6: an active promotion is 0.00 for the whole window. The stored
+    // override is admin configuration that S3-3 owns; it never raises the
+    // customer price above the documented zero.
+    const fee = promotion ? Money.zero : this.applyStrategy(effectiveRule, amount);
+
+    const rounded = this.rounding.roundHalfUp(fee);
+    const capped =
+      effectiveRule.maxFeeEgp === null || effectiveRule.maxFeeEgp === undefined
+        ? rounded
+        : FeeMath.min(rounded, requireFeeRuleAmount(effectiveRule.maxFeeEgp, 'maxFeeEgp'));
 
     return {
-      amountEgp: amount.amount,
-      feeEgp: fee.amount,
-      totalEgp: total.amount,
-      feeRuleId: input.rule.feeRuleId,
-      feeRuleVersion: input.rule.version,
-      promotionId,
+      fee: capped,
+      effectiveRule,
+      promotionId: promotion?.promotionId ?? null,
     };
   }
 
-  private computeByFormula(amountEgp: string, rule: FeeRuleForCalculation): string {
-    switch (rule.formulaType) {
-      case 'FLAT':
-        return this.flat.calculate(amountEgp, rule);
-      case 'PERCENT_WITH_FLOOR':
-        return this.percentWithFloor.calculate(amountEgp, rule);
-      case 'TIERED':
-        return this.tiered.calculate(amountEgp, rule);
-      case 'ZERO':
-        return this.zero.calculate();
-      default:
-        throw new UnprocessableEntityException({
-          code: 'UNPROCESSABLE_ENTITY',
-          message: `Unsupported fee formula type: ${String(rule.formulaType)}`,
-        });
+  private applyStrategy(rule: FeeRule, amount: Money): Money {
+    const strategy = this.strategies.find((candidate) => candidate.supports(rule.formulaType));
+    if (!strategy) {
+      throw new UnprocessableEntityException({
+        code: 'FEE_RULE_INVALID',
+        message: `Unsupported fee formula ${rule.formulaType}`,
+      });
     }
+    return strategy.calculate(rule, amount);
   }
 }

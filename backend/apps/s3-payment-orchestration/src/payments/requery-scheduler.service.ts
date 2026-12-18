@@ -1,51 +1,57 @@
-import { randomUUID } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
-import type { RetryKind, RetryStatus } from '@prisma/client';
-import { BusinessCalendar } from './business-calendar.service';
-import { RetryPolicy } from './retry-policy.service';
+import { Injectable, Logger } from '@nestjs/common';
+import type { PaymentRetry } from '@prisma/client';
+import { UnknownResolutionService } from '../unknown-resolution/unknown-resolution-service.service';
+import { PaymentRetryRepository } from './repositories/payment-retry.repository';
 
-export interface ScheduledRetryDraft {
-  retryId: string;
-  paymentRef: string;
-  retryKind: RetryKind;
-  attemptNo: number;
-  maxAttempts: number;
-  nextDueAt: Date;
-  status: RetryStatus;
-  lastResult: string | null;
-}
+/** Long enough for one resolve cycle; a crashed worker's row becomes due again. */
+export const RETRY_LEASE_MS = 5 * 60_000;
 
+/**
+ * Thin policy over the retry queue: lease one due attempt per row, ask the
+ * resolver for an outcome, apply it. A failure on one row is rescheduled and
+ * never stops the batch.
+ */
 @Injectable()
 export class RequeryScheduler {
+  private readonly logger = new Logger(RequeryScheduler.name);
+
   constructor(
-    private readonly policy: RetryPolicy,
-    private readonly calendar: BusinessCalendar,
+    private readonly retries: PaymentRetryRepository,
+    private readonly resolver: UnknownResolutionService,
   ) {}
 
-  scheduleTimeoutRequery(paymentRef: string, now = new Date()): ScheduledRetryDraft {
-    const nextDueAt = this.policy.nextDueAt(1, now) ?? new Date(now.getTime() + 60_000);
-    return {
-      retryId: randomUUID(),
-      paymentRef,
-      retryKind: 'TIMEOUT_REQUERY',
-      attemptNo: 1,
-      maxAttempts: this.policy.maxAttempts(),
-      nextDueAt,
-      status: 'PENDING',
-      lastResult: null,
-    };
+  due(now = new Date()): Promise<PaymentRetry[]> {
+    return this.retries.findDue(now);
   }
 
-  scheduleBatchPickup(paymentRef: string, now = new Date()): ScheduledRetryDraft {
-    return {
-      retryId: randomUUID(),
-      paymentRef,
-      retryKind: 'BATCH_RESULT',
-      attemptNo: 1,
-      maxAttempts: 1,
-      nextDueAt: this.calendar.nextBatchPickup(now),
-      status: 'PENDING',
-      lastResult: null,
-    };
+  async runDue(now = new Date()): Promise<number> {
+    const rows = await this.due(now);
+    let processed = 0;
+
+    for (const row of rows) {
+      try {
+        const claimed = await this.retries.claim(
+          row.retryId,
+          row.attemptNo,
+          now,
+          new Date(now.getTime() + RETRY_LEASE_MS),
+        );
+        if (!claimed) {
+          continue;
+        }
+        const outcome = await this.resolver.resolve(row.paymentRef, now);
+        await this.resolver.applyResult(outcome);
+        processed += 1;
+      } catch (error) {
+        this.logger.warn(
+          `retry ${row.retryId} for ${row.paymentRef} failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        await this.resolver.rescheduleAfterFailure(row, now).catch(() => undefined);
+      }
+    }
+
+    return processed;
   }
 }

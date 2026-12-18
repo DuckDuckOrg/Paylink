@@ -1,70 +1,34 @@
-export interface CustomerWalletContext {
-  customerId: string;
-  walletId: string;
-  verificationTier: 'BASIC' | 'VERIFIED';
-  accountStatus: 'ACTIVE' | 'BLOCKED';
-  walletStatus: 'ACTIVE' | 'FROZEN';
-}
-
-export interface PlaceHoldCommand {
+export interface LedgerStepCommand {
   sagaId: string;
   step: string;
   paymentRef: string;
-  walletId: string;
-  amountEgp: string;
-  actorType: 'CUSTOMER' | 'AGENT' | 'STAFF' | 'SYSTEM';
-  actorId: string;
+  walletId?: string;
+  amountEgp?: string;
+  feeEgp?: string;
+  commissionEgp?: string;
+  businessDate?: string;
+}
+
+export type LedgerStepStatus = 'DONE' | 'REFUSED' | 'UNKNOWN';
+
+export interface LedgerStepResult {
+  status: LedgerStepStatus;
+  ledgerTransactionId?: string;
   reason?: string;
 }
 
-export interface PlaceHoldResult {
-  holdId: string;
-  walletId: string;
-  ledgerTransactionId: string;
-}
-
-export interface SettleHoldCommand {
-  sagaId: string;
-  step: string;
-  paymentRef: string;
-  principalEgp: string;
-  feeEgp: string;
-  commissionEgp: string;
-  actorType: 'CUSTOMER' | 'AGENT' | 'STAFF' | 'SYSTEM';
-  actorId: string;
-}
-
-export interface SettleHoldResult {
-  settlementId: string;
-  ledgerTransactionId: string;
-}
-
-export interface ReleaseHoldCommand {
-  sagaId: string;
-  step: string;
-  paymentRef: string;
-  refundId: string;
-  reason?: string;
-  actorType: 'CUSTOMER' | 'AGENT' | 'STAFF' | 'SYSTEM';
-  actorId: string;
-}
-
-export interface ReleaseHoldResult {
-  releaseId: string;
-  ledgerTransactionId: string;
-}
-
-export interface HoldStatus {
-  holdId: string;
-  paymentRef: string;
-  status: 'ACTIVE' | 'RELEASED' | 'SETTLED';
-  amountEgp: string;
-}
-
+/**
+ * S2 owns ledger lines, the balance projection and the daily allowance.
+ * Every call carries `(sagaId, step)` and is idempotent on that pair: a retry
+ * returns the stored acknowledgement instead of moving money twice.
+ */
 export abstract class LedgerPort {
-  abstract getWalletContext(customerId: string): Promise<CustomerWalletContext | null>;
-  abstract getHoldStatus(paymentRef: string): Promise<HoldStatus | null>;
-  abstract placeHold(command: PlaceHoldCommand): Promise<PlaceHoldResult>;
-  abstract settleHold(command: SettleHoldCommand): Promise<SettleHoldResult>;
-  abstract releaseHold(command: ReleaseHoldCommand): Promise<ReleaseHoldResult>;
+  abstract holdFunds(command: LedgerStepCommand): Promise<LedgerStepResult>;
+  abstract settleHold(command: LedgerStepCommand): Promise<LedgerStepResult>;
+  abstract releaseHold(command: LedgerStepCommand): Promise<LedgerStepResult>;
+  /** Named compensation for a partially posted settlement. */
+  abstract reverseSettle(command: LedgerStepCommand): Promise<LedgerStepResult>;
+
+  /** Reads the acknowledgement after a timeout; null means nothing committed. */
+  abstract readStep(sagaId: string, step: string): Promise<LedgerStepResult | null>;
 }
