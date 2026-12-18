@@ -273,9 +273,10 @@ docker compose down          # keep volumes
 docker compose down -v       # delete data
 ```
 
-Compose starts `postgres`, `redis`, `kafka`, the one-shot `kafka-init` job, one
-`migrate-<service>` job per service, the seven services and Portainer. Each app
-waits for its own migration job to finish successfully.
+By default Compose starts `postgres`, `redis`, `kafka`, the one-shot `kafka-init`
+job, one `migrate-<service>` job per service and the seven services. Portainer is
+optional in the `tools` profile and is not started by default. Each app waits for
+its own migration job to finish successfully.
 
 Run or rebuild one service without touching the others:
 
@@ -301,9 +302,11 @@ docker compose up -d --scale s3-payment-orchestration=3
 
 ## Container UI
 
-Portainer CE runs in the stack at `http://localhost:9000` (HTTP) and
-`https://localhost:9443`. Create the admin account on first visit. Remove the
-`portainer` service for a public deployment, or put it behind authentication.
+Portainer CE is an optional local tool behind the `tools` Compose profile; start
+it with `docker compose --profile tools up -d portainer`. It is then available at
+`http://localhost:9000` (HTTP) and `https://localhost:9443`. Create the admin
+account on first visit. Do not enable it on a public deployment, or put it behind
+authentication and TLS.
 
 ## Nix development (devenv)
 
