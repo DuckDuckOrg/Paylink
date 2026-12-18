@@ -15,6 +15,10 @@ export PORTAINER_HTTPS_PORT="${PORTAINER_HTTPS_PORT:-9444}"
 export PAYLINK_TAG="${PAYLINK_TAG:-verify}"
 # Generated per run; secrets never live in tracked files.
 export BETTER_AUTH_SECRET="${BETTER_AUTH_SECRET:-$(node -p "require('node:crypto').randomBytes(32).toString('hex')")}"
+export INTERNAL_SERVICE_TOKEN="${INTERNAL_SERVICE_TOKEN:-$(node -p "require('node:crypto').randomBytes(24).toString('hex')")}"
+export S2_REGISTRATION_HMAC_KID="${S2_REGISTRATION_HMAC_KID:-k1}"
+export S2_REGISTRATION_HMAC_SECRET="${S2_REGISTRATION_HMAC_SECRET:-$(node -p "require('node:crypto').randomBytes(32).toString('hex')")}"
+export S2_REGISTRATION_KEY_ENCRYPTION_SECRET="${S2_REGISTRATION_KEY_ENCRYPTION_SECRET:-$(node -p "require('node:crypto').randomBytes(32).toString('hex')")}"
 HEALTH_URL="http://127.0.0.1:${S1_PORT}"
 
 compose() {

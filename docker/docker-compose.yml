@@ -24,6 +24,11 @@ x-app-env: &app-env
   S7_URL: http://s7-reconciliation:3000
   # Shared secret for S1's internal step-up verifier: S1 verifies it, S2/S3/S4 call it.
   INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
+  # S2 registration key envelope. Required for S2 to boot: generate dev values,
+  # never reuse them outside a local stack.
+  S2_REGISTRATION_HMAC_KID: ${S2_REGISTRATION_HMAC_KID:-k1}
+  S2_REGISTRATION_HMAC_SECRET: ${S2_REGISTRATION_HMAC_SECRET:?set S2_REGISTRATION_HMAC_SECRET}
+  S2_REGISTRATION_KEY_ENCRYPTION_SECRET: ${S2_REGISTRATION_KEY_ENCRYPTION_SECRET:?set S2_REGISTRATION_KEY_ENCRYPTION_SECRET}
   # Movable refund route ownership; the non-owner answers 503.
 
 x-healthcheck: &healthcheck
