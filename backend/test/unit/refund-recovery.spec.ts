@@ -1,3 +1,5 @@
+import { Money } from '@paylink/platform';
+import type { RefundRequestView } from '../../apps/s3-payment-orchestration/src/payments/domain/payment-detail';
 import {
   RefundIntent,
   RefundRecoveryRepository,
@@ -7,21 +9,25 @@ import {
   RefundResumePort,
 } from '../../apps/s3-payment-orchestration/src/payments/ports/refund-resume.port';
 import {
+  CompleteRefundInput,
+  RefundCompletionPort,
+} from '../../apps/s3-payment-orchestration/src/payments/refund-completion.service';
+import {
   REFUND_RECOVERY_AFTER_MS,
   RefundRecoveryWorker,
   refundRetryDelayMs,
 } from '../../apps/s3-payment-orchestration/src/payments/workers/refund-recovery.worker';
 
 class FakeRecoveryRepository extends RefundRecoveryRepository {
-  readonly completed: string[] = [];
   readonly attempts = new Map<string, number>();
   readonly nextAttempts: Date[] = [];
-  readonly intents: RefundIntent[];
   lastLimit?: number;
 
-  constructor(intents: RefundIntent[]) {
+  constructor(
+    readonly intents: RefundIntent[],
+    private readonly settled: Set<string>,
+  ) {
     super();
-    this.intents = intents;
   }
 
   async findRecoverable(
@@ -34,17 +40,13 @@ class FakeRecoveryRepository extends RefundRecoveryRepository {
     return this.intents
       .filter((intent) => {
         const attempts = this.attempts.get(intent.refundRequestId) ?? intent.attempts;
-        return !this.completed.includes(intent.refundRequestId) && attempts < maxAttempts;
+        return !this.settled.has(intent.refundRequestId) && attempts < maxAttempts;
       })
       .map((intent) => ({
         ...intent,
         attempts: this.attempts.get(intent.refundRequestId) ?? intent.attempts,
       }))
       .slice(0, limit);
-  }
-
-  async complete(refundRequestId: string): Promise<void> {
-    this.completed.push(refundRequestId);
   }
 
   async markAttempt(refundRequestId: string, _error: string, next: Date): Promise<void> {
@@ -78,6 +80,33 @@ class FakeLedger extends RefundResumePort {
   }
 }
 
+class FakeCompletion extends RefundCompletionPort {
+  readonly completed: string[] = [];
+  readonly ledgerIds: string[] = [];
+  failNext = false;
+
+  constructor(private readonly settled: Set<string>) {
+    super();
+  }
+
+  async commissionFor(): Promise<Money> {
+    return Money.zero;
+  }
+
+  async assertCreditable(): Promise<void> {}
+
+  async completeAfterCredit(input: CompleteRefundInput): Promise<RefundRequestView | null> {
+    if (this.failNext) {
+      this.failNext = false;
+      throw new Error('T17 failed');
+    }
+    this.completed.push(input.refundRequestId);
+    this.ledgerIds.push(input.ledgerTransactionId);
+    this.settled.add(input.refundRequestId);
+    return {} as RefundRequestView;
+  }
+}
+
 const intent = (id: string): RefundIntent => ({
   refundRequestId: id,
   paymentRef: 'PL-1',
@@ -87,26 +116,42 @@ const intent = (id: string): RefundIntent => ({
 const now = new Date('2026-12-10T12:00:00Z');
 const after = new Date(now.getTime() + REFUND_RECOVERY_AFTER_MS + 1);
 
+function arrange(ids: string[]) {
+  const settled = new Set<string>();
+  const repository = new FakeRecoveryRepository(ids.map(intent), settled);
+  const ledger = new FakeLedger();
+  const completion = new FakeCompletion(settled);
+  const worker = new RefundRecoveryWorker(repository, ledger, completion);
+  return { repository, ledger, completion, worker };
+}
+
 describe('S3-REF-02 - interrupted refund recovery', () => {
-  it('completes once when the crash happens after the S2 credit', async () => {
-    const repository = new FakeRecoveryRepository([intent('r1')]);
-    const ledger = new FakeLedger();
-    const worker = new RefundRecoveryWorker(repository, ledger);
+  it('S3-REF-02 - recovery completes T17 after a committed credit', async () => {
+    const { ledger, completion, worker } = arrange(['r1']);
+
+    await expect(worker.runOnce(after)).resolves.toBe(1);
+
+    expect(ledger.credits).toEqual(['r1']);
+    expect(completion.completed).toEqual(['r1']);
+    expect(completion.ledgerIds).toEqual(['ledger-r1']);
+  });
+
+  it('S3-REF-02 - completes once when the crash happens after the S2 credit', async () => {
+    const { ledger, completion, worker } = arrange(['r1']);
     ledger.failAfterCredit = 1;
 
     await expect(worker.runOnce(after)).resolves.toBe(0);
     expect(ledger.balance).toBe(90);
+    expect(completion.completed).toEqual([]);
 
     await expect(worker.runOnce(after)).resolves.toBe(1);
     expect(ledger.credits).toEqual(['r1']);
     expect(ledger.balance).toBe(90);
-    expect(repository.completed).toEqual(['r1']);
+    expect(completion.completed).toEqual(['r1']);
   });
 
-  it('credits once when the crash happens before the credit', async () => {
-    const repository = new FakeRecoveryRepository([intent('r1')]);
-    const ledger = new FakeLedger();
-    const worker = new RefundRecoveryWorker(repository, ledger);
+  it('S3-REF-02 - credits once when the crash happens before the credit', async () => {
+    const { ledger, worker } = arrange(['r1']);
     ledger.failBeforeCredit = 1;
 
     await expect(worker.runOnce(after)).resolves.toBe(0);
@@ -117,10 +162,28 @@ describe('S3-REF-02 - interrupted refund recovery', () => {
     expect(ledger.balance).toBe(90);
   });
 
-  it('stops after the attempt cap and leaves the money untouched', async () => {
-    const repository = new FakeRecoveryRepository([intent('poison')]);
-    const ledger = new FakeLedger();
-    const worker = new RefundRecoveryWorker(repository, ledger);
+  it('S3-REF-02 - recovery never credits a second time', async () => {
+    const { ledger, completion, worker } = arrange(['r1']);
+
+    await worker.runOnce(after);
+    await worker.runOnce(after);
+
+    expect(ledger.credits).toEqual(['r1']);
+    expect(completion.completed).toEqual(['r1']);
+  });
+
+  it('S3-REF-02 - a failed T17 records an attempt and leaves the request open', async () => {
+    const { repository, completion, worker } = arrange(['r1']);
+    completion.failNext = true;
+
+    await expect(worker.runOnce(after)).resolves.toBe(0);
+
+    expect(repository.attempts.get('r1')).toBe(1);
+    expect(completion.completed).toEqual([]);
+  });
+
+  it('S3-REF-02 - stops after the attempt cap and leaves the money untouched', async () => {
+    const { repository, ledger, worker } = arrange(['poison']);
     ledger.failBeforeCredit = 10;
 
     for (let run = 0; run < 6; run += 1) {
@@ -128,18 +191,19 @@ describe('S3-REF-02 - interrupted refund recovery', () => {
     }
 
     expect(repository.attempts.get('poison')).toBe(5);
-    expect(repository.completed).toEqual([]);
     expect(ledger.balance).toBe(100);
   });
 
-  it('backs off exponentially with a 30 minute cap', async () => {
-    const repository = new FakeRecoveryRepository([intent('r1')]);
+  it('S3-REF-02 - backs off exponentially with a 30 minute cap', async () => {
+    const settled = new Set<string>();
+    const repository = new FakeRecoveryRepository([intent('r1')], settled);
     const failing = new (class extends RefundResumePort {
       async credit(): Promise<RefundCredit> {
         throw new Error('S2 unavailable');
       }
     })();
-    const worker = new RefundRecoveryWorker(repository, failing);
+    const completion = new FakeCompletion(settled);
+    const worker = new RefundRecoveryWorker(repository, failing, completion);
 
     await worker.runOnce(after);
     await worker.runOnce(after);
@@ -151,9 +215,8 @@ describe('S3-REF-02 - interrupted refund recovery', () => {
     expect(refundRetryDelayMs(10)).toBe(30 * 60_000);
   });
 
-  it('keeps going after one intent fails and counts only the completed ones', async () => {
-    const repository = new FakeRecoveryRepository([intent('bad'), intent('good')]);
-    const worker = new RefundRecoveryWorker(repository, new FakeLedger());
+  it('S3-REF-02 - keeps going after one intent fails and counts only the completed ones', async () => {
+    const { repository, worker } = arrange(['bad', 'good']);
     let first = true;
     const flaky = new (class extends RefundResumePort {
       async credit(intent: RefundIntent): Promise<RefundCredit> {
@@ -164,13 +227,16 @@ describe('S3-REF-02 - interrupted refund recovery', () => {
         return { ledgerTransactionId: `ledger-${intent.refundRequestId}` };
       }
     })();
+    const settled = new Set<string>();
+    const completion = new FakeCompletion(settled);
 
-    await expect(new RefundRecoveryWorker(repository, flaky).runOnce(after)).resolves.toBe(1);
+    await expect(
+      new RefundRecoveryWorker(repository, flaky, completion).runOnce(after),
+    ).resolves.toBe(1);
     expect(repository.attempts.get('bad')).toBe(1);
-    expect(repository.completed).toEqual(['good']);
+    expect(completion.completed).toEqual(['good']);
 
-    await expect(worker.runOnce(after, 2)).resolves.toBe(1);
+    await expect(worker.runOnce(after, 2)).resolves.toBe(2);
     expect(repository.lastLimit).toBe(2);
-    expect(repository.completed).toEqual(['good', 'bad']);
   });
 });

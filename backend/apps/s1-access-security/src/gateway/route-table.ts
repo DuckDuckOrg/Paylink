@@ -24,6 +24,7 @@ const stepUpRoutes: Array<{ method: string; pattern: RegExp }> = [
   { method: 'POST', pattern: /^\/admin\/promotions$/ },
   { method: 'PATCH', pattern: /^\/admin\/promotions\/[^/]+$/ },
   { method: 'POST', pattern: /^\/admin\/limit-rules$/ },
+  { method: 'POST', pattern: /^\/support\/payments\/[^/]+\/resolution$/ },
 ];
 
 export function requiresStepUp(method: string, path: string): boolean {

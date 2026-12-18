@@ -3,8 +3,20 @@
 NestJS microservices for the PayLink payment platform. Seven services (S1–S7)
 are independently deployable: each has its own package, lockfile, Prisma schema,
 migrations and Dockerfile. Locally, one Docker Compose stack runs all seven plus
-PostgreSQL, Redis and Kafka. Business endpoints are documented stubs that return
-`501 Not Implemented`; there is no business logic yet.
+PostgreSQL, Redis and Kafka. The 46 documented operations are implemented behind
+the S1 gateway.
+
+## Quick start (two commands)
+
+```bash
+docker compose -f docker/docker-compose.yml up -d --build
+curl -fsS http://localhost:3000/api/v1/health/ready
+```
+
+The Compose stack runs the migrate jobs before the services. For the Nix
+development loop (Postgres, Redis, Kafka, Node and Prisma engines), use
+`devenv up` and `devenv shell` as described below; mock billers run with
+`node simulators/billers.mjs`.
 
 Read [`docs/engineering-handbook.md`](docs/engineering-handbook.md) before
 changing code, and [`docs/deployment.md`](docs/deployment.md) to run the stack.
@@ -28,7 +40,7 @@ All routes live under `/api/v1`. Health:
 - `GET /api/v1/health/services` — S1 only, aggregated view of all seven.
 
 The API contract is [`docs/api/api-endpoints.md`](docs/api/api-endpoints.md) and
-[`docs/api/openapi.yaml`](docs/api/openapi.yaml) (44 operations, each tagged with
+[`docs/api/openapi.yaml`](docs/api/openapi.yaml) (46 operations, each tagged with
 its service).
 
 ## Repository layout
@@ -316,7 +328,7 @@ the application jobs.
 
 - [`docs/requirements.md`](docs/requirements.md) — requirements.
 - [`docs/architecture/diagrams-and-design.md`](docs/architecture/diagrams-and-design.md) — architecture.
-- [`docs/api/api-endpoints.md`](docs/api/api-endpoints.md) — 44 endpoints and their services.
+- [`docs/api/api-endpoints.md`](docs/api/api-endpoints.md) — 46 endpoints and their services.
 - [`docs/deployment.md`](docs/deployment.md) — service matrix, schemas, ports, Kafka.
 - [`docs/engineering-handbook.md`](docs/engineering-handbook.md) — policy and conventions.
 - [`docs/design/`](docs/design) — PlantUML diagrams.

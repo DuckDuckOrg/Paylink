@@ -1,4 +1,5 @@
 import { MONEY_EGP, PaginationQueryDto } from '@paylink/platform';
+import type { FeeFormulaType, PromotionStatus } from '@prisma/client';
 import {
   IsIn,
   IsInt,
@@ -17,7 +18,7 @@ export class CreateFeeRuleRequestDto {
   billerId!: string;
 
   @IsIn(['FLAT', 'PERCENT_WITH_FLOOR', 'TIERED', 'ZERO'])
-  formulaType!: string;
+  formulaType!: FeeFormulaType;
 
   @IsOptional()
   @Matches(MONEY_EGP)
@@ -70,7 +71,7 @@ export class CreatePromotionRequestDto {
 export class UpdatePromotionRequestDto {
   @IsOptional()
   @IsIn(['SCHEDULED', 'ACTIVE', 'ENDED', 'DISABLED'])
-  status?: string;
+  status?: PromotionStatus;
 
   @IsOptional()
   @IsISO8601()
@@ -102,5 +103,5 @@ export class PromotionsQueryDto extends PaginationQueryDto {
 
   @IsOptional()
   @IsIn(['SCHEDULED', 'ACTIVE', 'ENDED', 'DISABLED'])
-  status?: string;
+  status?: PromotionStatus;
 }

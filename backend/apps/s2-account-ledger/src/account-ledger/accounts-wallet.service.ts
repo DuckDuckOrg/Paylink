@@ -1,27 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  ConflictException,
-  ForbiddenException,
-  HttpException,
-  Injectable,
-  NotImplementedException,
-} from '@nestjs/common';
+import { ConflictException, ForbiddenException, HttpException, Injectable } from '@nestjs/common';
 import { withTransactionRetry } from '@paylink/platform';
 import { Prisma } from '@prisma/client';
 import type { IdempotencyRecord } from '@prisma/client';
 import { isUUID } from 'class-validator';
 import type {
   BlockAccountRequestDto,
+  ListWalletsQueryDto,
   RegisterCustomerRequestDto,
+  SearchCustomersQueryDto,
   TopUpRequestDto,
   UnblockAccountRequestDto,
   UpgradeTierRequestDto,
   WalletHistoryQueryDto,
 } from './dto/accounts-wallet.dto';
-import type { AuditSearchQueryDto } from '../audit-trail/dto/audit.dto';
 import { ActorContext, isSupport } from './actor-context';
 import { requireIdempotencyKey } from './idempotency-key';
 import { AccountBlockService } from './account-block-service.service';
+import { CustomerService } from './customer-service.service';
 import { IdempotencyKey, IdempotencyRecordRepository } from './ports/idempotency-record.repository';
 import { RegistrationUnitOfWork } from './ports/registration-unit-of-work.port';
 import { RegistrationService } from './registration.service';
@@ -47,6 +43,7 @@ export class AccountsWalletService {
     private readonly wallets: WalletService,
     private readonly topUps: TopUpService,
     private readonly blocks: AccountBlockService,
+    private readonly customers: CustomerService,
     private readonly idempotency: IdempotencyRecordRepository,
     private readonly uow: RegistrationUnitOfWork,
   ) {}
@@ -70,6 +67,14 @@ export class AccountsWalletService {
 
   getWalletBalance(walletId: string, actor: ActorContext): Promise<unknown> {
     return this.wallets.getBalance(walletId, actor);
+  }
+
+  searchCustomers(query: SearchCustomersQueryDto, actor: ActorContext): Promise<unknown> {
+    return this.customers.search(query, actor);
+  }
+
+  listWallets(query: ListWalletsQueryDto, actor: ActorContext): Promise<unknown> {
+    return this.wallets.listWallets(query, actor);
   }
 
   getWalletHistory(
@@ -163,14 +168,6 @@ export class AccountsWalletService {
         return view;
       }),
     );
-  }
-
-  async searchAuditRecords(_query: AuditSearchQueryDto): Promise<never> {
-    throw new NotImplementedException('audit.search');
-  }
-
-  async getAuditRecord(_auditId: string): Promise<never> {
-    throw new NotImplementedException('audit.get');
   }
 
   private requireSupport(actor: ActorContext): void {

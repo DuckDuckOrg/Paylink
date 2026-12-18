@@ -98,18 +98,31 @@ export class AuthRbacService {
       throw new UnprocessableEntityException('Account is blocked.');
     }
 
-    const { challenge } = await this.otp.start(
+    const { challenge, otp } = await this.otp.start(
       {
         actorId: account.actorId,
         purpose: 'LOGIN',
         channel: account.phone ? 'SMS' : 'PUSH',
         actorType: account.actorType,
         actorLabel: account.email,
+        recipientAddress: account.email,
       },
       now,
     );
 
-    return this.toOtpChallenge(challenge);
+    return {
+      ...this.toOtpChallenge(challenge),
+      ...(this.devOtpEnabled() ? { devOtp: otp } : {}),
+    };
+  }
+
+  /** Development affordance: the OTP is never echoed in production. */
+  private devOtpEnabled(): boolean {
+    if (process.env.NODE_ENV === 'production') {
+      return false;
+    }
+    const flag = process.env.AUTH_DEV_OTP_ECHO;
+    return flag === 'true' || (flag !== 'false' && process.env.NODE_ENV === 'development');
   }
 
   async verifyOtp(request: OtpVerifyRequestDto, now: Date = new Date()): Promise<TokenPairDto> {
@@ -330,7 +343,7 @@ export class AuthRbacService {
       throw new UnauthorizedException('No active identity for this session.');
     }
 
-    const { challenge } = await this.otp.start(
+    const { challenge, otp } = await this.otp.start(
       {
         actorId: principal.actorId,
         purpose: 'STEP_UP',
@@ -339,11 +352,15 @@ export class AuthRbacService {
         channel: account.phone ? 'SMS' : 'PUSH',
         actorType: principal.actorType,
         actorLabel: account.email,
+        recipientAddress: account.email,
       },
       now,
     );
 
-    return this.toOtpChallenge(challenge);
+    return {
+      ...this.toOtpChallenge(challenge),
+      ...(this.devOtpEnabled() ? { devOtp: otp } : {}),
+    };
   }
 
   async stepUp(

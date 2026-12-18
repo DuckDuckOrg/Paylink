@@ -284,6 +284,7 @@ describe('S3-REF-01 - API gateway routes to the owning service', () => {
         s2: 'http://s2:3000',
         s3: 'http://s3:3000',
         s4: 'http://s4:3000',
+        s5: '',
         s6: 'http://s6:3000',
         s7: 'http://s7:3000',
       }),

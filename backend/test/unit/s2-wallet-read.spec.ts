@@ -49,6 +49,22 @@ class FakeWallets extends WalletRepository {
   async findMany() {
     return [...this.rows.values()];
   }
+  async findPage(query: Parameters<WalletRepository['findPage']>[0]) {
+    return [...this.rows.values()]
+      .filter((wallet) => !query.customerId || wallet.customerId === query.customerId)
+      .filter((wallet) => !query.agentId || wallet.agentId === query.agentId)
+      .filter((wallet) => !query.walletType || wallet.walletType === query.walletType)
+      .filter((wallet) => !query.status || wallet.accountStatus === query.status)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, query.take)
+      .map((wallet) => ({
+        ...wallet,
+        customer: wallet.customerId
+          ? { fullName: `Customer ${wallet.customerId.slice(0, 4)}` }
+          : null,
+        agent: wallet.agentId ? { businessName: `Agent ${wallet.agentId.slice(0, 4)}` } : null,
+      }));
+  }
   async create(data: Prisma.WalletCreateInput) {
     const wallet = { walletId: randomUUID(), ...data } as unknown as Wallet;
     this.rows.set(wallet.walletId, wallet);
@@ -203,6 +219,16 @@ describe('S2-WALLET-03 - getWalletBalance', () => {
     await expect(h.service.getBalance(randomUUID(), customer(randomUUID()))).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('S2-WALLET-03 - resolves own wallet when called with own actorId', async () => {
+    const h = build();
+    const ownerId = randomUUID();
+    const wallet = h.wallets.seed({ customerId: ownerId });
+    h.projections.seed(wallet.walletId, '100.00', '0.00');
+
+    const view = await h.service.getBalance(ownerId, customer(ownerId));
+    expect(view).toMatchObject({ walletId: wallet.walletId, availableEgp: '100.00' });
   });
 
   it('S2-WALLET-03 - a missing projection is rebuilt from the ledger and saved', async () => {

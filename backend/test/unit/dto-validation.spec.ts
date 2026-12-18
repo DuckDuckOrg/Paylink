@@ -3,7 +3,18 @@ import { validate } from 'class-validator';
 import { LoginRequestDto } from '../../apps/s1-access-security/src/auth-rbac/dto/auth.dto';
 import { TopUpNetCallbackDto } from '../../apps/s1-access-security/src/webhook-ingress/dto/webhook.dto';
 import { TopUpRequestDto } from '../../apps/s2-account-ledger/src/account-ledger/dto/accounts-wallet.dto';
-import { PayRequestDto } from '../../apps/s3-payment-orchestration/src/payments/dto/payments.dto';
+import {
+  PaymentSearchQueryDto,
+  PayRequestDto,
+  RefundDecisionCommandDto,
+  RefundRequestCommandDto,
+} from '../../apps/s3-payment-orchestration/src/payments/dto/payments.dto';
+import {
+  CreateFeeRuleRequestDto,
+  FeeRulesQueryDto,
+  PromotionsQueryDto,
+  UpdatePromotionRequestDto,
+} from '../../apps/s3-payment-orchestration/src/fees-commissions/dto/fees-commissions.dto';
 import {
   CreateLimitRuleRequestDto,
   LimitRulesQueryDto,
@@ -58,6 +69,26 @@ describe('request DTO validation', () => {
       1,
     ],
     [
+      'S3 refund request accepts a documented reason',
+      RefundRequestCommandDto,
+      { reason: 'Biller confirmed the bill was already paid.' },
+      0,
+    ],
+    ['S3 refund request rejects a short reason', RefundRequestCommandDto, { reason: 'x' }, 1],
+    [
+      'S3 refund request rejects an over-long reason',
+      RefundRequestCommandDto,
+      { reason: 'x'.repeat(501) },
+      1,
+    ],
+    [
+      'S3 refund decision accepts a documented reason',
+      RefundDecisionCommandDto,
+      { reason: 'Biller statement matches.' },
+      0,
+    ],
+    ['S3 refund decision rejects a short reason', RefundDecisionCommandDto, { reason: '' }, 1],
+    [
       'S4 limit rule rejects an unknown verification tier',
       CreateLimitRuleRequestDto,
       {
@@ -92,6 +123,51 @@ describe('request DTO validation', () => {
         settlementCycle: 'REAL_TIME',
         services: [],
       },
+      1,
+    ],
+    [
+      'S3 payment search accepts the documented query',
+      PaymentSearchQueryDto,
+      {
+        state: 'COMPLETED',
+        from: '2026-12-01T00:00:00.000Z',
+        to: '2026-12-05T00:00:00.000Z',
+        limit: 25,
+        cursor: 'abc',
+      },
+      0,
+    ],
+    ['S3 payment search rejects limit 0', PaymentSearchQueryDto, { limit: 0 }, 1],
+    ['S3 payment search rejects limit 101', PaymentSearchQueryDto, { limit: 101 }, 1],
+    ['S3 payment search rejects an unknown state', PaymentSearchQueryDto, { state: 'LOST' }, 1],
+    ['S3 payment search rejects a malformed from date', PaymentSearchQueryDto, { from: 'soon' }, 1],
+    [
+      'S3 payment search rejects an over-long cursor',
+      PaymentSearchQueryDto,
+      { cursor: 'c'.repeat(513) },
+      1,
+    ],
+    ['S3 fee-rule list rejects limit 0', FeeRulesQueryDto, { limit: 0 }, 1],
+    ['S3 fee-rule list rejects limit 101', FeeRulesQueryDto, { limit: 101 }, 1],
+    ['S3 fee-rule list rejects a bad billerId', FeeRulesQueryDto, { billerId: 'nope' }, 1],
+    ['S3 fee-rule list rejects a bad effectiveAt', FeeRulesQueryDto, { effectiveAt: 'soon' }, 1],
+    ['S3 promotion list rejects an unknown status', PromotionsQueryDto, { status: 'LOST' }, 1],
+    [
+      'S3 fee-rule create rejects an unknown formula',
+      CreateFeeRuleRequestDto,
+      { billerId: uuid, formulaType: 'MAGIC', effectiveFrom: '2026-12-05T09:00:00.000Z' },
+      1,
+    ],
+    [
+      'S3 promotion update accepts the documented null dates',
+      UpdatePromotionRequestDto,
+      { startsAt: null, endsAt: null, feeOverrideEgp: null },
+      0,
+    ],
+    [
+      'S3 promotion update rejects an unknown status',
+      UpdatePromotionRequestDto,
+      { status: 'LOST' },
       1,
     ],
     ['S6 notifications reject an unknown status', NotificationsQueryDto, { status: 'LOST' }, 1],

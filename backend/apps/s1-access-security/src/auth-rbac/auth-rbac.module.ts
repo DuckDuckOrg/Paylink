@@ -9,6 +9,7 @@ import { RedisRateLimiterAdapter } from './adapters/redis-rate-limiter.adapter';
 import { AuthorizationGuard } from './authorization.guard';
 import { AuthRbacController } from './auth-rbac.controller';
 import { InternalStepUpController } from './internal-step-up.controller';
+import { InternalIdentityController } from './internal-identity.controller';
 import { AuthRbacService } from './auth-rbac.service';
 import { OtpChallengeService } from './otp-challenge-service.service';
 import { AccountLookupPort } from './ports/account-lookup-port.port';
@@ -39,7 +40,7 @@ import { TokenService } from './token-service.service';
 
 @Module({
   imports: [S1AuthModule, OutboxModule],
-  controllers: [AuthRbacController, InternalStepUpController],
+  controllers: [AuthRbacController, InternalStepUpController, InternalIdentityController],
   providers: [
     AuthRbacService,
     TokenService,

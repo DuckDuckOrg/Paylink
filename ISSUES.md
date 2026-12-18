@@ -61,7 +61,7 @@ Rules:
   - fail when an implemented operation lacks a SPEC entry or a test reference.
     Done when CI runs it.
     Tests: `backend/test/unit/spec-traceability.spec.ts`.
-- [ ] **F9 `docs: align gateway story, API host and Portainer profile`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/13))
+- [x] **F9 `docs: align gateway story, API host and Portainer profile`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/13))
   - resolve the contradictions: S1-as-gateway mapping, one API base URL,
     Portainer optional.
     Done when no doc disagrees with another.
@@ -95,22 +95,24 @@ Rules:
     transact.
 - [ ] **S2-4 `feat(s2): implement audit search and detail`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/21))
   - SPEC `S2-AUDIT-01`, `S2-AUDIT-02`. Done when PII is redacted.
+- [ ] **S2-5 `feat(s2): add customer and wallet lookup endpoints`**
+  - SPEC `S2-WALLET-08`, `S2-WALLET-09`. Done when a picker can resolve a customer and wallet without raw UUID entry and an agent cannot enumerate accounts.
 
 ## S3 payment orchestration
 
-- [ ] **S3-1 `feat(s3): implement bill inquiry and payment creation`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/22))
+- [x] **S3-1 `feat(s3): implement bill inquiry and payment creation`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/22))
   - SPEC `S3-PAY-01`, `S3-PAY-03`. Done when a retry returns the stored
     response with no double debit.
-- [ ] **S3-2 `feat(s3): implement payment search, detail and history`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/23))
+- [x] **S3-2 `feat(s3): implement payment search, detail and history`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/23))
   - SPEC `S3-PAY-02`, `S3-PAY-04`, `S3-PAY-05`. Done when an actor sees only
     payments it may see.
-- [ ] **S3-3 `feat(s3): implement fee rule and promotion admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/24))
+- [x] **S3-3 `feat(s3): implement fee rule and promotion admin endpoints`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/24))
   - SPEC `S3-FEE-01`, `S3-FEE-02`, `S3-FEE-03`, `S3-FEE-04`, `S3-FEE-05`. Done when an overlapping rule is versioned
     deterministically.
-- [ ] **S3-4 `feat(s3): implement refund request, approve and reject`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/25))
+- [x] **S3-4 `feat(s3): implement refund request, approve and reject`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/25))
   - SPEC `S3-REF-01`, `S3-REF-02`, `S3-REF-03`. Done when only a refundable payment
     can be requested and a decision is idempotent.
-- [ ] **S3-5 `feat(s3): resolve Unknown payments with evidence`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/26))
+- [x] **S3-5 `feat(s3): resolve Unknown payments with evidence`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/26))
   - SPEC `S3-UNKNOWN-01`. Done when only `Unknown` resolves and the ledger decides the outcome.
 
 ## S4 fraud & risk

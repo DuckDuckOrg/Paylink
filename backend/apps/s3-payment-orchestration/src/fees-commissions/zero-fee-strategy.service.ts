@@ -1,9 +1,16 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { Money } from '@paylink/platform';
+import type { FeeRule } from '@prisma/client';
+import { FeeFormulaStrategy } from './fee-formula-strategy';
 
-/** Application class from the approved S-subsystem class diagram. */
+/** An explicit zero fee, e.g. an internal or promotional biller rule. */
 @Injectable()
-export class ZeroFeeStrategy {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+export class ZeroFeeStrategy implements FeeFormulaStrategy {
+  supports(type: FeeRule['formulaType']): boolean {
+    return type === 'ZERO';
+  }
+
+  calculate(_rule: FeeRule, _amount: Money): Money {
+    return Money.zero;
   }
 }

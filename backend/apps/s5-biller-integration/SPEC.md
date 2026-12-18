@@ -51,10 +51,10 @@ Rules:
 - Parameters: header:Idempotency-Key
 - Success: `201` - Biller created.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `409` Conflict; `422` UnprocessableEntity
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: Biller code must be unique (3-32 uppercase alphanumeric/underscore). Service codes must be unique per biller. Input field names must be unique per service and displayOrder must be sequential positive integers. Validation regex (if present) must be valid ECMAScript regex syntax. Response contains created biller view with nested services and input fields; no secrets (e.g. webhookSecret) are returned.
+- Side effects / transaction: Single local transaction in `s5_biller`: inserts Biller, BillerServices, ServiceInputFields, AuditRecord (`ADMIN_CREATE_BILLER`), and completes IdempotencyRecord if key provided.
+- Idempotency: Optional `Idempotency-Key` header. Claimed via unique insert `(STAFF, actorId, endpoint, key)`. Repeated key with identical payload replays stored response; mismatch returns `409 Conflict`.
+- Example: `POST /api/v1/admin/billers` -> `201 { "billerId": "...", "code": "GASCO", "name": "GasCo", ... }`
 
 ## S5-CATALOG-04 - updateBiller
 
@@ -66,10 +66,10 @@ Rules:
 - Parameters: path:billerId
 - Success: `200` - Biller updated.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: Updates name, enabled status, and/or timeoutMs. Biller must exist (otherwise 404). Updating enabled status to false soft-disables the biller.
+- Side effects / transaction: Single local transaction in `s5_biller`: updates Biller record and appends AuditRecord (`ADMIN_UPDATE_BILLER`).
+- Idempotency: Not required.
+- Example: `PATCH /api/v1/admin/billers/{billerId}` -> `200 { "billerId": "...", "name": "Updated Name", ... }`
 
 ## S5-CATALOG-05 - disableBiller
 
@@ -81,10 +81,10 @@ Rules:
 - Parameters: path:billerId
 - Success: `200` - Biller disabled. Idempotent.
 - Errors: `401` Unauthorized; `403` Forbidden; `404` NotFound
-- Invariants: TBD
-- Side effects / transaction: TBD
-- Idempotency: TBD
-- Example: TBD
+- Invariants: Biller must exist (otherwise 404). Sets `enabled` to `false`. Soft disable; preserves payment history and settlement records. Subsequent calls on an already disabled biller return `200` with `enabled: false`.
+- Side effects / transaction: Single local transaction in `s5_biller`: sets `enabled: false` on Biller record and appends AuditRecord (`ADMIN_DISABLE_BILLER`).
+- Idempotency: Idempotent operation by nature.
+- Example: `POST /api/v1/admin/billers/{billerId}/disable` -> `200 { "billerId": "...", "enabled": false, ... }`
 
 ## Traceability
 
@@ -92,6 +92,6 @@ Rules:
 | ------------- | ------------------ | ---------------- | --------------------------------------------------- | ----------- |
 | S5-CATALOG-01 | FR-7               | listBillers      | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |
 | S5-CATALOG-02 | FR-7               | getServiceFields | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |
-| S5-CATALOG-03 | FR-6, FR-15, FR-25 | createBiller     | -                                                   | stub        |
-| S5-CATALOG-04 | FR-6, FR-25        | updateBiller     | -                                                   | stub        |
-| S5-CATALOG-05 | FR-6, FR-25        | disableBiller    | -                                                   | stub        |
+| S5-CATALOG-03 | FR-6, FR-15, FR-25 | createBiller     | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |
+| S5-CATALOG-04 | FR-6, FR-25        | updateBiller     | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |
+| S5-CATALOG-05 | FR-6, FR-25        | disableBiller    | backend/test/unit/s5-biller-catalog.service.spec.ts | implemented |

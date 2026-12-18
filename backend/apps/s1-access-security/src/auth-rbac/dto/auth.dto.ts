@@ -1,4 +1,13 @@
-import { IsIn, IsString, IsUUID, Length, Matches, MaxLength, MinLength } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Length,
+  Matches,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import { STEP_UP_ACTIONS } from '@paylink/platform';
 
 export class LoginRequestDto {
@@ -68,6 +77,11 @@ export class OtpChallengeDto {
 
   @IsIn(['SMS', 'PUSH'])
   channel!: string;
+
+  /** Development only: never present when NODE_ENV=production. */
+  @IsOptional()
+  @IsString()
+  devOtp?: string;
 }
 
 export class TokenPairDto {

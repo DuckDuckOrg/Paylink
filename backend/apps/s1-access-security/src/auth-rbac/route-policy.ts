@@ -43,7 +43,13 @@ export const ROUTE_POLICY: readonly RouteRule[] = [
 
   // S2 — Accounts & Wallet
   { method: 'POST', path: '/customers', access: 'public' },
+  { method: 'GET', path: '/customers', access: ['ADMIN', 'SUPPORT', 'AGENT'] },
   { method: 'POST', path: '/customers/{customerId}/verification', access: ['SUPPORT'] },
+  {
+    method: 'GET',
+    path: '/wallets',
+    access: ['ADMIN', 'SUPPORT', 'AGENT'],
+  },
   {
     method: 'GET',
     path: '/wallets/{walletId}',

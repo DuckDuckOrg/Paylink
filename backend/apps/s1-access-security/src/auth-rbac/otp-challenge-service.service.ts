@@ -18,6 +18,8 @@ export interface StartOtpInput {
   channel: OtpChannel;
   actorType: ActorType;
   actorLabel: string;
+  /** Email (or other address) for async delivery; copied into the outbox event. */
+  recipientAddress?: string;
 }
 
 export type OtpCheck = 'valid' | 'invalid' | 'expired' | 'consumed' | 'exhausted';
@@ -79,6 +81,7 @@ export class OtpChallengeService {
           channel: challenge.channel,
           otp,
           expiresAt: challenge.expiresAt,
+          recipientAddress: input.recipientAddress,
         },
         transaction,
       );

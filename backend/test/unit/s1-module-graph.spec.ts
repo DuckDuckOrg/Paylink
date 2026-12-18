@@ -27,10 +27,12 @@ describe('S1-RBAC-01 - S1 application graph boots with one authorization gate', 
       encoding: 'utf8',
     });
 
+    // Under --maxWorkers>1 this boot competes with other suites; 20s was
+    // flaky (spawnSync status null = timeout). Keep headroom for CI load.
     const result = spawnSync(process.execPath, ['-e', bootCompiledApp], {
       cwd: appDir,
       encoding: 'utf8',
-      timeout: 20_000,
+      timeout: 90_000,
       env: {
         ...process.env,
         // CI can define these as empty strings; `??=` in test/setup.ts would
@@ -42,9 +44,16 @@ describe('S1-RBAC-01 - S1 application graph boots with one authorization gate', 
       },
     });
 
-    expect({ status: result.status, output: result.stdout + result.stderr }).toEqual({
+    expect({
+      status: result.status,
+      signal: result.signal,
+      error: result.error?.message,
+      output: result.stdout + result.stderr,
+    }).toEqual({
       status: 0,
+      signal: null,
+      error: undefined,
       output: '',
     });
-  }, 30_000);
+  }, 120_000);
 });

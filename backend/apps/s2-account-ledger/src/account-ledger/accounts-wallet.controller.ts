@@ -13,7 +13,9 @@ import { actorFromHeaders } from './actor-context';
 import { AccountsWalletService } from './accounts-wallet.service';
 import {
   BlockAccountRequestDto,
+  ListWalletsQueryDto,
   RegisterCustomerRequestDto,
+  SearchCustomersQueryDto,
   TopUpRequestDto,
   UnblockAccountRequestDto,
   UpgradeTierRequestDto,
@@ -30,6 +32,22 @@ export class AccountsWalletController {
   @Post('customers')
   registerCustomer(@Body() body: RegisterCustomerRequestDto): Promise<unknown> {
     return this.accounts.registerCustomer(body);
+  }
+
+  @Get('customers')
+  searchCustomers(
+    @Query() query: SearchCustomersQueryDto,
+    @Headers() headers: HeaderMap,
+  ): Promise<unknown> {
+    return this.accounts.searchCustomers(query, actorFromHeaders(headers));
+  }
+
+  @Get('wallets')
+  listWallets(
+    @Query() query: ListWalletsQueryDto,
+    @Headers() headers: HeaderMap,
+  ): Promise<unknown> {
+    return this.accounts.listWallets(query, actorFromHeaders(headers));
   }
 
   @Post('customers/:customerId/verification')

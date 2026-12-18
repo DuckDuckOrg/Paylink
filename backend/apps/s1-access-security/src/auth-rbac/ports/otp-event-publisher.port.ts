@@ -9,6 +9,8 @@ export interface OtpRequestedEvent {
   channel: OtpChannel;
   otp: string;
   expiresAt: Date;
+  /** Delivery address known at issue time (email). S6 does not look up identities. */
+  recipientAddress?: string;
 }
 
 /**

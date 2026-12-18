@@ -120,6 +120,36 @@ Rules:
 - Idempotency: same scoped key rules as S2-WALLET-06. A repeated unblock after success replays the stored view.
 - Example: `POST /api/v1/accounts/{accountId}/unblock` with `X-Step-Up-Token`, `Idempotency-Key` and `{"reasonText":"Review completed, no fraud found."}` returns 200 `{"blockId":"...","active":false,"blockedUntil":null}`.
 
+## S2-WALLET-08 - searchCustomers
+
+- Route: `GET /customers`
+- Module: Accounts & Wallet
+- FRs: FR-1, FR-20
+- Auth: bearer (global security); S1 forwards `x-actor-id`, `x-actor-type`, `x-actor-roles`
+- Request: none
+- Parameters: query:q, query:verificationTier, query:accountStatus, query:limit, query:cursor
+- Success: `200` - Paginated customer summaries `{ items, nextCursor }`.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
+- Invariants: ADMIN, SUPPORT or AGENT only (re-checked in S2). `q` matches a phone prefix or a case-insensitive full-name substring. An AGENT must send `q` with at least 3 characters. Items expose exactly `customerId`, `fullName`, `phoneMasked`, `verificationTier`, `accountStatus`; the national ID hash and raw phone are never returned. Ordered `createdAt DESC, customerId DESC`; `limit` 1..100 (default 25); cursor is opaque base64url of `(createdAt, customerId)`, scoped to this endpoint, and an invalid cursor is 400.
+- Side effects / transaction: read-only. No row is written and no audit record is produced.
+- Idempotency: safe GET; no `Idempotency-Key`.
+- Example: `GET /api/v1/customers?q=0101&limit=25` returns `{"items":[{"customerId":"...","fullName":"Nour Adel","phoneMasked":"010****5678","verificationTier":"BASIC","accountStatus":"ACTIVE"}],"nextCursor":null}`.
+
+## S2-WALLET-09 - listWallets
+
+- Route: `GET /wallets`
+- Module: Accounts & Wallet
+- FRs: FR-3, FR-5
+- Auth: bearer (global security)
+- Request: none
+- Parameters: query:customerId, query:agentId, query:walletType, query:status, query:limit, query:cursor
+- Success: `200` - Paginated wallet summaries `{ items, nextCursor }`.
+- Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden
+- Invariants: ADMIN, SUPPORT or AGENT only (re-checked in S2). An AGENT must send `customerId` and is forced to `CUSTOMER_WALLET`; another agent's float is never listed. Items expose `walletId`, `walletType`, `currency`, `status`, `customerId`, `agentId`, `ownerLabel`. Ordered `createdAt DESC, walletId DESC`; cursor is opaque base64url of `(createdAt, walletId)` scoped to this endpoint.
+- Side effects / transaction: read-only. No balance projection is read or rebuilt.
+- Idempotency: safe GET; no key.
+- Example: `GET /api/v1/wallets?customerId=...` returns `{"items":[{"walletId":"...","walletType":"CUSTOMER_WALLET","currency":"EGP","status":"ACTIVE","customerId":"...","agentId":null,"ownerLabel":"Nour Adel"}],"nextCursor":null}`.
+
 ## S2-AUDIT-01 - searchAuditRecords
 
 - Route: `GET /audit-records`
@@ -178,5 +208,7 @@ Rules:
 | S2-WALLET-05 | FR-4, FR-10  | topUpWallet        | backend/test/unit/s2-topup.spec.ts                | implemented |
 | S2-WALLET-06 | FR-21, FR-25 | blockAccount       | backend/test/unit/s2-account-block-routes.spec.ts | implemented |
 | S2-WALLET-07 | FR-21, FR-25 | unblockAccount     | backend/test/unit/s2-account-block-routes.spec.ts | implemented |
+| S2-WALLET-08 | FR-1, FR-20  | searchCustomers    | backend/test/unit/s2-customer-wallet-search.spec.ts | implemented |
+| S2-WALLET-09 | FR-3, FR-5   | listWallets        | backend/test/unit/s2-customer-wallet-search.spec.ts | implemented |
 | S2-AUDIT-01  | FR-25        | searchAuditRecords | backend/test/unit/s2-audit-trail.spec.ts          | implemented |
 | S2-AUDIT-02  | FR-25        | getAuditRecord     | backend/test/unit/s2-audit-trail.spec.ts          | implemented |

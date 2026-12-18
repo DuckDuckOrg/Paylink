@@ -10,6 +10,7 @@ import { AccountsWalletController } from '../../apps/s2-account-ledger/src/accou
 import { AuditController } from '../../apps/s2-account-ledger/src/audit-trail/audit.controller';
 import { FeesCommissionsController } from '../../apps/s3-payment-orchestration/src/fees-commissions/fees-commissions.controller';
 import { PaymentsController } from '../../apps/s3-payment-orchestration/src/payments/payments.controller';
+import { UnknownResolutionController } from '../../apps/s3-payment-orchestration/src/unknown-resolution/unknown-resolution.controller';
 import { FraudCheckController } from '../../apps/s4-fraud-risk/src/fraud-checks/fraud-check.controller';
 import { BillerCatalogController } from '../../apps/s5-biller-integration/src/biller-catalog/biller-catalog.controller';
 import { NotificationController } from '../../apps/s6-notification/src/notifications/notification.controller';
@@ -22,6 +23,7 @@ const controllers: Array<{ service: string; controller: Type<unknown> }> = [
   { service: 's2', controller: AccountsWalletController },
   { service: 's2', controller: AuditController },
   { service: 's3', controller: PaymentsController },
+  { service: 's3', controller: UnknownResolutionController },
   { service: 's3', controller: FeesCommissionsController },
   { service: 's4', controller: FraudCheckController },
   { service: 's5', controller: BillerCatalogController },
@@ -105,7 +107,7 @@ describe('HTTP route contract', () => {
 
   it('documents unique operations', () => {
     // The assignment baseline was 42; later slices added documented routes.
-    expect(documented.length).toBeGreaterThanOrEqual(44);
+    expect(documented.length).toBeGreaterThanOrEqual(46);
     expect(new Set(documented.map(asKey)).size).toBe(documented.length);
   });
 

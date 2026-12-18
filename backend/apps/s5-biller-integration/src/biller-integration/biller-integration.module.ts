@@ -1,16 +1,16 @@
 import { Module } from '@nestjs/common';
 import { BillerCatalogModule } from '../biller-catalog/biller-catalog.module';
 import { AquaCoAdapter } from './adapters/aqua-co-adapter.adapter';
-import { BillerAdapter } from './adapters/biller-adapter.adapter';
 import { ElectroCoAdapter } from './adapters/electro-co-adapter.adapter';
 import { NetCoBatchAdapter } from './adapters/net-co-batch-adapter.adapter';
 import { TopUpNetAdapter } from './adapters/top-up-net-adapter.adapter';
 import { BillerAdapterFactory } from './biller-adapter-factory.service';
 import { CallbackDeduplicator } from './callback-deduplicator.service';
+import { BillerIntegrationService } from './biller-integration.service';
+import { InternalBillerIntegrationController } from './internal-biller-integration.controller';
 import { InternalCallbackController } from './internal-callback.controller';
 import { NetCoCsvCodec } from './net-co-csv-codec.service';
-import { BillerHttpClient } from './ports/biller-http-client.port';
-import { MessageBrokerPort } from './ports/message-broker-port.port';
+import { BillerHttpClient, HttpBillerClient } from './ports/biller-http-client.port';
 import {
   BatchFileRepository,
   PrismaBatchFileRepository,
@@ -32,7 +32,7 @@ import { BatchSchedulerWorker } from './workers/batch-scheduler-worker.worker';
 
 @Module({
   imports: [BillerCatalogModule],
-  controllers: [InternalCallbackController],
+  controllers: [InternalCallbackController, InternalBillerIntegrationController],
   providers: [
     { provide: BatchFileRepository, useClass: PrismaBatchFileRepository },
     PrismaBatchFileRepository,
@@ -42,8 +42,9 @@ import { BatchSchedulerWorker } from './workers/batch-scheduler-worker.worker';
     PrismaBillerCallRepository,
     { provide: BillerEventRepository, useClass: PrismaBillerEventRepository },
     PrismaBillerEventRepository,
+    { provide: BillerHttpClient, useClass: HttpBillerClient },
+    HttpBillerClient,
     BillerAdapterFactory,
-    BillerAdapter,
     AquaCoAdapter,
     ElectroCoAdapter,
     NetCoBatchAdapter,
@@ -51,8 +52,7 @@ import { BatchSchedulerWorker } from './workers/batch-scheduler-worker.worker';
     NetCoCsvCodec,
     CallbackDeduplicator,
     ResilienceGuard,
-    BillerHttpClient,
-    MessageBrokerPort,
+    BillerIntegrationService,
     BatchSchedulerWorker,
   ],
   exports: [BatchFileRepository, BatchItemRepository, BillerCallRepository, BillerEventRepository],

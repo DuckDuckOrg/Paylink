@@ -285,6 +285,36 @@ paths:
         "422": { $ref: "#/components/responses/UnprocessableEntity" }
       x-module: Accounts & Wallet
       x-fr: [FR-1]
+    get:
+      tags: [S2 Accounts & Wallet]
+      x-service: s2
+      operationId: searchCustomers
+      summary: Search customers for a picker
+      description: Support/admin may search all; an agent needs q with at least 3 characters. Phone is masked.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 120 }
+        - name: verificationTier
+          in: query
+          schema: { $ref: "#/components/schemas/VerificationTier" }
+        - name: accountStatus
+          in: query
+          schema: { $ref: "#/components/schemas/AccountStatus" }
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/CursorParam"
+      responses:
+        "200":
+          description: Paginated customer summaries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerSummaryPage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+      x-module: Accounts & Wallet
+      x-fr: [FR-1, FR-20]
   /customers/{customerId}/verification:
     post:
       tags: [S2 Accounts & Wallet]
@@ -315,6 +345,40 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
       x-module: Accounts & Wallet
       x-fr: [FR-2]
+  /wallets:
+    get:
+      tags: [S2 Accounts & Wallet]
+      x-service: s2
+      operationId: listWallets
+      summary: List wallets for a picker
+      description: Support/admin may filter all wallets; an agent needs customerId and sees customer wallets only.
+      parameters:
+        - name: customerId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: agentId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: walletType
+          in: query
+          schema: { $ref: "#/components/schemas/WalletType" }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/WalletStatus" }
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/CursorParam"
+      responses:
+        "200":
+          description: Paginated wallet summaries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletSummaryPage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+      x-module: Accounts & Wallet
+      x-fr: [FR-3, FR-5]
   /wallets/{walletId}:
     get:
       tags: [S2 Accounts & Wallet]
@@ -824,12 +888,13 @@ paths:
       operationId: resolveUnknownPayment
       summary: Resolve an Unknown payment with evidence
       description: |
-        Support only. Step-up is declared by the requirements but not enforced yet:
-        StepUpAction has no action for payment resolution. The ledger is checked before the decision:
+        Support only. Step-up protected with PAYMENT_RESOLVE.
+        The ledger is checked before the decision:
         captured funds resolve to COMPLETED, a released hold to FAILED. The hold
         is never released on silence.
       parameters:
         - $ref: "#/components/parameters/PaymentRefPath"
+        - $ref: "#/components/parameters/StepUpToken"
       requestBody:
         required: true
         content:
@@ -1733,6 +1798,7 @@ components:
         [
           REFUND_APPROVE,
           REFUND_REJECT,
+          PAYMENT_RESOLVE,
           ACCOUNT_BLOCK,
           ACCOUNT_UNBLOCK,
           CUSTOMER_VERIFY,
@@ -1790,6 +1856,23 @@ components:
         accountStatus: { $ref: "#/components/schemas/AccountStatus" }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    CustomerSummary:
+      type: object
+      required: [customerId, fullName, phoneMasked, verificationTier, accountStatus]
+      properties:
+        customerId: { type: string, format: uuid }
+        fullName: { type: string }
+        phoneMasked: { type: string, description: "First three and last four digits; the rest is masked." }
+        verificationTier: { $ref: "#/components/schemas/VerificationTier" }
+        accountStatus: { $ref: "#/components/schemas/AccountStatus" }
+    CustomerSummaryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/CustomerSummary" }
+        nextCursor: { type: [string, "null"] }
     UpgradeTierRequest:
       type: object
       additionalProperties: false
@@ -1809,6 +1892,26 @@ components:
         heldEgp: { $ref: "#/components/schemas/MoneyEgp" }
         sourcePosition: { type: string }
         rebuiltAt: { type: string, format: date-time }
+    WalletSummary:
+      type: object
+      required:
+        [walletId, walletType, currency, status, customerId, agentId, ownerLabel]
+      properties:
+        walletId: { type: string, format: uuid }
+        walletType: { $ref: "#/components/schemas/WalletType" }
+        currency: { type: string, const: EGP }
+        status: { $ref: "#/components/schemas/WalletStatus" }
+        customerId: { type: [string, "null"], format: uuid }
+        agentId: { type: [string, "null"], format: uuid }
+        ownerLabel: { type: string }
+    WalletSummaryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/WalletSummary" }
+        nextCursor: { type: [string, "null"] }
     WalletTransaction:
       type: object
       required:
@@ -1921,7 +2024,10 @@ components:
         refundRequestId: { type: string, format: uuid }
         paymentRef: { type: string }
         status: { $ref: "#/components/schemas/RefundRequestStatus" }
-        priorState: { $ref: "#/components/schemas/PaymentState" }
+        priorState:
+          oneOf:
+            - $ref: "#/components/schemas/PaymentState"
+            - type: "null"
         refundDeadline: { type: string, format: date-time }
         requestedAt: { type: string, format: date-time }
         decidedAt:
@@ -2081,7 +2187,10 @@ components:
         ]
       properties:
         historyId: { type: string, format: uuid }
-        fromState: { $ref: "#/components/schemas/PaymentState" }
+        fromState:
+          oneOf:
+            - $ref: "#/components/schemas/PaymentState"
+            - type: "null"
         toState: { $ref: "#/components/schemas/PaymentState" }
         transitionEvent: { $ref: "#/components/schemas/PaymentEvent" }
         expectedStateVersion: { type: integer, minimum: 0 }
@@ -2172,7 +2281,10 @@ components:
         name: { type: string }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
-        feeOverrideEgp: { $ref: "#/components/schemas/MoneyEgp" }
+        feeOverrideEgp:
+          oneOf:
+            - $ref: "#/components/schemas/MoneyEgp"
+            - type: "null"
         status: { $ref: "#/components/schemas/PromotionStatus" }
         createdByStaffId: { type: string, format: uuid }
     CreatePromotionRequest:

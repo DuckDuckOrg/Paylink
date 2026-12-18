@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
-import { BillerCatalogCache } from './biller-catalog-cache.service';
 import { BillerCatalogController } from './biller-catalog.controller';
 import { InternalBillerController } from './internal-biller.controller';
 import { BillerCatalogService } from './biller-catalog.service';
 import { BillerValidator } from './biller-validator.service';
-import { CachePort } from './ports/cache-port.port';
 import { BillerRepository, PrismaBillerRepository } from './repositories/biller.repository';
+import {
+  BillerCatalogWriter,
+  PrismaBillerCatalogWriter,
+} from './repositories/biller-catalog-writer.repository';
 import {
   BillerServiceRepository,
   PrismaBillerServiceRepository,
@@ -27,10 +29,10 @@ import {
       useClass: PrismaServiceInputFieldRepository,
     },
     PrismaServiceInputFieldRepository,
+    { provide: BillerCatalogWriter, useClass: PrismaBillerCatalogWriter },
+    PrismaBillerCatalogWriter,
     BillerCatalogService,
-    BillerCatalogCache,
     BillerValidator,
-    CachePort,
   ],
   exports: [BillerRepository, BillerServiceRepository, ServiceInputFieldRepository],
 })

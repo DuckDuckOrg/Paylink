@@ -31,27 +31,30 @@ inside the network use `http://s2-account-ledger:3000` …
 
 ## Environment
 
-| Variable                                          | Required          | Meaning                                                                                                                                    |
-| ------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DATABASE_URL`                                    | yes               | `postgresql://user:pass@host:5432/db`; each service's Prisma schema binds its models to its own schema                                     |
-| `REDIS_URL`                                       | yes in production | `redis://redis:6379`                                                                                                                       |
-| `KAFKA_BROKERS`                                   | yes               | Comma-separated brokers; default `localhost:9092`.                                                                                         |
-| `KAFKA_CLIENT_ID`                                 | no                | Defaults to the service name.                                                                                                              |
-| `KAFKA_TOPIC_*`                                   | no                | Topic contract defaults live in platform config.                                                                                           |
-| `SERVICE_NAME`                                    | recommended       | `s1-access-security` … `s7-reconciliation`                                                                                                 |
-| `PORT`                                            | no                | Defaults to `3000`.                                                                                                                        |
-| `NODE_ENV`                                        | yes               | `production` in images.                                                                                                                    |
-| `BETTER_AUTH_SECRET`                              | yes               | At least 32 characters.                                                                                                                    |
-| `BETTER_AUTH_URL`                                 | yes for S1        | Public base URL of S1.                                                                                                                     |
-| `ARCJET_KEY`                                      | no                | When empty, Arcjet is not loaded.                                                                                                          |
-| `ARCJET_MODE`                                     | no                | `DRY_RUN` (default) or `LIVE`.                                                                                                             |
-| `S1_URL` … `S7_URL`                               | S1 only           | Service addresses used by the health board and gateway. S1 refuses localhost defaults when `NODE_ENV=production`.                          |
-| `EVENTS_CONSUMER_ENABLED`, `OUTBOX_RELAY_ENABLED` | no                | `true` by default. Set `false` for module-wiring tests or one-off jobs so no background loop hits the broker or database.                  |
-| `OUTBOX_POLL_INTERVAL_MS`                         | no                | Relay tick, default `1000`, minimum `100`.                                                                                                 |
-| `OUTBOX_BATCH_SIZE`                               | no                | Events claimed per tick, default `50`, range `1..500`.                                                                                     |
-| `OUTBOX_MAX_ATTEMPTS`                             | no                | Publish attempts before terminal `FAILED`, default `5`, range `1..100`.                                                                    |
-| `OUTBOX_LEASE_MS`                                 | no                | Claim lease before stale recovery, default `30000`, minimum `1000`.                                                                        |
-| `INTERNAL_SERVICE_TOKEN`                          | S1, S2, S3 and S4 | Shared secret for `POST /api/v1/internal/auth/step-up/verify`; S1 verifies it and rejects requests when absent or wrong, S2/S3/S4 call it. |
+| Variable                                              | Required          | Meaning                                                                                                                                    |
+| ----------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`                                        | yes               | `postgresql://user:pass@host:5432/db`; each service's Prisma schema binds its models to its own schema                                     |
+| `REDIS_URL`                                           | yes in production | `redis://redis:6379`                                                                                                                       |
+| `KAFKA_BROKERS`                                       | yes               | Comma-separated brokers; default `localhost:9092`.                                                                                         |
+| `KAFKA_CLIENT_ID`                                     | no                | Defaults to the service name.                                                                                                              |
+| `KAFKA_TOPIC_*`                                       | no                | Topic contract defaults live in platform config.                                                                                           |
+| `SERVICE_NAME`                                        | recommended       | `s1-access-security` … `s7-reconciliation`                                                                                                 |
+| `PORT`                                                | no                | Defaults to `3000`.                                                                                                                        |
+| `NODE_ENV`                                            | yes               | `production` in images.                                                                                                                    |
+| `BETTER_AUTH_SECRET`                                  | yes               | At least 32 characters.                                                                                                                    |
+| `BETTER_AUTH_URL`                                     | yes for S1        | Public base URL of S1.                                                                                                                     |
+| `ARCJET_KEY`                                          | no                | When empty, Arcjet is not loaded.                                                                                                          |
+| `ARCJET_MODE`                                         | no                | `DRY_RUN` (default) or `LIVE`.                                                                                                             |
+| `S1_URL` … `S7_URL`                                   | S1 only           | Service addresses used by the health board and gateway. S1 refuses localhost defaults when `NODE_ENV=production`.                          |
+| `EVENTS_CONSUMER_ENABLED`, `OUTBOX_RELAY_ENABLED`     | no                | `true` by default. Set `false` for module-wiring tests or one-off jobs so no background loop hits the broker or database.                  |
+| `OUTBOX_POLL_INTERVAL_MS`                             | no                | Relay tick, default `1000`, minimum `100`.                                                                                                 |
+| `OUTBOX_BATCH_SIZE`                                   | no                | Events claimed per tick, default `50`, range `1..500`.                                                                                     |
+| `OUTBOX_MAX_ATTEMPTS`                                 | no                | Publish attempts before terminal `FAILED`, default `5`, range `1..100`.                                                                    |
+| `OUTBOX_LEASE_MS`                                     | no                | Claim lease before stale recovery, default `30000`, minimum `1000`.                                                                        |
+| `UNKNOWN_RESOLVER_ENABLED`, `REFUND_RECOVERY_ENABLED` | S3 only           | Worker timers. `true` outside tests, `false` when `NODE_ENV=test`, so module-wiring tests start no loop.                                   |
+| `UNKNOWN_RESOLVER_INTERVAL_MS`                        | S3 only           | Re-query tick, default `60000`.                                                                                                            |
+| `REFUND_RECOVERY_INTERVAL_MS`                         | S3 only           | Refund recovery tick, default `300000`.                                                                                                    |
+| `INTERNAL_SERVICE_TOKEN`                              | S1, S2, S3 and S4 | Shared secret for `POST /api/v1/internal/auth/step-up/verify`; S1 verifies it and rejects requests when absent or wrong, S2/S3/S4 call it. |
 
 Copy `docker/.env.example` to `docker/.env` and change every secret. Never bake
 secrets into an image. When a service runs outside Compose, load `.env` files in
@@ -249,11 +252,12 @@ devenv shell runs the same single-node KRaft layout locally on
 - `paylink.audit`
 
 Every service receives `KAFKA_BROKERS` and topic settings through platform
-config. S6 runs the producer (outbox relay) and the payment-result consumer;
-both connect lazily so services boot without waiting for Kafka. Set
-`OUTBOX_RELAY_ENABLED=false` or `EVENTS_CONSUMER_ENABLED=false` to switch the
-loops off (tests do). Topic auto-creation is disabled so a missing topic fails
-loudly.
+config. S3 publishes every payment event to `paylink.payments` (S7 analytics)
+and terminal customer outcomes to `paylink.payment-results` (S6). S6 runs the
+producer (outbox relay) and the payment-result consumer; both connect lazily so
+services boot without waiting for Kafka. Set `OUTBOX_RELAY_ENABLED=false` or
+`EVENTS_CONSUMER_ENABLED=false` to switch the loops off (tests do). Topic
+auto-creation is disabled so a missing topic fails loudly.
 
 ## Compose stack
 
@@ -269,9 +273,10 @@ docker compose down          # keep volumes
 docker compose down -v       # delete data
 ```
 
-Compose starts `postgres`, `redis`, `kafka`, the one-shot `kafka-init` job, one
-`migrate-<service>` job per service, the seven services and Portainer. Each app
-waits for its own migration job to finish successfully.
+By default Compose starts `postgres`, `redis`, `kafka`, the one-shot `kafka-init`
+job, one `migrate-<service>` job per service and the seven services. Portainer is
+optional in the `tools` profile and is not started by default. Each app waits for
+its own migration job to finish successfully.
 
 Run or rebuild one service without touching the others:
 
@@ -297,9 +302,11 @@ docker compose up -d --scale s3-payment-orchestration=3
 
 ## Container UI
 
-Portainer CE runs in the stack at `http://localhost:9000` (HTTP) and
-`https://localhost:9443`. Create the admin account on first visit. Remove the
-`portainer` service for a public deployment, or put it behind authentication.
+Portainer CE is an optional local tool behind the `tools` Compose profile; start
+it with `docker compose --profile tools up -d portainer`. It is then available at
+`http://localhost:9000` (HTTP) and `https://localhost:9443`. Create the admin
+account on first visit. Do not enable it on a public deployment, or put it behind
+authentication and TLS.
 
 ## Nix development (devenv)
 
@@ -335,11 +342,38 @@ use the full Compose flow above.
 - One database shared by seven services. Isolation is by schema, not by server.
   Moving a service to its own database means changing only its `DATABASE_URL`
   and running its migrations there.
-- Kafka is deployed and topics are declared. S6 relays its outbox and consumes
-  payment results; other services only write outbox rows until their relay
-  lands. The outbox tables remain the durable record.
+- Kafka is deployed and topics are declared. Producing services relay their
+  outbox rows and consumers deduplicate by `eventId`; a broker outage only
+  delays events because the outbox rows stay durable.
 - S1 is the only public entry point: it owns authentication, RBAC, webhook
   intake and the path-prefix gateway to S2–S7. The downstream services expose
   the same health contract on the internal network.
-- Business endpoints return `501 Not Implemented` as
-  `application/problem+json`. Authentication is not faked.
+- The 46 documented operations are implemented behind the gateway; there is no
+  remaining `501` business stub. Authentication is not faked.
+
+## Deployment target comparison
+
+The brief asks for a local deploy with health check and rollback, plus a
+comparison of deployment options rather than a mandatory cloud deploy.
+
+| Option | Cost | Scaling | Risk | Fit |
+| --- | --- | --- | --- | --- |
+| Local Docker Compose (current) | 0 | One machine; vertical only | Laptop sleep, disk loss, no TLS | Grading and demo |
+| Single VM (Hetzner/DigitalOcean) + Compose | ~$5-20/month | Vertical; 7 services + Postgres + Kafka on one box | One host is a single point of failure; manual patching | Small production |
+| Managed containers (Cloud Run/ECS/ACI) + managed Postgres/Kafka | Usage-based, $50+ at idle for 7 services + broker | Horizontal per service, autoscaling | More moving parts, network egress, per-service secrets | Real production |
+
+Recommendation: keep Compose for the assignment and the demo; a single VM is
+the cheapest credible deployment; managed containers only pay off when traffic
+or availability requirements justify the operational cost.
+
+### Local deploy, health check and rollback
+
+```bash
+cd docker && ../scripts/docker/up.sh
+curl -fsS http://localhost:3000/api/v1/health/ready
+# rollback: redeploy the previous image tag
+PAYLINK_TAG=<previous-tag> ../scripts/docker/up.sh
+```
+
+`up.sh` waits for the migrate jobs before starting the services, so a failed
+rollback leaves the old tag running rather than half-migrated.

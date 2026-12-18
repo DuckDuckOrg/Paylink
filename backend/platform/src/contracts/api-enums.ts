@@ -45,6 +45,7 @@ export const DISCREPANCY_STATUSES = ['OPEN', 'RESOLVED'] as const;
 export const STEP_UP_ACTIONS = [
   'REFUND_APPROVE',
   'REFUND_REJECT',
+  'PAYMENT_RESOLVE',
   'ACCOUNT_BLOCK',
   'ACCOUNT_UNBLOCK',
   'CUSTOMER_VERIFY',
@@ -54,6 +55,24 @@ export const STEP_UP_ACTIONS = [
   'LIMIT_RULE_CREATE',
 ] as const;
 export const TOPUPNET_STATUSES = ['SUCCESS', 'FAILURE', 'PENDING'] as const;
+
+/**
+ * Payment outcomes the customer is told about. S3 publishes these to the
+ * payment-results topic and S6 turns them into SMS + push tasks. An UNKNOWN
+ * outcome sends the "sent, awaiting confirmation" message; the later
+ * payment.resolved event sends the final success or failure message.
+ */
+export const PAYMENT_RESULT_EVENT_TYPES = [
+  'payment.completed',
+  'payment.failed',
+  'payment.pending_batch',
+  'payment.unknown',
+  'payment.resolved',
+  'payment.refunded',
+] as const;
+export type PaymentResultEventType = (typeof PAYMENT_RESULT_EVENT_TYPES)[number];
+export const isPaymentResultEvent = (eventType: string): eventType is PaymentResultEventType =>
+  (PAYMENT_RESULT_EVENT_TYPES as readonly string[]).includes(eventType);
 
 /** Exact EGP decimal with two places. Never a JSON number. */
 export const MONEY_EGP = /^\d{1,12}\.\d{2}$/;

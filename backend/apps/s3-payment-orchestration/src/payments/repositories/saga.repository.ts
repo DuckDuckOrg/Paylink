@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { SagaStatus } from '@prisma/client';
+import { Prisma, type SagaStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 
 export interface SagaStepDefinition {
@@ -27,6 +27,7 @@ export abstract class SagaRepository {
     steps: SagaStepDefinition[],
   ): Promise<SagaRecord>;
   abstract find(sagaType: string, paymentRef: string): Promise<SagaRecord | null>;
+  abstract findById(sagaId: string): Promise<SagaRecord | null>;
   abstract setStatus(sagaId: string, status: SagaStatus): Promise<void>;
   abstract startStep(sagaId: string, step: string): Promise<void>;
   abstract completeStep(sagaId: string, step: string): Promise<void>;
@@ -45,30 +46,50 @@ export class PrismaSagaRepository extends SagaRepository {
     paymentRef: string,
     steps: SagaStepDefinition[],
   ): Promise<SagaRecord> {
-    const saga = await this.prisma.sagaInstance.upsert({
-      where: { sagaType_paymentRef: { sagaType, paymentRef } },
-      update: {},
-      create: {
-        sagaType,
-        paymentRef,
-        status: 'STARTED',
-        steps: {
-          create: steps.map((definition) => ({
-            step: definition.step,
-            status: 'PENDING',
-            compensation: definition.compensation ?? null,
-          })),
-        },
-      },
-      include: { steps: { select: { step: true, status: true } } },
-    });
+    const existing = await this.find(sagaType, paymentRef);
+    if (existing) {
+      return existing;
+    }
 
-    return saga;
+    try {
+      return await this.prisma.sagaInstance.create({
+        data: {
+          sagaType,
+          paymentRef,
+          status: 'STARTED',
+          steps: {
+            create: steps.map((definition) => ({
+              step: definition.step,
+              status: 'PENDING',
+              compensation: definition.compensation ?? null,
+            })),
+          },
+        },
+        include: { steps: { select: { step: true, status: true } } },
+      });
+    } catch (error) {
+      // Two workers may start the same saga at once; the loser reads the
+      // winner's row instead of failing the money step.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const raced = await this.find(sagaType, paymentRef);
+        if (raced) {
+          return raced;
+        }
+      }
+      throw error;
+    }
   }
 
   async find(sagaType: string, paymentRef: string): Promise<SagaRecord | null> {
     return this.prisma.sagaInstance.findUnique({
       where: { sagaType_paymentRef: { sagaType, paymentRef } },
+      include: { steps: { select: { step: true, status: true } } },
+    });
+  }
+
+  async findById(sagaId: string): Promise<SagaRecord | null> {
+    return this.prisma.sagaInstance.findUnique({
+      where: { sagaId },
       include: { steps: { select: { step: true, status: true } } },
     });
   }
