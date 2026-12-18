@@ -26,6 +26,12 @@ const row = (overrides: Record<string, unknown> = {}) => promotion(overrides);
 
 describe('S3 promotion admin endpoints', () => {
   describe('S3-FEE-03 - listPromotions', () => {
+    it('S3-FEE-03 - rejects callers without ADMIN or AUDITOR role', async () => {
+      const built = buildS3();
+      built.actors.currentActor = { ...built.actors.currentActor, roles: ['SUPPORT'] } as any;
+      await expect(built.fees.listPromotions(query())).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
     it('S3-FEE-03 - returns a page ordered by startsAt and promotionId descending', async () => {
       const built = buildS3();
       built.promotions.rows.push(

@@ -36,6 +36,17 @@ async function arrange(
 
   const amountEgp = options.amountEgp ?? '100.00';
   const feeEgp = options.feeEgp ?? '2.50';
+  const principal =
+    options.actorType === 'AGENT'
+      ? actor({ actorId: AGENT, actorType: 'AGENT' })
+      : actor({ actorId: CUSTOMER, actorType: 'CUSTOMER' });
+
+  const request = {
+    quoteId: undefined as unknown as string,
+    billerFields: [{ fieldName: 'meter', value: 'ELC-1' }],
+    ...(options.actorType === 'AGENT' ? { customerId: CUSTOMER } : {}),
+  };
+
   const quote = await s3.quoteRows.create({
     customerId: options.ownerId ?? (options.actorType === 'AGENT' ? AGENT : CUSTOMER),
     billerServiceId: SERVICE,
@@ -45,21 +56,16 @@ async function arrange(
     feeEgp,
     totalEgp: (Number(amountEgp) + Number(feeEgp)).toFixed(2),
     currency: 'EGP',
-    payloadHash: 'a'.repeat(64),
+    payloadHash: payloadHash({
+      billerId: BILLER,
+      serviceId: SERVICE,
+      fields: request.billerFields,
+      amountEgp,
+    }),
     createdAt: now,
     expiresAt: new Date(now.getTime() + (options.expiresInMs ?? 5 * 60 * 1000)),
   });
-
-  const principal =
-    options.actorType === 'AGENT'
-      ? actor({ actorId: AGENT, actorType: 'AGENT' })
-      : actor({ actorId: CUSTOMER, actorType: 'CUSTOMER' });
-
-  const request = {
-    quoteId: quote.quoteId,
-    billerFields: [{ fieldName: 'meter', value: 'ELC-1' }],
-    ...(options.actorType === 'AGENT' ? { customerId: CUSTOMER } : {}),
-  };
+  request.quoteId = quote.quoteId;
 
   return { s3, quote, request, principal, trace, now };
 }
@@ -232,6 +238,21 @@ describe('S3-PAY-03 - payBill', () => {
     expect(context.s3.ledger.holdCount).toBe(0);
   });
 
+  it('S3-PAY-03 - mismatched biller fields are 422 QUOTE_MISMATCH before hold', async () => {
+    const context = await arrange();
+
+    await expect(
+      errorCode(
+        pay(context, {
+          ...context.request,
+          billerFields: [{ fieldName: 'meter', value: 'OTHER' }],
+        }),
+      ),
+    ).resolves.toBe('QUOTE_MISMATCH');
+    expect(context.s3.ledger.holdCount).toBe(0);
+    expect(context.s3.payments.rows.size).toBe(0);
+  });
+
   it.each(['4.99', '10000.01'])(
     'S3-PAY-03 - a bill amount of %s is rejected before the hold',
     async (amount) => {
@@ -250,6 +271,20 @@ describe('S3-PAY-03 - payBill', () => {
     await expect(errorCode(pay(context))).resolves.toBe('ACCOUNT_BLOCKED');
     expect(context.s3.ledger.holdCount).toBe(0);
     expect(paymentOf(context).state).toBe('REJECTED');
+  });
+
+  it('S3-PAY-03 - a ledger outage returns 503 S2_UNAVAILABLE and does not reject the payment', async () => {
+    const context = await arrange();
+    context.s3.ledger.timeoutHoldBeforeCommit = true;
+
+    await expect(pay(context)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'S2_UNAVAILABLE' }),
+    });
+    const payment = paymentOf(context);
+    expect(payment.state).toBe('INITIATED');
+    expect((await context.s3.sagas.find('payment_hold', payment.paymentRef))?.status).toBe(
+      'UNKNOWN',
+    );
   });
 
   it('S3-PAY-03 - a velocity block rejects with ACCOUNT_BLOCKED', async () => {
@@ -319,12 +354,14 @@ describe('S3-PAY-03 - payBill', () => {
     expect(context.s3.ledger.holdCount).toBe(1);
   });
 
-  it('S3-PAY-03 - a timeout with no committed hold rejects the payment', async () => {
+  it('S3-PAY-03 - a timeout with no committed hold keeps saga UNKNOWN and returns 503', async () => {
     const context = await arrange();
     context.s3.ledger.timeoutHoldBeforeCommit = true;
 
-    await expect(errorCode(pay(context))).resolves.toBe('ACCOUNT_BLOCKED');
-    expect(paymentOf(context).state).toBe('REJECTED');
+    await expect(pay(context)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'S2_UNAVAILABLE' }),
+    });
+    expect(paymentOf(context).state).toBe('INITIATED');
   });
 
   it('S3-PAY-03 - an explicit refusal releases the hold then fails', async () => {
@@ -371,9 +408,7 @@ describe('S3-PAY-03 - payBill', () => {
     const context = await arrange();
     context.s3.ledger.refuseSettle = true;
 
-    const view = await pay(context);
-
-    expect(view.state).toBe('SENTTOBILLER');
+    await expect(pay(context)).rejects.toThrow();
     expect(paymentOf(context).state).toBe('SENTTOBILLER');
   });
 

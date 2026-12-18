@@ -24,6 +24,7 @@ import { refundEligibility } from './domain/refund-eligibility';
 import type { PaymentSearchQueryDto } from './dto/payments.dto';
 import { PaymentSearchService } from './payment-search-service.service';
 import { AgentCommissionRepository } from '../fees-commissions/repositories/agent-commission.repository';
+import { CommissionCalculator } from '../fees-commissions/commission-calculator.service';
 import { QuoteRepository } from '../fees-commissions/repositories/quote.repository';
 import { FeesCommissionsPort } from '../fees-commissions/ports/fees-commissions-port.port';
 import { BusinessCalendar } from './business-calendar.service';
@@ -359,6 +360,19 @@ export class PaymentsService {
     this.assertBillAmount(amount);
 
     const descriptor = await this.requireService(quote.billerServiceId);
+    this.validateFields(descriptor, request.billerFields);
+    const expectedHash = payloadHash({
+      billerId: descriptor.billerId,
+      serviceId: descriptor.serviceId,
+      fields: request.billerFields,
+      amountEgp: amount.amount,
+    });
+    if (expectedHash !== quote.payloadHash) {
+      throw new UnprocessableEntityException({
+        code: 'QUOTE_MISMATCH',
+        message: 'Biller fields do not match the quoted inquiry.',
+      });
+    }
     const walletId = await this.wallets.walletFor(customerId);
     const paymentRef = this.references.next(now);
 
@@ -480,15 +494,18 @@ export class PaymentsService {
 
     const hold = await this.funds.hold(payment);
     if (!hold.held) {
-      const body = {
-        code: hold.reason === 'INSUFFICIENT_FUNDS' ? 'INSUFFICIENT_FUNDS' : 'ACCOUNT_BLOCKED',
-        message:
-          hold.reason === 'INSUFFICIENT_FUNDS'
-            ? 'Available balance is below the quoted total.'
-            : 'The hold could not be placed.',
-      };
-      await this.reject(payment, actor, body, record);
-      throw new UnprocessableEntityException(body);
+      if (hold.reason === 'INSUFFICIENT_FUNDS') {
+        const body = {
+          code: 'INSUFFICIENT_FUNDS',
+          message: 'Available balance is below the quoted total.',
+        };
+        await this.reject(payment, actor, body, record);
+        throw new UnprocessableEntityException(body);
+      }
+      throw new ServiceUnavailableException({
+        code: 'S2_UNAVAILABLE',
+        message: 'The hold could not be placed.',
+      });
     }
 
     const held = await this.transactions.transition({
@@ -835,7 +852,7 @@ export class PaymentsService {
         paymentRef: payment.paymentRef,
         agentId: payment.agentId,
         baseFeeEgp: fee.amount,
-        rateBps: 4000,
+        rateBps: CommissionCalculator.RATE_BPS,
         amountEgp: amount.amount,
         status: 'ACCRUED',
         accruedAt: now,

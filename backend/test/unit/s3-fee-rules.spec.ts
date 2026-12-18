@@ -22,6 +22,21 @@ const row = (overrides: Record<string, unknown> = {}) => feeRule(overrides);
 
 describe('S3 fee rule admin endpoints', () => {
   describe('S3-FEE-01 - listFeeRules', () => {
+    it('S3-FEE-01 - rejects callers without ADMIN or AUDITOR role', async () => {
+      const built = buildS3();
+      built.actors.currentActor = { ...built.actors.currentActor, roles: ['SUPPORT'] } as any;
+      await expect(built.fees.listFeeRules(query())).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('S3-FEE-01 - allows AUDITOR to list fee rules', async () => {
+      const built = buildS3();
+      built.actors.currentActor = { ...built.actors.currentActor, roles: ['AUDITOR'] } as any;
+      built.feeRules.rows.push(row());
+      await expect(built.fees.listFeeRules(query())).resolves.toMatchObject({
+        items: [expect.any(Object)],
+      });
+    });
+
     it('S3-FEE-01 - returns a page ordered by effectiveFrom, version and id descending', async () => {
       const built = buildS3();
       built.feeRules.rows.push(

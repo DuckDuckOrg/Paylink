@@ -17,6 +17,9 @@ export interface HoldOutcome {
 }
 
 class HoldRefusedError extends Error {}
+export class SettleRefusedError extends Error {
+  constructor(message = 'S2 refused settlement') { super(message); this.name = 'SettleRefusedError'; }
+}
 
 /**
  * The hold/settle/release sagas shared by payment, refund and unknown
@@ -50,10 +53,18 @@ export class PaymentFundsService {
         await this.sagas.markCompleted('payment_hold', payment.paymentRef);
         return { held: true };
       }
-      await this.sagas.markCompensated('payment_hold', payment.paymentRef);
+      if (acknowledgement?.status === 'REFUSED') {
+        await this.sagas.markCompensated('payment_hold', payment.paymentRef);
+        return { held: false, reason: acknowledgement.reason ?? 'INSUFFICIENT_FUNDS' };
+      }
+      // No ack / unknown: keep saga UNKNOWN and surface outage.
       return { held: false, reason: 'S2_UNAVAILABLE' };
     }
-    return { held: false, reason: 'INSUFFICIENT_FUNDS' };
+    // Definitive refusal (saga compensated path from execute).
+    return {
+      held: false,
+      reason: saga.status === 'COMPENSATED' ? 'INSUFFICIENT_FUNDS' : 'S2_UNAVAILABLE',
+    };
   }
 
   private holdStep(payment: Payment): SagaStepHandler {
@@ -68,8 +79,10 @@ export class PaymentFundsService {
         if (result.status === 'UNKNOWN') return 'UNKNOWN';
         throw new HoldRefusedError(result.reason ?? 'INSUFFICIENT_FUNDS');
       },
-      compensate: async ({ sagaId, step }) => {
-        await this.ledger.releaseHold(this.ledgerCommand(sagaId, step, payment));
+      compensate: async ({ sagaId }) => {
+        // Compensation runs only after a definitive refusal (never on UNKNOWN).
+        // Release uses its own step key so S2 idempotency doesn't replay the hold ack.
+        await this.ledger.releaseHold(this.ledgerCommand(sagaId, 'release_hold', payment));
       },
     };
   }
@@ -84,12 +97,17 @@ export class PaymentFundsService {
     if (saga.status === 'COMPLETED') {
       return true;
     }
-    if (saga.status === 'UNKNOWN') {
+    if (saga.status === 'UNKNOWN' || saga.status === 'COMPENSATED' || saga.status === 'FAILED') {
       const acknowledgement = await this.ledger.readStep(saga.sagaId, 'settle_funds');
       if (acknowledgement?.status === 'DONE') {
         await this.sagas.markCompleted('payment_settle', payment.paymentRef);
         return true;
       }
+      if (acknowledgement?.status === 'REFUSED') {
+        throw new Error(acknowledgement.reason ?? 'S2 refused settlement');
+      }
+      // No ack / unknown: stay for retry.
+      return false;
     }
     return false;
   }
@@ -116,8 +134,8 @@ export class PaymentFundsService {
         if (result.status === 'UNKNOWN') return 'UNKNOWN';
         throw new Error(result.reason ?? 'S2 refused settlement');
       },
-      compensate: async ({ sagaId, step }) => {
-        await this.ledger.reverseSettle(this.ledgerCommand(sagaId, step, payment));
+      compensate: async ({ sagaId }) => {
+        await this.ledger.reverseSettle(this.ledgerCommand(sagaId, 'reverse_settle', payment));
       },
     };
   }

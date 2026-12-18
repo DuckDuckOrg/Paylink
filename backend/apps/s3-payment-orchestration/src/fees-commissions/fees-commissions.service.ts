@@ -82,6 +82,7 @@ export class FeesCommissionsService extends FeesCommissionsPort {
   }
 
   async listFeeRules(query: FeeRulesQueryDto): Promise<FeeRulePage> {
+    this.requireAdminOrAuditor(await this.actors.current());
     const limit = query.limit ?? 25;
     const after = query.cursor ? this.decodeFeeRuleCursor(query.cursor) : undefined;
     const pageQuery: FeeRulePageQuery = {
@@ -116,6 +117,7 @@ export class FeesCommissionsService extends FeesCommissionsPort {
   }
 
   async listPromotions(query: PromotionsQueryDto): Promise<PromotionPage> {
+    this.requireAdminOrAuditor(await this.actors.current());
     const limit = query.limit ?? 25;
     const after = query.cursor ? this.decodePromotionCursor(query.cursor) : undefined;
     const pageQuery: PromotionPageQuery = {
@@ -253,6 +255,15 @@ export class FeesCommissionsService extends FeesCommissionsPort {
       throw new ForbiddenException('Only an admin may change fee configuration.');
     }
     return actor;
+  }
+
+  private requireAdminOrAuditor(actor: ActorContext): void {
+    if (
+      actor.actorType !== 'STAFF' ||
+      (!actor.roles.includes('ADMIN') && !actor.roles.includes('AUDITOR'))
+    ) {
+      throw new ForbiddenException('Only an admin or auditor may read fee configuration.');
+    }
   }
 
   private decodeFeeRuleCursor(cursor: string) {

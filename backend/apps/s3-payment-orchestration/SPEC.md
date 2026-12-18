@@ -54,7 +54,7 @@ Rules:
 - Invariants: an illegal transition is impossible; `UNKNOWN` keeps the hold until reconciliation; a failure before anything is sent moves the payment to `Failed` (T19); a late capture after `Failed` is a reconciliation discrepancy, not a silent success.
 - Side effects / transaction: S3 commits payment, state history, audit, outbox, idempotency and retry policy in one local transaction; the hold and settle steps are saga steps idempotent by `(sagaId, step)` with `release_hold` as the named compensation. No transaction spans S2 and S3.
 - Idempotency: unique claim on `(actor_type, actor, endpoint, key)` before work; a different payload hash returns `409` and stores no conflict row.
-- Example: `POST /api/v1/payments` with `Idempotency-Key: 7f6c...`; body `{"quoteId":"q-1","walletId":"w-1","idempotencyKey":"7f6c..."}`.
+- Example: `POST /api/v1/payments` with `Idempotency-Key: 7f6c...`; body `{"quoteId":"q-1","billerFields":[{"fieldName":"meterNo","value":"123"}]}`.
 
 ## S3-PAY-04 - getPayment
 

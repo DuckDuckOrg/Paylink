@@ -1007,8 +1007,12 @@ export class MemoryLedgerPort extends LedgerPort {
   }
 
   async reverseSettle(command: LedgerStepCommand): Promise<LedgerStepResult> {
-    this.calls.push({ operation: 'reverse', sagaId: command.sagaId, step: command.step });
-    return { status: 'DONE', ledgerTransactionId: uuid(9900) };
+    this.traceCall('reverse', command);
+    const existing = this.steps.get(this.key(command.sagaId, command.step));
+    if (existing) return existing;
+    const result: LedgerStepResult = { status: 'DONE', ledgerTransactionId: uuid(9900) };
+    this.steps.set(this.key(command.sagaId, command.step), result);
+    return result;
   }
 
   async readStep(sagaId: string, step: string): Promise<LedgerStepResult | null> {
@@ -1360,6 +1364,7 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     manual,
     velocity,
     sagas,
+    sagaCoordinator,
     fees,
     actors,
     versions,

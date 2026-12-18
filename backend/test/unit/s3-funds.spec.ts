@@ -75,4 +75,44 @@ describe('S3-UNKNOWN-01 - payment funds', () => {
       businessDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     });
   });
+
+  it('S3-UNKNOWN-01 - a hold timeout with no ack stays UNKNOWN and reports unavailable', async () => {
+    const built = buildS3();
+    built.ledger.timeoutHoldBeforeCommit = true;
+    const payment = paymentRow();
+
+    await expect(built.funds.hold(payment)).resolves.toEqual({
+      held: false,
+      reason: 'S2_UNAVAILABLE',
+    });
+
+    expect((await built.sagas.find('payment_hold', payment.paymentRef))?.status).toBe('UNKNOWN');
+    expect(built.ledger.releaseCount).toBe(0);
+  });
+
+  it('S3-UNKNOWN-01 - compensation uses distinct step keys (no forward-ack replay)', async () => {
+    const built = buildS3();
+    const payment = paymentRow({ state: 'SENTTOBILLER', stateVersion: 3, agentId: uuid(3) });
+    // Two-step saga: settle completes, then a second step fails -> coordinator compensates settle.
+    await (built as any).sagaCoordinator.run({
+      sagaType: 'test_settle_comp',
+      paymentRef: payment.paymentRef,
+      steps: [
+        (built.funds as any).settleStep(payment),
+        {
+          step: 'boom',
+          execute: async () => {
+            throw new Error('boom');
+          },
+          compensate: async () => undefined,
+        },
+      ],
+    });
+
+    const settleCall = built.ledger.calls.find((c) => c.operation === 'settle');
+    const reverseCall = built.ledger.calls.find((c) => c.operation === 'reverse');
+    expect(settleCall?.step).toBe('settle_funds');
+    expect(reverseCall?.step).toBe('reverse_settle');
+    expect(reverseCall?.sagaId).toBe(settleCall?.sagaId);
+  });
 });
