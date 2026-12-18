@@ -7,7 +7,10 @@ import { NotificationQueryService } from './notification-query-service.service';
 import { NotificationService } from './notification.service';
 import { MockNotificationGateway } from './adapters/mock-notification-gateway.adapter';
 import { EventDedupeCache, RedisEventDedupeCache } from './ports/event-dedupe-cache.port';
-import { NotificationGatewayPort } from './ports/notification-gateway-port.port';
+import {
+  NotificationGatewayPort,
+  UnconfiguredNotificationGateway,
+} from './ports/notification-gateway-port.port';
 import {
   NotificationEventRepository,
   PrismaNotificationEventRepository,
@@ -58,7 +61,12 @@ import {
     RetryHandler,
     BackoffPolicy,
     DeduplicationService,
-    { provide: NotificationGatewayPort, useClass: MockNotificationGateway },
+    {
+      provide: NotificationGatewayPort,
+      useFactory: (mock: MockNotificationGateway) =>
+        process.env.NODE_ENV === 'production' ? new UnconfiguredNotificationGateway() : mock,
+      inject: [MockNotificationGateway],
+    },
     MockNotificationGateway,
     TemplateRenderer,
     NotificationEventConsumer,
