@@ -335,11 +335,38 @@ use the full Compose flow above.
 - One database shared by seven services. Isolation is by schema, not by server.
   Moving a service to its own database means changing only its `DATABASE_URL`
   and running its migrations there.
-- Kafka is deployed and topics are declared. S6 relays its outbox and consumes
-  payment results; other services only write outbox rows until their relay
-  lands. The outbox tables remain the durable record.
+- Kafka is deployed and topics are declared. Producing services relay their
+  outbox rows and consumers deduplicate by `eventId`; a broker outage only
+  delays events because the outbox rows stay durable.
 - S1 is the only public entry point: it owns authentication, RBAC, webhook
   intake and the path-prefix gateway to S2–S7. The downstream services expose
   the same health contract on the internal network.
-- Business endpoints return `501 Not Implemented` as
-  `application/problem+json`. Authentication is not faked.
+- The 44 documented operations are implemented behind the gateway; there is no
+  remaining `501` business stub. Authentication is not faked.
+
+## Deployment target comparison
+
+The brief asks for a local deploy with health check and rollback, plus a
+comparison of deployment options rather than a mandatory cloud deploy.
+
+| Option | Cost | Scaling | Risk | Fit |
+| --- | --- | --- | --- | --- |
+| Local Docker Compose (current) | 0 | One machine; vertical only | Laptop sleep, disk loss, no TLS | Grading and demo |
+| Single VM (Hetzner/DigitalOcean) + Compose | ~$5-20/month | Vertical; 7 services + Postgres + Kafka on one box | One host is a single point of failure; manual patching | Small production |
+| Managed containers (Cloud Run/ECS/ACI) + managed Postgres/Kafka | Usage-based, $50+ at idle for 7 services + broker | Horizontal per service, autoscaling | More moving parts, network egress, per-service secrets | Real production |
+
+Recommendation: keep Compose for the assignment and the demo; a single VM is
+the cheapest credible deployment; managed containers only pay off when traffic
+or availability requirements justify the operational cost.
+
+### Local deploy, health check and rollback
+
+```bash
+cd docker && ../scripts/docker/up.sh
+curl -fsS http://localhost:3000/api/v1/health/ready
+# rollback: redeploy the previous image tag
+PAYLINK_TAG=<previous-tag> ../scripts/docker/up.sh
+```
+
+`up.sh` waits for the migrate jobs before starting the services, so a failed
+rollback leaves the old tag running rather than half-migrated.

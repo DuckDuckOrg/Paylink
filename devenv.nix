@@ -90,6 +90,9 @@
     failure_threshold = 12;
   };
 
+  # Mock biller network: ElectroCo 4101, AquaCo 4102, TopUpNet 4103, NetCo files.
+  processes.simulators.exec = "exec node simulators/billers.mjs";
+
   scripts.db.exec = "for app in backend/apps/*; do (cd \"$app\" && npx prisma migrate dev) || exit 1; done";
   scripts.kafka.exec = "exec ${pkgs.bash}/bin/bash ${./scripts/kafka.sh} \"$@\"";
   scripts.verify.exec = "./scripts/verification/verify.sh";

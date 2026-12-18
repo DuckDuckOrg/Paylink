@@ -295,3 +295,54 @@ second source of truth.
 - **Shared database tables across services**: ownership is per schema.
 - **Event sourcing as the primary store**: state + history + audit is enough;
   full event sourcing would raise the cost without a requirement.
+
+## Graded pattern catalogue (brief format)
+
+The assignment asks for five patterns in the form problem / before / AI
+suggestion / critique / final. The reasoning above is the long form; this is the
+graded short form.
+
+### 1. State machine with compare-and-set
+
+- **Problem:** A payment must follow only the documented lifecycle, and two workers must not overwrite each other.
+- **Before:** `payment.state = next; save()` - last writer wins, illegal transitions possible.
+- **AI suggestion:** A boolean `isPaid` flag and ad-hoc `if` checks in the service.
+- **Critique:** The flag cannot express `UNKNOWN`, `PENDINGBATCH` or `REFUNDREQUESTED`, and the checks would be duplicated in every caller.
+- **Final:** `PaymentStateMachine` owns the legal transition table; `transitionPayment` does `UPDATE ... WHERE state = ? AND state_version = ?` and throws `409` when the compare-and-set fails.
+- **Folder map:** `backend/apps/s3-payment-orchestration/src/payments/payment-state-machine.service.ts`, `payment-transaction-manager.service.ts`
+
+### 2. Saga with compensation
+
+- **Problem:** Hold money in S2, call the biller in S5, and commit the payment in S3 without a distributed transaction.
+- **Before:** One long try/catch that calls the next service and hopes nothing fails in between.
+- **AI suggestion:** "Use two-phase commit across the services."
+- **Critique:** Postgres and the biller network cannot participate in one 2PC, and a timeout would leave money locked with no owner.
+- **Final:** `SagaCoordinator` runs named steps; each step has an idempotency key `(sagaId, step)` and a named compensation (`HOLD_FUNDS` -> `RELEASE_HOLD`). A timeout keeps the hold and moves the payment to `UNKNOWN`.
+- **Folder map:** `backend/apps/s3-payment-orchestration/src/payments/saga-coordinator.service.ts`, `pay-bill.service.ts`
+
+### 3. Strategy for fee calculation
+
+- **Problem:** Flat, percent-with-floor, tiered and zero fees, plus promotions, must change without editing the pay path.
+- **Before:** A growing `switch (formulaType)` inside the payment service.
+- **AI suggestion:** One `calculateFee(rule)` function with nested `if`s.
+- **Critique:** Every new formula edits the money path, and promotion precedence gets buried in the branches.
+- **Final:** `FeeCalculator` delegates to one strategy per formula; `PromotionPolicy` decides the override; `RoundingPolicy` is the single rounding authority.
+- **Folder map:** `backend/apps/s3-payment-orchestration/src/fees-commissions/*-strategy.service.ts`, `fee-calculator.service.ts`
+
+### 4. Transactional outbox with relay
+
+- **Problem:** A committed payment must emit its result event even if Kafka is down at that instant.
+- **Before:** `await broker.publish()` inside the business transaction; a broker error rolls back the payment or a crash loses the event.
+- **AI suggestion:** Publish after commit and retry in memory.
+- **Critique:** A crash between commit and publish still loses the event, and in-memory retries die with the process.
+- **Final:** The event row is written in the same local transaction as the state change; `OutboxRelayWorker` publishes pending rows and marks them, so at-least-once delivery is safe because consumers dedupe by `eventId`.
+- **Folder map:** `backend/apps/*/src/outbox/`, `backend/apps/*/src/*/outbox/workers/outbox-relay-worker.worker.ts`
+
+### 5. Ports & Adapters with Repository
+
+- **Problem:** Domain logic must not depend on Prisma, HTTP or any one biller protocol.
+- **Before:** Services call Prisma and `fetch` directly; tests need a database and a live biller.
+- **AI suggestion:** Inject the Prisma client everywhere and mock it in tests.
+- **Critique:** Mocking Prisma leaks persistence into every test and does not isolate the biller protocol at all.
+- **Final:** Each feature declares ports (`LedgerPort`, `BillerIntegrationPort`, repositories); Prisma and HTTP live in adapters. Tests provide fakes, production provides the real adapter, and S5 can change a biller without touching S3.
+- **Folder map:** `backend/apps/<service>/src/<feature>/ports/`, `adapters/`, `repositories/`

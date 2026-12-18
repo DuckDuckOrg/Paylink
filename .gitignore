@@ -38,3 +38,8 @@ opencode/
 # devenv / direnv
 .devenv/
 .direnv/
+
+*.pdf
+
+# runtime drop folders (mock billers, NetCo)
+var/

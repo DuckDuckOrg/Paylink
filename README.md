@@ -3,8 +3,20 @@
 NestJS microservices for the PayLink payment platform. Seven services (S1–S7)
 are independently deployable: each has its own package, lockfile, Prisma schema,
 migrations and Dockerfile. Locally, one Docker Compose stack runs all seven plus
-PostgreSQL, Redis and Kafka. Business endpoints are documented stubs that return
-`501 Not Implemented`; there is no business logic yet.
+PostgreSQL, Redis and Kafka. The 44 documented operations are implemented behind
+the S1 gateway.
+
+## Quick start (two commands)
+
+```bash
+docker compose -f docker/docker-compose.yml up -d --build
+curl -fsS http://localhost:3000/api/v1/health/ready
+```
+
+The Compose stack runs the migrate jobs before the services. For the Nix
+development loop (Postgres, Redis, Kafka, Node and Prisma engines), use
+`devenv up` and `devenv shell` as described below; mock billers run with
+`node simulators/billers.mjs`.
 
 Read [`docs/engineering-handbook.md`](docs/engineering-handbook.md) before
 changing code, and [`docs/deployment.md`](docs/deployment.md) to run the stack.

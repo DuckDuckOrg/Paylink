@@ -16,7 +16,7 @@
 
 ## Abstract
 
-PayLink is a backend service for an Egyptian mobile-wallet and bill-payment platform that serves retail customers and authorised agents. The Phase-1 engineering specification covers wallet top-ups, bill inquiry and payment across four billers, fee and promotion calculation, agent commissions, transaction limits and fraud controls. Because the service holds monetary value, financial correctness is the dominant design constraint: the architecture must prevent double charges, lost funds and negative balances while preserving a complete and replayable audit trail. This report derives 31 functional requirements and 31 user stories from five business drivers, defines 11 measurable quality-attribute scenarios, proposes a seven-subsystem architecture documented with C4 and style views, specifies a domain model and a relational schema, and presents detailed behavioural designs for the payment lifecycle, a pay-a-bill interaction and a refund interaction. It also records the implementation status: the repository currently delivers seven independently deployable NestJS services, a shared platform library and a verified DevOps foundation, while every business route remains a `501` stub.
+PayLink is a backend service for an Egyptian mobile-wallet and bill-payment platform that serves retail customers and authorised agents. The Phase-1 engineering specification covers wallet top-ups, bill inquiry and payment across four billers, fee and promotion calculation, agent commissions, transaction limits and fraud controls. Because the service holds monetary value, financial correctness is the dominant design constraint: the architecture must prevent double charges, lost funds and negative balances while preserving a complete and replayable audit trail. This report derives 31 functional requirements and 31 user stories from five business drivers, defines 11 measurable quality-attribute scenarios, proposes a seven-subsystem architecture documented with C4 and style views, specifies a domain model and a relational schema, and presents detailed behavioural designs for the payment lifecycle, a pay-a-bill interaction and a refund interaction. It also records the implementation status: the repository delivers seven independently deployable NestJS services, a shared platform library and a verified DevOps foundation, with the payment, refund, notification and reconciliation paths implemented end to end.
 
 **Keywords:** software architecture, financial systems, double-entry ledger, idempotency, state machine, C4 model, quality attributes.
 
@@ -445,14 +445,14 @@ This section records the selected delivery technology, the artefacts currently i
 | Area         | Current state                                                                                                                                       | Source                                                  |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
 | Services     | Seven NestJS apps, one per subsystem, each with its own package, lockfile and Dockerfile                                                            | `backend/apps/s1-access-security` … `s7-reconciliation` |
-| Feature code | Feature folders per app (`controller`, `service`, DTOs, entities, ports, repositories, adapters, workers); business routes are RFC 7807 `501` stubs | `backend/apps/<service>/src/<feature>/`                 |
+| Feature code | Feature folders per app (`controller`, `service`, DTOs, entities, ports, repositories, adapters, workers); business routes are implemented RFC 7807 APIs | `backend/apps/<service>/src/<feature>/`                 |
 | Shared code  | `@paylink/platform`: bootstrap, cache, config, contracts, database, health, http, common                                                            | `backend/platform/`                                     |
 | Data         | Seven Prisma schemas and initial migrations, one per service                                                                                        | `backend/apps/<service>/prisma/`                        |
 | Containers   | Multi-stage Dockerfile, production and hot-reload Compose files, profile-gated `shell` service                                                      | `docker/`                                               |
 | CI           | `ci` gate plus path-filtered `lint`, `build`, `test` and `verify` jobs                                                                              | `.github/workflows/ci.yml`                              |
-| Verification | Format, lint, build, migrations, service health, Kafka topics, stub check, image smoke test                                                         | `scripts/verification/verify.sh`                        |
+| Verification | Format, lint, build, migrations, service health, Kafka topics, unauthenticated 401 check, image smoke test                                          | `scripts/verification/verify.sh`                        |
 
-This separation is deliberate: the diagrams and requirements define the target behaviour, whereas the repository currently delivers the seven-service skeleton, the shared platform library and the DevOps foundation, with every business route still returning `501`.
+This separation is deliberate: the diagrams and requirements define the target behaviour, and the repository delivers the seven-service implementation, the shared platform library and the DevOps foundation with the documented business routes implemented.
 
 ### 7.3 Verification procedure
 
@@ -469,7 +469,7 @@ Then, inside the shell:
 ./scripts/verification/verify.sh
 ```
 
-The script migrates every schema, waits for each service and for `http://127.0.0.1:3000/api/v1/health/ready`, lists the Kafka topics, asserts that `/api/v1/auth/me` is a `501` problem+json stub, and smoke-tests a standalone image.
+The script migrates every schema, waits for each service and for `http://127.0.0.1:3000/api/v1/health/ready`, lists the Kafka topics, asserts that `/api/v1/auth/me` returns an unauthenticated `401` problem+json response, and smoke-tests a standalone image.
 
 <!-- pagebreak -->
 
@@ -483,7 +483,7 @@ The analysis resolved ambiguities A1–A17, recorded in `requirements.md`: the v
 
 ## 9. Conclusion
 
-Phase 1 establishes a complete engineering baseline for PayLink. The requirements set is enumerated and traceable to 31 user stories and 11 measurable quality-attribute scenarios. The proposed architecture decomposes the system into seven subsystems, evaluates candidate styles, selects stores according to consistency and retention needs, and documents the result at three C4 levels plus subsystem style views. The domain and data models preserve the normative rules of ledger-derived balances, scoped durable idempotency, bounded holds and atomic financial commits; the behavioural models make the payment lifecycle and its critical interactions explicit. The delivered repository provides seven independently deployable services, a shared platform library and a reproducible container and continuous-integration foundation, with every business route still a `501` stub against which the target design can be implemented and verified in Phase 2. The principal risk remains the gap between the specified financial controls and their implementation, which will be closed through incremental delivery supported by ledger-invariant and concurrency testing.
+Phase 1 establishes a complete engineering baseline for PayLink. The requirements set is enumerated and traceable to 31 user stories and 11 measurable quality-attribute scenarios. The proposed architecture decomposes the system into seven subsystems, evaluates candidate styles, selects stores according to consistency and retention needs, and documents the result at three C4 levels plus subsystem style views. The domain and data models preserve the normative rules of ledger-derived balances, scoped durable idempotency, bounded holds and atomic financial commits; the behavioural models make the payment lifecycle and its critical interactions explicit. The delivered repository provides seven independently deployable services, a shared platform library and a reproducible container and continuous-integration foundation, with the documented business routes implemented against the target design. The principal risk remains the gap between the specified financial controls and their measured behaviour under load, which is addressed by ledger-invariant, concurrency and hard-case testing.
 
 <!-- pagebreak -->
 
