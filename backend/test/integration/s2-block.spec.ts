@@ -82,7 +82,10 @@ describeDb('S2-3 block on Postgres', () => {
       await prisma.accountBlock.deleteMany({ where: { customerId } });
       await prisma.auditRecord.deleteMany({ where: { actorId: staffId } });
       await prisma.customer.deleteMany({ where: { customerId } });
-      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.staffUser.updateMany({
+        where: { staffId },
+        data: { accountStatus: 'DISABLED' },
+      });
       await prisma.$disconnect();
     }
   });
@@ -156,7 +159,10 @@ describeDb('S2-3 block on Postgres', () => {
       });
       await prisma.wallet.deleteMany({ where: { walletId } });
       await prisma.customer.deleteMany({ where: { customerId } });
-      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.staffUser.updateMany({
+        where: { staffId },
+        data: { accountStatus: 'DISABLED' },
+      });
       await prisma.$disconnect();
     }
   });
@@ -230,7 +236,10 @@ describeDb('S2-3 block on Postgres', () => {
       });
       await prisma.idempotencyRecord.deleteMany({ where: { actorId: staffId } });
       await prisma.customer.deleteMany({ where: { customerId } });
-      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.staffUser.updateMany({
+        where: { staffId },
+        data: { accountStatus: 'DISABLED' },
+      });
       await prisma.$disconnect();
     }
   });
@@ -290,7 +299,10 @@ describeDb('S2-3 block on Postgres', () => {
         where: { OR: [{ actorId: staffId }, { entityId: customerId }] },
       });
       await prisma.customer.deleteMany({ where: { customerId } });
-      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.staffUser.updateMany({
+        where: { staffId },
+        data: { accountStatus: 'DISABLED' },
+      });
       await prisma.$disconnect();
     }
   });
@@ -357,7 +369,10 @@ describeDb('S2-3 block on Postgres', () => {
         where: { OR: [{ actorId: staffId }, { entityId: customerId }] },
       });
       await prisma.customer.deleteMany({ where: { customerId } });
-      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.staffUser.updateMany({
+        where: { staffId },
+        data: { accountStatus: 'DISABLED' },
+      });
       await prisma.$disconnect();
     }
   });
@@ -412,7 +427,10 @@ describeDb('S2-3 block on Postgres', () => {
         where: { OR: [{ actorId: staffId }, { entityId: agentId }] },
       });
       await prisma.agent.deleteMany({ where: { agentId } });
-      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.staffUser.updateMany({
+        where: { staffId },
+        data: { accountStatus: 'DISABLED' },
+      });
       await prisma.$disconnect();
     }
   });
@@ -479,7 +497,10 @@ describeDb('S2-3 block on Postgres', () => {
         where: { OR: [{ actorId: staffId }, { entityId: customerId }] },
       });
       await prisma.customer.deleteMany({ where: { customerId } });
-      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.staffUser.updateMany({
+        where: { staffId },
+        data: { accountStatus: 'DISABLED' },
+      });
       await prisma.$disconnect();
     }
   });
@@ -547,7 +568,10 @@ describeDb('S2-3 block on Postgres', () => {
         where: { OR: [{ actorId: staffId }, { entityId: customerId }] },
       });
       await prisma.customer.deleteMany({ where: { customerId } });
-      await prisma.staffUser.deleteMany({ where: { staffId } });
+      await prisma.staffUser.updateMany({
+        where: { staffId },
+        data: { accountStatus: 'DISABLED' },
+      });
       await prisma.$disconnect();
     }
   });

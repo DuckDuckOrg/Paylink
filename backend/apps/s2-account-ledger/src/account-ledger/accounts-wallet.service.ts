@@ -1,11 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  ConflictException,
-  ForbiddenException,
-  HttpException,
-  Injectable,
-  NotImplementedException,
-} from '@nestjs/common';
+import { ConflictException, ForbiddenException, HttpException, Injectable } from '@nestjs/common';
 import { withTransactionRetry } from '@paylink/platform';
 import { Prisma } from '@prisma/client';
 import type { IdempotencyRecord } from '@prisma/client';
@@ -18,7 +12,6 @@ import type {
   UpgradeTierRequestDto,
   WalletHistoryQueryDto,
 } from './dto/accounts-wallet.dto';
-import type { AuditSearchQueryDto } from '../audit-trail/dto/audit.dto';
 import { ActorContext, isSupport } from './actor-context';
 import { requireIdempotencyKey } from './idempotency-key';
 import { AccountBlockService } from './account-block-service.service';
@@ -163,14 +156,6 @@ export class AccountsWalletService {
         return view;
       }),
     );
-  }
-
-  async searchAuditRecords(_query: AuditSearchQueryDto): Promise<never> {
-    throw new NotImplementedException('audit.search');
-  }
-
-  async getAuditRecord(_auditId: string): Promise<never> {
-    throw new NotImplementedException('audit.get');
   }
 
   private requireSupport(actor: ActorContext): void {

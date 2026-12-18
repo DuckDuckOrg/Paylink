@@ -1,9 +1,14 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import type { VerificationTier } from '@prisma/client';
 
-/** Application class from the approved S-subsystem class diagram. */
+/** Tier is monotonic: BASIC may upgrade to VERIFIED, never back. */
 @Injectable()
 export class UpgradeTierPolicy {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+  canUpgrade(current: VerificationTier): boolean {
+    return current === 'BASIC';
+  }
+
+  nextTier(current: VerificationTier): VerificationTier {
+    return current === 'BASIC' ? 'VERIFIED' : 'VERIFIED';
   }
 }
