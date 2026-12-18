@@ -1,9 +1,0 @@
-# OpenCode prompt log — Use-case diagram
-
-> Date: `2026-11-23` for every row (the session transcripts contain no timestamps; this is the modification date of the source files/artifacts). Tool and model: `OpenCode / Big Pickle` for every row. Stage and verdict are inferred from the transcript. Prompts are verbatim; line breaks are shown as `<br>` and pipes are escaped.
-
-| Date | Stage | Tool and model | Prompt | Summary of the answer | Verdict (accepted, fixed, rejected) and why |
-| --- | --- | --- | --- | --- | --- |
-| 2026-11-23 | Clarify | OpenCode / Big Pickle | @grilling you are given a softaware about payment service with these @docs/requirements.md , your task is to generate use-case diagram out of the given use stories.<br>output will be inside @docs/design/use-case.puml as a plantuml script. | Grilling round 1: recommended one use case per user story, hybrid actor grouping, a single self-contained diagram and US-xx labels with FR-citing notes. | accepted — I accepted the recommendations because one use case per story, grouped actors and a single diagram matched the requirements. |
-| 2026-11-23 | Clarify | OpenCode / Big Pickle | Q3) when As a used with multiple actors use generation | Recorded the rule that stories naming multiple actors connect to an actor generalization, and restated the open Q1/Q2/Q4/Q5 recommendations. | accepted — I accepted the actor-generalization rule because stories naming multiple actors should attach to the parent generalization. |
-| 2026-11-23 | Build | OpenCode / Big Pickle | apply | Wrote `docs/design/use-case.puml` with 28 use cases, verbatim labels, actor generalizations, minimal include/extend edges and FR notes; PlantUML validation passed. | accepted — I accepted the result because the file contained all 28 use cases with verbatim labels, actor generalizations and validated PlantUML. |
