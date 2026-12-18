@@ -27,7 +27,6 @@ import {
   PaymentSearchQueryDto,
   PayRequestDto,
   RefundDecisionCommandDto,
-  ResolveUnknownRequestDto,
   RefundRequestCommandDto,
 } from './dto/payments.dto';
 
@@ -108,15 +107,6 @@ export class PaymentsController {
     // discriminate them.
     response.status(result.status === 'REJECTED' ? 200 : 201);
     return result;
-  }
-
-  @Post('support/payments/:paymentRef/resolution')
-  @HttpCode(200)
-  resolveUnknownPayment(
-    @Param('paymentRef') paymentRef: string,
-    @Body() body: ResolveUnknownRequestDto,
-  ): Promise<unknown> {
-    return this.payments.resolveUnknownPayment(paymentRef, body);
   }
 
   @Post('refunds/:refundRequestId/approve')

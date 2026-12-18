@@ -110,7 +110,7 @@ Rules:
 - [x] **S3-4 `feat(s3): implement refund request, approve and reject`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/25))
   - SPEC `S3-REF-01`, `S3-REF-02`, `S3-REF-03`. Done when only a refundable payment
     can be requested and a decision is idempotent.
-- [ ] **S3-5 `feat(s3): resolve Unknown payments with evidence`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/26))
+- [x] **S3-5 `feat(s3): resolve Unknown payments with evidence`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/26))
   - SPEC `S3-UNKNOWN-01`. Done when only `Unknown` resolves and the ledger decides the outcome.
 
 ## S4 fraud & risk

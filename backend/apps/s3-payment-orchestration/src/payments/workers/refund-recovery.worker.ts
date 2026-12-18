@@ -1,4 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
+import { ConfigService } from '@paylink/platform';
 import type { ActorContext } from '../ports/actor-context.port';
 import { RefundResumePort } from '../ports/refund-resume.port';
 import { RefundCompletionPort } from '../refund-completion.service';
@@ -20,19 +27,43 @@ const SYSTEM_ACTOR: ActorContext = {
  * credit is keyed by refundRequestId, so both crash points (before and after
  * the credit) converge on one credit and one completion.
  *
- * There is no scheduler in this slice: an operator or worker runner invokes
- * `runOnce`. After the attempt cap the intent stays REQUESTED for a human;
- * money is not guessed.
+ * The timer is config-gated (off in tests), unref'd and cleared on destroy;
+ * tests call `runOnce` directly. After the attempt cap the intent stays
+ * REQUESTED for a human; money is not guessed.
  */
 @Injectable()
-export class RefundRecoveryWorker {
+export class RefundRecoveryWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(RefundRecoveryWorker.name);
+  private readonly enabled: boolean;
+  private readonly intervalMs: number;
+  private timer?: NodeJS.Timeout;
 
   constructor(
     private readonly repository: RefundRecoveryRepository,
     private readonly resume: RefundResumePort,
     private readonly completion: RefundCompletionPort,
-  ) {}
+    @Optional() config?: ConfigService,
+  ) {
+    this.enabled = config?.get<boolean>('refundRecoveryEnabled') ?? false;
+    this.intervalMs = config?.get<number>('refundRecoveryIntervalMs') ?? 300_000;
+  }
+
+  onApplicationBootstrap(): void {
+    if (!this.enabled) {
+      return;
+    }
+    this.timer = setInterval(() => {
+      void this.runOnce().catch(() => undefined);
+    }, this.intervalMs);
+    this.timer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
 
   async runOnce(now = new Date(), limit = 50): Promise<number> {
     const requestedBefore = new Date(now.getTime() - REFUND_RECOVERY_AFTER_MS);

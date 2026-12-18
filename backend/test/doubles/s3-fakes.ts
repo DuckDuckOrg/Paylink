@@ -45,6 +45,13 @@ import { IdempotencyStore } from '../../apps/s3-payment-orchestration/src/paymen
 import { IdempotencyRecordRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/idempotency-record.repository';
 import { PaymentBlockPolicy } from '../../apps/s3-payment-orchestration/src/payments/payment-block-policy.service';
 import { PaymentReferenceGenerator } from '../../apps/s3-payment-orchestration/src/payments/payment-reference-generator.service';
+import { PaymentFundsService } from '../../apps/s3-payment-orchestration/src/payments/payment-funds.service';
+import { EscalationService } from '../../apps/s3-payment-orchestration/src/payments/escalation-service.service';
+import { ProcessedEventRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/processed-event.repository';
+import { BillerPaymentQueryAdapter } from '../../apps/s3-payment-orchestration/src/unknown-resolution/adapters/biller-payment-query.adapter';
+import { OutboxEscalationNotifier } from '../../apps/s3-payment-orchestration/src/unknown-resolution/adapters/outbox-escalation-notifier.adapter';
+import { PaymentResultAdapter } from '../../apps/s3-payment-orchestration/src/unknown-resolution/adapters/payment-result.adapter';
+import { UnknownResolutionService } from '../../apps/s3-payment-orchestration/src/unknown-resolution/unknown-resolution-service.service';
 import { PaymentStateMachine } from '../../apps/s3-payment-orchestration/src/payments/payment-state-machine.service';
 import { PaymentTransactionManager } from '../../apps/s3-payment-orchestration/src/payments/payment-transaction-manager.service';
 import { PaymentsService } from '../../apps/s3-payment-orchestration/src/payments/payments.service';
@@ -655,8 +662,34 @@ export class MemoryPaymentRetryRepository extends PaymentRetryRepository {
     this.rows.push(row);
     return row;
   }
-  async findDue() {
-    return this.rows;
+  async findDue(now: Date = new Date()) {
+    return this.rows.filter((row) => row.status === 'PENDING' && row.nextDueAt <= now);
+  }
+  async claim(retryId: string, expectedAttemptNo: number, now: Date, leaseUntil: Date) {
+    const row = this.rows.find((entry) => entry.retryId === retryId);
+    if (
+      !row ||
+      row.attemptNo !== expectedAttemptNo ||
+      row.status !== 'PENDING' ||
+      row.nextDueAt > now
+    ) {
+      return false;
+    }
+    row.nextDueAt = leaseUntil;
+    return true;
+  }
+  async advance(retryId: string, expectedAttemptNo: number, data: any) {
+    const row = this.rows.find((entry) => entry.retryId === retryId);
+    if (!row || row.attemptNo !== expectedAttemptNo || row.status !== 'PENDING') return false;
+    Object.assign(row, data);
+    return true;
+  }
+  async complete(retryId: string, lastResult: string, transaction?: PaymentTransaction) {
+    const row = this.rows.find((entry) => entry.retryId === retryId);
+    if (!row || row.status !== 'PENDING') return;
+    bufferOrApply(transaction, () =>
+      Object.assign(row, { status: 'DONE', lastResult: lastResult.slice(0, 255) }),
+    );
   }
   async findByPayment(paymentRef: string) {
     return this.rows.filter((row) => row.paymentRef === paymentRef);
@@ -670,8 +703,8 @@ export class MemoryPaymentRetryRepository extends PaymentRetryRepository {
   async create(data: any) {
     const row = {
       retryId: uuid(6000 + this.rows.length),
-      createdAt: new Date(),
       ...data,
+      createdAt: (data as { createdAt?: Date }).createdAt ?? new Date(),
     } as PaymentRetry;
     this.rows.push(row);
     return row;
@@ -844,8 +877,8 @@ export class MemoryAuditPort extends AuditPort {
 
 export class MemoryOutboxPort extends OutboxPort {
   readonly events: OutboxAppendInput[] = [];
-  async append(input: OutboxAppendInput) {
-    this.events.push(input);
+  async append(input: OutboxAppendInput, transaction?: PaymentTransaction) {
+    bufferOrApply(transaction, () => this.events.push(input));
   }
 }
 
@@ -873,6 +906,7 @@ export class MemoryUnitOfWork extends PaymentUnitOfWork {
 export class MemoryLedgerPort extends LedgerPort {
   readonly steps = new Map<string, LedgerStepResult>();
   readonly calls: Array<{ operation: string; sagaId: string; step: string }> = [];
+  readonly commands: LedgerStepCommand[] = [];
   holdCount = 0;
   settleCount = 0;
   releaseCount = 0;
@@ -883,6 +917,10 @@ export class MemoryLedgerPort extends LedgerPort {
   timeoutHoldAfterCommit = false;
   /** Reports UNKNOWN without committing anything. */
   timeoutHoldBeforeCommit = false;
+  /** Commits the settle step but reports UNKNOWN, like a lost HTTP response. */
+  timeoutSettleAfterCommit = false;
+  /** Commits the release step but reports UNKNOWN, like a lost HTTP response. */
+  timeoutReleaseAfterCommit = false;
 
   constructor(readonly trace?: string[]) {
     super();
@@ -892,9 +930,14 @@ export class MemoryLedgerPort extends LedgerPort {
     return `${sagaId}:${step}`;
   }
 
-  private record(operation: string, command: LedgerStepCommand): LedgerStepResult {
+  private traceCall(operation: string, command: LedgerStepCommand): void {
     this.calls.push({ operation, sagaId: command.sagaId, step: command.step });
+    this.commands.push(command);
     this.trace?.push(`ledger:${operation}`);
+  }
+
+  private record(operation: string, command: LedgerStepCommand): LedgerStepResult {
+    this.traceCall(operation, command);
     return this.steps.get(this.key(command.sagaId, command.step))!;
   }
 
@@ -933,6 +976,10 @@ export class MemoryLedgerPort extends LedgerPort {
       status: 'DONE',
       ledgerTransactionId: uuid(9000 + this.settleCount),
     });
+    if (this.timeoutSettleAfterCommit) {
+      this.traceCall('settle', command);
+      return { status: 'UNKNOWN' };
+    }
     return this.record('settle', command);
   }
 
@@ -949,6 +996,10 @@ export class MemoryLedgerPort extends LedgerPort {
       status: 'DONE',
       ledgerTransactionId: uuid(9500 + this.releaseCount),
     });
+    if (this.timeoutReleaseAfterCommit) {
+      this.traceCall('release', command);
+      return { status: 'UNKNOWN' };
+    }
     return this.record('release', command);
   }
 
@@ -993,9 +1044,12 @@ export class FakeBillerIntegrationPort extends BillerIntegrationPort {
   readonly trace?: string[];
   readonly inquiryCalls: Array<{ billerId: string; serviceId: string; fields: FieldValue[] }> = [];
   readonly payCalls: BillerPayInput[] = [];
+  readonly queryCalls: string[] = [];
   inquiryResult: BillerInquiryResult = { amountEgp: '100.00', reference: 'B-1' };
   inquiryError?: Error;
   paymentResult: BillerPaymentResult = { outcome: 'SUCCESS', reference: 'B-1' };
+  queryResult?: BillerPaymentResult;
+  queryError?: Error;
   payError?: Error;
   dispatchableError?: Error;
   onPay?: (input: BillerPayInput) => Promise<void> | void;
@@ -1020,8 +1074,10 @@ export class FakeBillerIntegrationPort extends BillerIntegrationPort {
     if (this.payError) throw this.payError;
     return this.paymentResult;
   }
-  async queryStatus() {
-    return this.paymentResult;
+  async queryStatus(paymentRef: string) {
+    this.queryCalls.push(paymentRef);
+    if (this.queryError) throw this.queryError;
+    return this.queryResult ?? this.paymentResult;
   }
 }
 
@@ -1106,6 +1162,25 @@ export class MemorySagaRepository extends SagaRepository {
   }
 }
 
+export class MemoryProcessedEventRepository extends ProcessedEventRepository {
+  readonly rows = new Set<string>();
+
+  private key(eventId: string, consumer: string) {
+    return `${eventId}|${consumer}`;
+  }
+
+  async claim(eventId: string, consumer: string, transaction?: PaymentTransaction) {
+    const key = this.key(eventId, consumer);
+    if (this.rows.has(key)) return false;
+    bufferOrApply(transaction, () => this.rows.add(key));
+    return true;
+  }
+
+  async isProcessed(eventId: string, consumer: string) {
+    return this.rows.has(this.key(eventId, consumer));
+  }
+}
+
 // ---------------------------------------------------------------- builder
 
 export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
@@ -1175,6 +1250,9 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     new PaymentClosedPolicy(),
   );
   const sagaCoordinator = new SagaCoordinator(sagas);
+  const calendar = new BusinessCalendar();
+  const retryPolicy = new RetryPolicy();
+  const funds = new PaymentFundsService(sagaCoordinator, sagas, ledger, fees, calendar);
   const completion = new RefundCompletionService(
     transactions,
     payments,
@@ -1195,8 +1273,8 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     new PaymentReferenceGenerator(),
     new PaymentBlockPolicy(manual, velocity),
     sagaCoordinator,
-    new BusinessCalendar(),
-    new RetryPolicy(),
+    calendar,
+    retryPolicy,
     fees,
     catalog,
     biller,
@@ -1212,10 +1290,46 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     completion,
     unitOfWork,
     search,
+    funds,
+  );
+
+  const processedEvents = new MemoryProcessedEventRepository();
+  const escalation = new EscalationService(audit, new OutboxEscalationNotifier(outbox), unitOfWork);
+  const query = new BillerPaymentQueryAdapter(biller);
+  const results = new PaymentResultAdapter(
+    payments,
+    transactions,
+    funds,
+    retries,
+    processedEvents,
+    escalation,
+    calendar,
+    service,
+  );
+
+  const resolver = new UnknownResolutionService(
+    payments,
+    retries,
+    query,
+    results,
+    escalation,
+    retryPolicy,
+    calendar,
+    catalog,
+    transactions,
+    idempotency,
+    funds,
+    service,
   );
 
   return {
     service,
+    funds,
+    processedEvents,
+    escalation,
+    query,
+    results,
+    resolver,
     search,
     quoteRows,
     feeRules,

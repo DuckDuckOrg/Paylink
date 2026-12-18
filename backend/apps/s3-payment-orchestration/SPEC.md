@@ -216,32 +216,50 @@ Rules:
 - Route: `POST /support/payments/{paymentRef}/resolution`
 - Module: Unknown Resolution
 - FRs: FR-13, FR-26
-- Auth: bearer, SUPPORT + step-up 2FA
+- Auth: bearer, SUPPORT (step-up declared by the requirements; not enforceable from S3 alone)
 - Request: ResolveUnknownRequest (application/json)
 - Parameters: path:paymentRef
 - Success: `200` - Payment resolved.
-- Step-up: not enforced yet. `StepUpAction` has no action for payment resolution; add `PAYMENT_RESOLVE` (or an agreed equivalent) before guarding this route.
+- Step-up action: `PAYMENT_RESOLVE` is reserved. S1's gateway forwards `X-Step-Up-Token` only for routes in its own step-up table, and this route is not there, so S3 does not require it. Enforcing it needs an S1 gateway change.
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
-- Invariants: only an `Unknown` payment can be resolved; the ledger decides the outcome - captured funds resolve to `Completed`, a released hold to `Failed`; silence never releases a hold.
-- Side effects / transaction: one S3 local transaction with the state transition, history, audit and outbox; any ledger correction is a separate S2 saga step with a named compensation.
-- Idempotency: optional `Idempotency-Key`; the evidence is stored with the decision.
-- Example: `POST /api/v1/support/payments/PL-2026-000123/resolution` with `X-Step-Up-Token` and `{"outcome":"FAILED","evidence":"Biller has no record of TUN-7712; hold released."}`.
+- Invariants: SUPPORT (STAFF + `SUPPORT`) only. Only an `Unknown` payment can be resolved; any other state is `409`. The ledger is read before the decision: a committed settle resolves to `Completed`, a committed release to `Failed`, regardless of the requested outcome. When neither effect exists, the requested outcome runs the settle or the release saga. An unconfirmed ledger keeps the payment `Unknown`, never releases the hold and returns `409`; a refused saga step is `422`. Silence never releases a hold.
+- Side effects / transaction: one S3 local transaction with the payment compare-and-set, state history, audit, outbox, the stored evidence and the optional idempotency completion; any ledger effect is the existing S2 saga step idempotent by `(sagaId, step)`, never a distributed transaction.
+- Idempotency: optional `Idempotency-Key` (8-128 visible ASCII), scoped by `(actor_type, actor_id, endpoint, key)` and bound to the payload hash; same key and hash replays the stored `200`, a different hash is `409 IDEMPOTENCY_KEY_REUSED`, an in-flight duplicate is `409 STATE_CONFLICT`. Retention is 7 years (money-moving).
+- Example: `POST /api/v1/support/payments/PL-2026-000123/resolution` with `{"outcome":"FAILED","evidence":"Biller has no record of TUN-7712; hold released."}`.
 
 ## Traceability
 
-| SPEC id       | FR                                      | operationId           | Test file                                    | Status      |
-| ------------- | --------------------------------------- | --------------------- | -------------------------------------------- | ----------- |
-| S3-PAY-01     | FR-8, FR-16                             | inquireBill           | backend/test/unit/s3-pay-inquiry.spec.ts     | implemented |
-| S3-PAY-02     | FR-20                                   | searchPayments        | backend/test/unit/s3-payment-search.spec.ts  | implemented |
-| S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | backend/test/unit/s3-pay-bill.spec.ts        | implemented |
-| S3-PAY-04     | FR-20                                   | getPayment            | backend/test/unit/s3-payment-detail.spec.ts  | implemented |
-| S3-PAY-05     | FR-11, FR-20                            | getPaymentHistory     | backend/test/unit/s3-payment-history.spec.ts | implemented |
-| S3-REF-01     | FR-10, FR-27                            | requestRefund         | backend/test/unit/s3-refund-request.spec.ts   | implemented |
-| S3-REF-02     | FR-10, FR-25, FR-27                     | approveRefund         | backend/test/unit/s3-refund-decision.spec.ts  | implemented |
-| S3-UNKNOWN-01 | FR-13, FR-26                            | resolveUnknownPayment | -                                            | stub        |
-| S3-REF-03     | FR-10, FR-25, FR-27                     | rejectRefund          | backend/test/unit/s3-refund-decision.spec.ts  | implemented |
-| S3-FEE-01     | FR-16, FR-24                            | listFeeRules          | backend/test/unit/s3-fee-rules.spec.ts        | implemented |
-| S3-FEE-02     | FR-16, FR-24, FR-25                     | createFeeRule         | backend/test/unit/s3-fee-rules.spec.ts        | implemented |
-| S3-FEE-03     | FR-16, FR-24                            | listPromotions        | backend/test/unit/s3-promotions.spec.ts       | implemented |
-| S3-FEE-04     | FR-16, FR-24, FR-25                     | createPromotion       | backend/test/unit/s3-promotions.spec.ts       | implemented |
-| S3-FEE-05     | FR-16, FR-24, FR-25                     | updatePromotion       | backend/test/unit/s3-promotions.spec.ts       | implemented |
+| SPEC id       | FR                                      | operationId           | Test file                                       | Status      |
+| ------------- | --------------------------------------- | --------------------- | ----------------------------------------------- | ----------- |
+| S3-PAY-01     | FR-8, FR-16                             | inquireBill           | backend/test/unit/s3-pay-inquiry.spec.ts        | implemented |
+| S3-PAY-02     | FR-20                                   | searchPayments        | backend/test/unit/s3-payment-search.spec.ts     | implemented |
+| S3-PAY-03     | FR-9, FR-10, FR-11, FR-12, FR-13, FR-31 | payBill               | backend/test/unit/s3-pay-bill.spec.ts           | implemented |
+| S3-PAY-04     | FR-20                                   | getPayment            | backend/test/unit/s3-payment-detail.spec.ts     | implemented |
+| S3-PAY-05     | FR-11, FR-20                            | getPaymentHistory     | backend/test/unit/s3-payment-history.spec.ts    | implemented |
+| S3-REF-01     | FR-10, FR-27                            | requestRefund         | backend/test/unit/s3-refund-request.spec.ts     | implemented |
+| S3-REF-02     | FR-10, FR-25, FR-27                     | approveRefund         | backend/test/unit/s3-refund-decision.spec.ts    | implemented |
+| S3-UNKNOWN-01 | FR-13, FR-26                            | resolveUnknownPayment | backend/test/unit/s3-unknown-resolution.spec.ts | implemented |
+| S3-REF-03     | FR-10, FR-25, FR-27                     | rejectRefund          | backend/test/unit/s3-refund-decision.spec.ts    | implemented |
+| S3-FEE-01     | FR-16, FR-24                            | listFeeRules          | backend/test/unit/s3-fee-rules.spec.ts          | implemented |
+| S3-FEE-02     | FR-16, FR-24, FR-25                     | createFeeRule         | backend/test/unit/s3-fee-rules.spec.ts          | implemented |
+| S3-FEE-03     | FR-16, FR-24                            | listPromotions        | backend/test/unit/s3-promotions.spec.ts         | implemented |
+| S3-FEE-04     | FR-16, FR-24, FR-25                     | createPromotion       | backend/test/unit/s3-promotions.spec.ts         | implemented |
+| S3-FEE-05     | FR-16, FR-24, FR-25                     | updatePromotion       | backend/test/unit/s3-promotions.spec.ts         | implemented |
+
+## Completion boundary
+
+Every S3-owned route, worker, repository and policy is implemented when this
+table's S3 column is empty. The remaining gaps belong to other services or to
+deployment, and are listed here instead of being silently claimed as done.
+
+| Gap                                                     | Owner           | Boundary                                                                |
+| ------------------------------------------------------- | --------------- | ----------------------------------------------------------------------- |
+| S2 ledger HTTP adapter (hold, settle, release, reverse) | F5 + S2         | S3 calls `LedgerPort`; the adapter is a fail-closed `503` in this repo  |
+| S4 fraud HTTP adapter                                   | F5 + S4         | S3 calls `FraudCheckPort`; fail-closed                                  |
+| S5 biller catalog and integration HTTP adapters         | F5 + S5         | S3 calls `BillerCatalogPort` and `BillerIntegrationPort`; fail-closed   |
+| S2 refund credit used by `approveRefund`                | S2 slice        | The S2 credit endpoint is `501`; S3 owns the saga step and its recovery |
+| TopUpNet callback consumer in S3                        | unassigned      | No S3 SPEC id; the event contract belongs to S1/S5                      |
+| NetCo batch result ingestion and parsing                | S5 / S7         | S3 applies a normalized result, not a CSV file                          |
+| S6 consumer for `payment.escalated`                     | S6 slice        | S3 writes its own outbox event only                                     |
+| Step-up token forwarding for the resolution route        | unassigned (S1) | S1's gateway route table must list the route before S3 can enforce `PAYMENT_RESOLVE` |
+| Production Kafka topics, partitions and replication     | H2 / deployment | Dev Compose is one broker; values live in `docs/deployment.md`          |

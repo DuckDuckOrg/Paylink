@@ -15,10 +15,10 @@ import { HttpManualBlockAdapter } from './adapters/http-manual-block.adapter';
 import { HttpRefundResumeAdapter } from './adapters/http-refund-resume.adapter';
 import { HttpVelocityBlockAdapter } from './adapters/http-velocity-block.adapter';
 import { BusinessCalendar } from './business-calendar.service';
-import { EscalationService } from './escalation-service.service';
 import { PaymentActorGuard } from './payment-actor.guard';
 import { PaymentBlockPolicy } from './payment-block-policy.service';
 import { PaymentClosedPolicy } from './payment-closed-policy.service';
+import { PaymentFundsService } from './payment-funds.service';
 import { PaymentReferenceGenerator } from './payment-reference-generator.service';
 import { PaymentSearchService } from './payment-search-service.service';
 import { PaymentStateMachine } from './payment-state-machine.service';
@@ -27,13 +27,10 @@ import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
 import { BillerCatalogPort } from './ports/biller-catalog-port.port';
 import { BillerIntegrationPort } from './ports/biller-integration-port.port';
-import { EscalationNotifier } from './ports/escalation-notifier.port';
 import { FraudCheckPort } from './ports/fraud-check-port.port';
 import { LedgerPort } from './ports/ledger-port.port';
 import { ManualBlockPort } from './ports/manual-block.port';
 import { OutboxPort } from './ports/outbox-port.port';
-import { PaymentQueryPort } from './ports/payment-query-port.port';
-import { PaymentResultPort } from './ports/payment-result-port.port';
 import { RefundResumePort } from './ports/refund-resume.port';
 import { VelocityBlockPort } from './ports/velocity-block.port';
 import { WalletLookupPort } from './ports/wallet-lookup.port';
@@ -58,7 +55,10 @@ import {
   PrismaRefundRecoveryRepository,
   RefundRecoveryRepository,
 } from './repositories/refund-recovery.repository';
-import { RequeryScheduler } from './requery-scheduler.service';
+import {
+  PrismaProcessedEventRepository,
+  ProcessedEventRepository,
+} from './repositories/processed-event.repository';
 import { RefundCompletionPort, RefundCompletionService } from './refund-completion.service';
 import { SagaCoordinator } from './saga-coordinator.service';
 import { PrismaSagaRepository, SagaRepository } from './repositories/saga.repository';
@@ -89,11 +89,14 @@ import { RefundRecoveryWorker } from './workers/refund-recovery.worker';
     PrismaRefundRequestRepository,
     { provide: SagaRepository, useClass: PrismaSagaRepository },
     PrismaSagaRepository,
+    { provide: ProcessedEventRepository, useClass: PrismaProcessedEventRepository },
+    PrismaProcessedEventRepository,
     { provide: OutboxPort, useClass: OutboxServiceAdapter },
     OutboxServiceAdapter,
     PaymentActorGuard,
     SagaCoordinator,
     PaymentsService,
+    PaymentFundsService,
     PaymentStateMachine,
     PaymentReferenceGenerator,
     PaymentTransactionManager,
@@ -103,17 +106,12 @@ import { RefundRecoveryWorker } from './workers/refund-recovery.worker';
     { provide: RefundCompletionPort, useExisting: RefundCompletionService },
     PaymentBlockPolicy,
     RetryPolicy,
-    RequeryScheduler,
-    EscalationService,
     BusinessCalendar,
     { provide: BillerCatalogPort, useClass: UnavailableBillerCatalogAdapter },
     { provide: BillerIntegrationPort, useClass: UnavailableBillerIntegrationAdapter },
     { provide: FraudCheckPort, useClass: UnavailableFraudCheckAdapter },
     { provide: LedgerPort, useClass: UnavailableLedgerAdapter },
     { provide: WalletLookupPort, useClass: UnavailableWalletLookupAdapter },
-    EscalationNotifier,
-    PaymentQueryPort,
-    PaymentResultPort,
     { provide: ResilientHttpClient, useFactory: () => new ResilientHttpClient() },
     { provide: RefundResumePort, useClass: HttpRefundResumeAdapter },
     { provide: ManualBlockPort, useClass: HttpManualBlockAdapter },
@@ -122,6 +120,21 @@ import { RefundRecoveryWorker } from './workers/refund-recovery.worker';
     HttpVelocityBlockAdapter,
     RefundRecoveryWorker,
   ],
-  exports: [PaymentRepository, PaymentRetryRepository, InfrastructureModule],
+  exports: [
+    PaymentRepository,
+    PaymentRetryRepository,
+    PaymentsService,
+    PaymentFundsService,
+    PaymentActorGuard,
+    PaymentTransactionManager,
+    SagaRepository,
+    ProcessedEventRepository,
+    BillerCatalogPort,
+    BillerIntegrationPort,
+    OutboxPort,
+    BusinessCalendar,
+    RetryPolicy,
+    InfrastructureModule,
+  ],
 })
 export class PaymentsModule {}

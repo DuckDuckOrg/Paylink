@@ -7,7 +7,6 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
-  NotImplementedException,
   ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -37,6 +36,7 @@ import type {
 } from './dto/payments.dto';
 import { IdempotencyStore, requireIdempotencyKey } from './idempotency-store.service';
 import { PaymentBlockPolicy } from './payment-block-policy.service';
+import { PaymentFundsService } from './payment-funds.service';
 import { PaymentReferenceGenerator } from './payment-reference-generator.service';
 import { PaymentTransactionManager } from './payment-transaction-manager.service';
 import type { ActorContext } from './ports/actor-context.port';
@@ -47,7 +47,7 @@ import {
   type FieldValue,
 } from './ports/biller-integration-port.port';
 import { FraudCheckPort } from './ports/fraud-check-port.port';
-import { LedgerPort, type LedgerStepCommand } from './ports/ledger-port.port';
+import { LedgerPort } from './ports/ledger-port.port';
 import { OutboxPort } from './ports/outbox-port.port';
 import { AuditPort } from './ports/audit-port.port';
 import { RefundResumePort, type RefundCredit } from './ports/refund-resume.port';
@@ -59,7 +59,7 @@ import { RefundRequestRepository } from './repositories/refund-request.repositor
 import { SagaRepository } from './repositories/saga.repository';
 import { RetryPolicy } from './retry-policy.service';
 import { REFUND_SAGA_STEPS } from './payment-saga-definitions';
-import { SagaCoordinator, type SagaStepHandler } from './saga-coordinator.service';
+import { SagaCoordinator } from './saga-coordinator.service';
 import { RefundCompletionService } from './refund-completion.service';
 import { PaymentUnitOfWork } from './unit-of-work.port';
 import { isSupport } from './domain/payment-access';
@@ -93,8 +93,6 @@ export interface QuoteView {
 }
 
 export type { PaymentView } from './domain/payment-view';
-
-class HoldRefusedError extends Error {}
 
 const PAY_COMMAND_ENDPOINT = 'POST /payments';
 const MIN_BILL_MINOR = 500n;
@@ -137,6 +135,7 @@ export class PaymentsService {
     private readonly completion: RefundCompletionService,
     private readonly unitOfWork: PaymentUnitOfWork,
     private readonly search: PaymentSearchService,
+    private readonly funds: PaymentFundsService,
   ) {}
 
   private now(): Date {
@@ -479,7 +478,7 @@ export class PaymentsService {
       throw error;
     }
 
-    const hold = await this.runHold(payment);
+    const hold = await this.funds.hold(payment);
     if (!hold.held) {
       const body = {
         code: hold.reason === 'INSUFFICIENT_FUNDS' ? 'INSUFFICIENT_FUNDS' : 'ACCOUNT_BLOCKED',
@@ -518,7 +517,7 @@ export class PaymentsService {
       await this.biller.assertDispatchable(descriptor);
     } catch (error) {
       if (error instanceof BillerIntegrationError && error.kind === 'NOT_DISPATCHED') {
-        if (await this.runRelease(payment)) {
+        if (await this.funds.release(payment)) {
           return this.abortBeforeDispatch(payment, actor, record);
         }
         return this.finishFromCurrent(payment, record);
@@ -578,7 +577,7 @@ export class PaymentsService {
     actor: ActorContext,
     record: IdempotencyRecord,
   ): Promise<PaymentView> {
-    if (!(await this.runSettle(payment))) {
+    if (!(await this.funds.settle(payment))) {
       await this.scheduleRetry(payment, 'TIMEOUT_REQUERY', 1, 'settle not acknowledged');
       return this.finishFromCurrent(payment, record);
     }
@@ -597,7 +596,7 @@ export class PaymentsService {
         refundDeadline: this.calendar.plusDays(now, 30),
       },
       withinTransaction: async (transaction, updated) => {
-        await this.accrueCommission(transaction, updated, actor, now);
+        await this.accrueCommission(transaction, updated, now);
         await this.idempotency.complete(
           record,
           {
@@ -617,7 +616,7 @@ export class PaymentsService {
     actor: ActorContext,
     record: IdempotencyRecord,
   ): Promise<PaymentView> {
-    if (!(await this.runRelease(payment))) {
+    if (!(await this.funds.release(payment))) {
       await this.scheduleRetry(payment, 'TIMEOUT_REQUERY', 1, 'release not acknowledged');
       return this.finishFromCurrent(payment, record);
     }
@@ -820,151 +819,12 @@ export class PaymentsService {
     return view;
   }
 
-  // ---------------------------------------------------------------- sagas
-
-  private async runHold(payment: Payment): Promise<{ held: boolean; reason?: string }> {
-    const saga = await this.sagas.run({
-      sagaType: 'payment_hold',
-      paymentRef: payment.paymentRef,
-      steps: [this.holdStep(payment)],
-    });
-
-    if (saga.status === 'COMPLETED') {
-      return { held: true };
-    }
-    if (saga.status === 'UNKNOWN') {
-      const acknowledgement = await this.ledger.readStep(saga.sagaId, 'hold_funds');
-      if (acknowledgement?.status === 'DONE') {
-        await this.sagas.markCompleted('payment_hold', payment.paymentRef);
-        return { held: true };
-      }
-      await this.sagas.markCompensated('payment_hold', payment.paymentRef);
-      return { held: false, reason: 'S2_UNAVAILABLE' };
-    }
-    return { held: false, reason: 'INSUFFICIENT_FUNDS' };
-  }
-
-  private holdStep(payment: Payment): SagaStepHandler {
-    return {
-      step: 'hold_funds',
-      compensation: 'release_hold',
-      execute: async ({ sagaId, step }) => {
-        const result = await this.ledger.holdFunds(
-          this.ledgerCommand(sagaId, step, payment, { amountEgp: payment.totalEgp.toFixed(2) }),
-        );
-        if (result.status === 'DONE') return 'DONE';
-        if (result.status === 'UNKNOWN') return 'UNKNOWN';
-        throw new HoldRefusedError(result.reason ?? 'INSUFFICIENT_FUNDS');
-      },
-      compensate: async ({ sagaId, step }) => {
-        await this.ledger.releaseHold(this.ledgerCommand(sagaId, step, payment));
-      },
-    };
-  }
-
-  private async runSettle(payment: Payment): Promise<boolean> {
-    const saga = await this.sagas.run({
-      sagaType: 'payment_settle',
-      paymentRef: payment.paymentRef,
-      steps: [this.settleStep(payment)],
-    });
-
-    if (saga.status === 'COMPLETED') {
-      return true;
-    }
-    if (saga.status === 'UNKNOWN') {
-      const acknowledgement = await this.ledger.readStep(saga.sagaId, 'settle_funds');
-      if (acknowledgement?.status === 'DONE') {
-        await this.sagas.markCompleted('payment_settle', payment.paymentRef);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private settleStep(payment: Payment): SagaStepHandler {
-    return {
-      step: 'settle_funds',
-      compensation: 'reverse_settle',
-      execute: async ({ sagaId, step }) => {
-        const result = await this.ledger.settleHold(
-          this.ledgerCommand(sagaId, step, payment, {
-            feeEgp: payment.feeEgp.toFixed(2),
-            commissionEgp: payment.agentId
-              ? (
-                  await this.fees.calculateCommission(
-                    Money.from(payment.feeEgp.toFixed(2)),
-                    payment.agentId,
-                  )
-                ).amount
-              : '0.00',
-          }),
-        );
-        if (result.status === 'DONE') return 'DONE';
-        if (result.status === 'UNKNOWN') return 'UNKNOWN';
-        throw new Error(result.reason ?? 'S2 refused settlement');
-      },
-      compensate: async ({ sagaId, step }) => {
-        await this.ledger.reverseSettle(this.ledgerCommand(sagaId, step, payment));
-      },
-    };
-  }
-
-  private async runRelease(payment: Payment): Promise<boolean> {
-    const saga = await this.sagas.run({
-      sagaType: 'payment_release',
-      paymentRef: payment.paymentRef,
-      steps: [this.releaseStep(payment)],
-    });
-
-    if (saga.status === 'COMPLETED') {
-      return true;
-    }
-    if (saga.status === 'UNKNOWN') {
-      const acknowledgement = await this.ledger.readStep(saga.sagaId, 'release_hold');
-      if (acknowledgement?.status === 'DONE') {
-        await this.sagas.markCompleted('payment_release', payment.paymentRef);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private releaseStep(payment: Payment): SagaStepHandler {
-    return {
-      step: 'release_hold',
-      execute: async ({ sagaId, step }) => {
-        const result = await this.ledger.releaseHold(this.ledgerCommand(sagaId, step, payment));
-        if (result.status === 'DONE') return 'DONE';
-        if (result.status === 'UNKNOWN') return 'UNKNOWN';
-        throw new Error(result.reason ?? 'S2 refused release');
-      },
-      compensate: async () => undefined,
-    };
-  }
-
-  private ledgerCommand(
-    sagaId: string,
-    step: string,
-    payment: Payment,
-    extra: Partial<LedgerStepCommand> = {},
-  ): LedgerStepCommand {
-    return {
-      sagaId,
-      step,
-      paymentRef: payment.paymentRef,
-      walletId: payment.walletId,
-      businessDate: this.calendar.businessDate(this.now()),
-      ...extra,
-    };
-  }
-
   // ----------------------------------------------------------- persistence
 
-  private async accrueCommission(
+  /** Shared with unknown resolution: a resolved success accrues exactly once. */
+  async accrueCommission(
     transaction: import('./unit-of-work.port').PaymentTransaction,
     payment: Payment,
-    _actor: ActorContext,
     now: Date,
   ): Promise<void> {
     if (!payment.agentId) return;
@@ -984,7 +844,8 @@ export class PaymentsService {
     );
   }
 
-  private async recordHoldRelease(
+  /** A failed payment records its posted hold release for later refund checks. */
+  async recordHoldRelease(
     transaction: import('./unit-of-work.port').PaymentTransaction,
     payment: Payment,
     now: Date,
@@ -1107,10 +968,6 @@ export class PaymentsService {
 
   getPaymentHistory(paymentRef: string, actor: ActorContext): Promise<PaymentHistoryView> {
     return this.search.getHistory(paymentRef, actor);
-  }
-
-  async resolveUnknownPayment(_paymentRef: string, _request: unknown): Promise<never> {
-    throw new NotImplementedException('payments.resolveUnknown');
   }
 
   async requestRefund(

@@ -16,6 +16,10 @@ export interface AppConfiguration {
   /** Which service currently serves the movable refund routes. */
   eventsConsumerEnabled: boolean;
   outboxRelayEnabled: boolean;
+  unknownResolverEnabled: boolean;
+  unknownResolverIntervalMs: number;
+  refundRecoveryEnabled: boolean;
+  refundRecoveryIntervalMs: number;
   outboxPollIntervalMs: number;
   outboxBatchSize: number;
   outboxMaxAttempts: number;
@@ -66,6 +70,17 @@ export default (): AppConfiguration => ({
   },
   eventsConsumerEnabled: process.env.EVENTS_CONSUMER_ENABLED !== 'false',
   outboxRelayEnabled: process.env.OUTBOX_RELAY_ENABLED !== 'false',
+  // Background loops stay off in tests unless a test starts them explicitly.
+  unknownResolverEnabled:
+    process.env.UNKNOWN_RESOLVER_ENABLED !== undefined
+      ? process.env.UNKNOWN_RESOLVER_ENABLED !== 'false'
+      : process.env.NODE_ENV !== 'test',
+  unknownResolverIntervalMs: Number(process.env.UNKNOWN_RESOLVER_INTERVAL_MS ?? 60_000),
+  refundRecoveryEnabled:
+    process.env.REFUND_RECOVERY_ENABLED !== undefined
+      ? process.env.REFUND_RECOVERY_ENABLED !== 'false'
+      : process.env.NODE_ENV !== 'test',
+  refundRecoveryIntervalMs: Number(process.env.REFUND_RECOVERY_INTERVAL_MS ?? 300_000),
   outboxPollIntervalMs: Number(process.env.OUTBOX_POLL_INTERVAL_MS ?? 1000),
   outboxBatchSize: Number(process.env.OUTBOX_BATCH_SIZE ?? 50),
   outboxMaxAttempts: Number(process.env.OUTBOX_MAX_ATTEMPTS ?? 5),

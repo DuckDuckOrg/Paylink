@@ -34,4 +34,39 @@ export class BusinessCalendar {
   plusDays(now: Date, days: number): Date {
     return new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
   }
+
+  plusMinutes(now: Date, minutes: number): Date {
+    return new Date(now.getTime() + minutes * 60 * 1000);
+  }
+
+  /** Sunday-Thursday are business days; Friday and Saturday are the weekend. */
+  isBusinessDay(now: Date): boolean {
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: CAIRO,
+      weekday: 'short',
+    }).format(now);
+    return weekday !== 'Fri' && weekday !== 'Sat';
+  }
+
+  /**
+   * Adds whole business days on the Cairo calendar. There is no holiday source
+   * in this repository, so only the weekday calendar is applied; that
+   * limitation is documented in the S3 SPEC.
+   */
+  plusBusinessDays(now: Date, days: number): Date {
+    let result = new Date(now);
+    let remaining = days;
+    while (remaining > 0) {
+      result = new Date(result.getTime() + 24 * 60 * 60 * 1000);
+      if (this.isBusinessDay(result)) {
+        remaining -= 1;
+      }
+    }
+    return result;
+  }
+
+  /** True when `date` has reached or passed `deadline`. */
+  isAfter(date: Date, deadline: Date): boolean {
+    return date.getTime() >= deadline.getTime();
+  }
 }

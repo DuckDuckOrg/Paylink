@@ -47,9 +47,6 @@ describe('F3 - PaymentsController', () => {
       requestRefund: jest.fn(async () => {
         throw notImpl('refunds.request');
       }),
-      resolveUnknownPayment: jest.fn(async () => {
-        throw notImpl('payments.resolveUnknown');
-      }),
       approveRefund: jest.fn(async () => {
         throw notImpl('refunds.approve');
       }),
@@ -247,25 +244,6 @@ describe('F3 - PaymentsController', () => {
       .post('/api/v1/payments/p1/refunds')
       .set({ ...ACTOR_HEADERS, 'idempotency-key': 'refund-key-12345678' })
       .send({ reason: 'x' });
-    expect(res.status).toBe(400);
-  });
-
-  it('POST /support/payments/:paymentRef/resolution returns 501 stub problem+json', async () => {
-    const res = await request(app.getHttpServer())
-      .post('/api/v1/support/payments/p1/resolution')
-      .send({ outcome: 'COMPLETED', evidence: 'provider confirmed success' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.resolveUnknown',
-      instance: '/api/v1/support/payments/p1/resolution',
-    });
-  });
-  it('POST /support/payments/:paymentRef/resolution rejects invalid action', async () => {
-    const res = await request(app.getHttpServer())
-      .post('/api/v1/support/payments/p1/resolution')
-      .send({ outcome: 'MAYBE', evidence: 'x' });
     expect(res.status).toBe(400);
   });
 
