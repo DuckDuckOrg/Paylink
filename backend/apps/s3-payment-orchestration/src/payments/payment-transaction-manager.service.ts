@@ -3,6 +3,7 @@ import type { IdempotencyRecord, Payment, Prisma } from '@prisma/client';
 import { QuoteRepository } from '../fees-commissions/repositories/quote.repository';
 import type { PaymentEvent } from './domain/payment-event';
 import { IdempotencyStore } from './idempotency-store.service';
+import { PaymentAnalyticsProjector } from './payment-analytics.projector';
 import { PaymentStateMachine } from './payment-state-machine.service';
 import { AuditPort } from './ports/audit-port.port';
 import { OutboxPort } from './ports/outbox-port.port';
@@ -49,6 +50,7 @@ export class PaymentTransactionManager {
     private readonly idempotency: IdempotencyStore,
     private readonly audit: AuditPort,
     private readonly outbox: OutboxPort,
+    private readonly analytics: PaymentAnalyticsProjector,
   ) {}
 
   /** T1: payment, history, audit, outbox, quote consumption and idempotency attach. */
@@ -171,6 +173,10 @@ export class PaymentTransactionManager {
       );
 
       await input.withinTransaction?.(transaction, updated);
+
+      // The snapshot is part of the same local commit: a failure here rolls
+      // the payment CAS, history, audit and every outbox row back together.
+      await this.analytics.record(input.event, updated, transaction, input.now);
 
       return updated;
     });

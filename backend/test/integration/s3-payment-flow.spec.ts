@@ -14,6 +14,8 @@ import { PrismaIdempotencyRecordRepository } from '../../apps/s3-payment-orchest
 import { PrismaPaymentRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment.repository';
 import { PrismaPaymentStateHistoryRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/payment-state-history.repository';
 import { PrismaPaymentUnitOfWork } from '../../apps/s3-payment-orchestration/src/payments/repositories/prisma-unit-of-work';
+import { PaymentAnalyticsProjector } from '../../apps/s3-payment-orchestration/src/payments/payment-analytics.projector';
+import { PrismaAgentCommissionRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/agent-commission.repository';
 import { PrismaQuoteRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/quote.repository';
 import { PrismaFeeRuleRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/fee-rule.repository';
 
@@ -42,6 +44,10 @@ describeDb('S3-1 - payment flow on Postgres', () => {
       new OutboxService(new PrismaOutboxEventRepository(prisma), new OutboxEventFactory()),
     );
     const unitOfWork = new PrismaPaymentUnitOfWork(prisma);
+    const analytics = new PaymentAnalyticsProjector(
+      new PrismaAgentCommissionRepository(prisma),
+      outbox,
+    );
     const transactions = new PaymentTransactionManager(
       unitOfWork,
       payments,
@@ -51,6 +57,7 @@ describeDb('S3-1 - payment flow on Postgres', () => {
       idempotency,
       audit,
       outbox,
+      analytics,
     );
     return { quotes, payments, history, idempotencyRows, idempotency, transactions };
   };

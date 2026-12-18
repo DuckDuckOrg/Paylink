@@ -22,6 +22,7 @@ import { PrismaRefundRecoveryRepository } from '../../apps/s3-payment-orchestrat
 import { PrismaRefundRequestRepository } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-request.repository';
 import { PrismaQuoteRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/quote.repository';
 import { PrismaAgentCommissionRepository } from '../../apps/s3-payment-orchestration/src/fees-commissions/repositories/agent-commission.repository';
+import { PaymentAnalyticsProjector } from '../../apps/s3-payment-orchestration/src/payments/payment-analytics.projector';
 import type { RefundIntent } from '../../apps/s3-payment-orchestration/src/payments/repositories/refund-recovery.repository';
 import {
   REFUND_RECOVERY_AFTER_MS,
@@ -150,6 +151,8 @@ describeDb('S3-REF-02 - refund recovery on Postgres', () => {
       new OutboxService(new PrismaOutboxEventRepository(prisma), new OutboxEventFactory()),
     );
     const unitOfWork = new PrismaPaymentUnitOfWork(prisma);
+    const commissions = new PrismaAgentCommissionRepository(prisma);
+    const analytics = new PaymentAnalyticsProjector(commissions, outbox);
     const transactions = new PaymentTransactionManager(
       unitOfWork,
       payments,
@@ -159,13 +162,14 @@ describeDb('S3-REF-02 - refund recovery on Postgres', () => {
       idempotency,
       audit,
       outbox,
+      analytics,
     );
     completion = new RefundCompletionService(
       transactions,
       payments,
       new PrismaRefundRequestRepository(prisma),
       new PrismaRefundRecordRepository(prisma),
-      new PrismaAgentCommissionRepository(prisma),
+      commissions,
       idempotency,
       outbox,
     );

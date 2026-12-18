@@ -16,6 +16,7 @@ import { HttpRefundResumeAdapter } from './adapters/http-refund-resume.adapter';
 import { HttpVelocityBlockAdapter } from './adapters/http-velocity-block.adapter';
 import { BusinessCalendar } from './business-calendar.service';
 import { PaymentActorGuard } from './payment-actor.guard';
+import { PaymentAnalyticsProjector } from './payment-analytics.projector';
 import { PaymentBlockPolicy } from './payment-block-policy.service';
 import { PaymentClosedPolicy } from './payment-closed-policy.service';
 import { PaymentFundsService } from './payment-funds.service';
@@ -93,6 +94,7 @@ import { RefundRecoveryWorker } from './workers/refund-recovery.worker';
     PrismaProcessedEventRepository,
     { provide: OutboxPort, useClass: OutboxServiceAdapter },
     OutboxServiceAdapter,
+    PaymentAnalyticsProjector,
     PaymentActorGuard,
     SagaCoordinator,
     PaymentsService,

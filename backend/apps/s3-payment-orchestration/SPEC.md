@@ -216,16 +216,26 @@ Rules:
 - Route: `POST /support/payments/{paymentRef}/resolution`
 - Module: Unknown Resolution
 - FRs: FR-13, FR-26
-- Auth: bearer, SUPPORT (step-up declared by the requirements; not enforceable from S3 alone)
+- Auth: bearer, SUPPORT + step-up 2FA
 - Request: ResolveUnknownRequest (application/json)
-- Parameters: path:paymentRef
+- Parameters: path:paymentRef, header:X-Step-Up-Token
 - Success: `200` - Payment resolved.
-- Step-up action: `PAYMENT_RESOLVE` is reserved. S1's gateway forwards `X-Step-Up-Token` only for routes in its own step-up table, and this route is not there, so S3 does not require it. Enforcing it needs an S1 gateway change.
+- Step-up action: PAYMENT_RESOLVE (verified by S3 StepUpGuard through S1's internal verifier).
 - Errors: `400` BadRequest; `401` Unauthorized; `403` Forbidden; `404` NotFound; `409` Conflict; `422` UnprocessableEntity
 - Invariants: SUPPORT (STAFF + `SUPPORT`) only. Only an `Unknown` payment can be resolved; any other state is `409`. The ledger is read before the decision: a committed settle resolves to `Completed`, a committed release to `Failed`, regardless of the requested outcome. When neither effect exists, the requested outcome runs the settle or the release saga. An unconfirmed ledger keeps the payment `Unknown`, never releases the hold and returns `409`; a refused saga step is `422`. Silence never releases a hold.
 - Side effects / transaction: one S3 local transaction with the payment compare-and-set, state history, audit, outbox, the stored evidence and the optional idempotency completion; any ledger effect is the existing S2 saga step idempotent by `(sagaId, step)`, never a distributed transaction.
 - Idempotency: optional `Idempotency-Key` (8-128 visible ASCII), scoped by `(actor_type, actor_id, endpoint, key)` and bound to the payload hash; same key and hash replays the stored `200`, a different hash is `409 IDEMPOTENCY_KEY_REUSED`, an in-flight duplicate is `409 STATE_CONFLICT`. Retention is 7 years (money-moving).
 - Example: `POST /api/v1/support/payments/PL-2026-000123/resolution` with `{"outcome":"FAILED","evidence":"Biller has no record of TUN-7712; hold released."}`.
+
+## Analytics outbox contract
+
+Not an HTTP endpoint and not a SPEC id: this is the `PaymentAnalytics` snapshot S3 emits for S7's daily totals (S7 read side: `backend/apps/s7-reconciliation/src/admin-analytics/`).
+
+- Aggregate type `PaymentAnalytics`, event type `payment.analytics.recorded`, aggregate id = the payment reference, `paymentCount` = 1 per snapshot. S7 keeps the newest snapshot per aggregate id, so a second snapshot for one payment counts once.
+- Contributing transitions are entries into Completed, Failed or Rejected: `SUCCESS_CONFIRMED`, `CHECKS_FAILED`, `EXPLICIT_REFUSAL`, `DISPATCH_ABORTED`, `RESULT_SUCCESS`, `RESULT_FAILURE`. `TIMEOUT`, `NETCO_ENQUEUED`, `REQUERY_DUE`, `NO_RESULT_BY_T2`, `REFUND_REQUESTED`, `REFUND_APPROVED` and `REFUND_REJECTED` emit nothing.
+- Payload: `billerId`, `state`, `paymentCount`, `paymentAmountEgp`, `feeEgp`, `commissionEgp`. The three amounts are two-place EGP strings: the bill amount, the fee and the accrued agent commission (sum of `ACCRUED` rows for a completed payment, `0.00` otherwise).
+- Transaction: the outbox row commits with the payment CAS, history, audit and attached rows. A projector failure rolls the whole payment transition back. The relay publishes `eventId`, `eventType`, `aggregateType`, `aggregateId` and `occurredAt` as headers; `occurredAt` is the transition instant, not the relay time.
+- No backfill: payments that predate this contract have no snapshot, so old business days keep zero analytics until a separate backfill job exists.
 
 ## Traceability
 
@@ -261,5 +271,4 @@ deployment, and are listed here instead of being silently claimed as done.
 | TopUpNet callback consumer in S3                        | unassigned      | No S3 SPEC id; the event contract belongs to S1/S5                      |
 | NetCo batch result ingestion and parsing                | S5 / S7         | S3 applies a normalized result, not a CSV file                          |
 | S6 consumer for `payment.escalated`                     | S6 slice        | S3 writes its own outbox event only                                     |
-| Step-up token forwarding for the resolution route        | unassigned (S1) | S1's gateway route table must list the route before S3 can enforce `PAYMENT_RESOLVE` |
 | Production Kafka topics, partitions and replication     | H2 / deployment | Dev Compose is one broker; values live in `docs/deployment.md`          |

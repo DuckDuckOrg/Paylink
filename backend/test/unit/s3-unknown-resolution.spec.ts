@@ -200,6 +200,58 @@ describe('S3-UNKNOWN-01 - biller query and result ports', () => {
       }),
     ).rejects.toMatchObject({ status: 404 });
   });
+
+  it('#74 - a resolved success writes one analytics row after payment.completed', async () => {
+    const { built, payment } = await arrange('UNKNOWN');
+
+    await built.results.applyResult({
+      paymentRef: payment.paymentRef,
+      result: { outcome: 'SUCCESS' },
+      now: NOW,
+    });
+
+    expect(built.outbox.events.map((event) => event.eventType)).toEqual([
+      'payment.completed',
+      'payment.analytics.recorded',
+    ]);
+    expect(built.outbox.events[1]).toMatchObject({
+      aggregateType: 'PaymentAnalytics',
+      aggregateId: payment.paymentRef,
+      payload: { state: 'COMPLETED', paymentCount: 1 },
+      occurredAt: NOW,
+    });
+  });
+
+  it('#74 - a resolved failure writes one analytics row after payment.failed', async () => {
+    const { built, payment } = await arrange('UNKNOWN');
+
+    await built.results.applyResult({
+      paymentRef: payment.paymentRef,
+      result: { outcome: 'REFUSED', code: 'DECLINED' },
+      now: NOW,
+    });
+
+    expect(built.outbox.events.map((event) => event.eventType)).toEqual([
+      'payment.failed',
+      'payment.analytics.recorded',
+    ]);
+  });
+
+  it('#74 - no batch result by T+2 writes no analytics row', async () => {
+    const batchStart = new Date('2026-12-15T09:00:00Z');
+    const { built, payment } = await arrange('PENDINGBATCH', batchStart);
+
+    await built.results.applyResult({
+      paymentRef: payment.paymentRef,
+      result: null,
+      now: NOW,
+    });
+
+    expect(built.outbox.events.map((event) => event.eventType)).toEqual([
+      'payment.unknown',
+      'payment.escalated',
+    ]);
+  });
 });
 
 describe('S3-UNKNOWN-01 - UnknownResolutionService', () => {
@@ -519,7 +571,7 @@ describe('S3-UNKNOWN-01 - resolution route', () => {
   it('S3-UNKNOWN-01 - SUPPORT resolves through the route with body, key and actor', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/support/payments/p1/resolution')
-      .set({ ...SUPPORT_HEADERS, 'idempotency-key': 'resolve-key-12345678' })
+      .set({ ...STEP_UP_HEADERS, 'idempotency-key': 'resolve-key-12345678' })
       .send({ outcome: 'COMPLETED', evidence: 'provider confirmed success' });
 
     expect(res.status).toBe(200);
@@ -531,17 +583,14 @@ describe('S3-UNKNOWN-01 - resolution route', () => {
     );
   });
 
-  it('S3-UNKNOWN-01 - step-up is not enforced until S1 forwards the token', async () => {
-    // SPEC S3-UNKNOWN-01: PAYMENT_RESOLVE is reserved; S1's gateway does not
-    // forward X-Step-Up-Token for this route. When that changes, this test
-    // must flip to 401 and the guard must come back.
+  it('S3-UNKNOWN-01 - the route requires the PAYMENT_RESOLVE step-up token', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/support/payments/p1/resolution')
       .set(SUPPORT_HEADERS)
       .send({ outcome: 'COMPLETED', evidence: 'provider confirmed success' });
 
-    expect(res.status).toBe(200);
-    expect(svc.resolveUnknownPayment).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(401);
+    expect(svc.resolveUnknownPayment).not.toHaveBeenCalled();
   });
 
   it('S3-UNKNOWN-01 - a CUSTOMER actor is rejected before the service', async () => {

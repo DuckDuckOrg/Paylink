@@ -7,7 +7,10 @@ import { clientFor } from '../../payments/repositories/prisma-unit-of-work';
 /** Commissions accrue per payment; a reversal is a second, linked row. */
 export abstract class AgentCommissionRepository {
   abstract save(commission: AgentCommission): Promise<AgentCommission>;
-  abstract findByPayment(paymentRef: string): Promise<AgentCommission[]>;
+  abstract findByPayment(
+    paymentRef: string,
+    transaction?: PaymentTransaction,
+  ): Promise<AgentCommission[]>;
   abstract findMany(args?: Prisma.AgentCommissionFindManyArgs): Promise<AgentCommission[]>;
   abstract create(
     data: Prisma.AgentCommissionUncheckedCreateInput,
@@ -30,8 +33,8 @@ export class PrismaAgentCommissionRepository extends AgentCommissionRepository {
     });
   }
 
-  findByPayment(paymentRef: string): Promise<AgentCommission[]> {
-    return this.prisma.agentCommission.findMany({
+  findByPayment(paymentRef: string, transaction?: PaymentTransaction): Promise<AgentCommission[]> {
+    return clientFor(this.prisma, transaction).agentCommission.findMany({
       where: { paymentRef },
       orderBy: { accruedAt: 'asc' },
     });

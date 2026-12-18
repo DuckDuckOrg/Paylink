@@ -53,6 +53,7 @@ import { OutboxEscalationNotifier } from '../../apps/s3-payment-orchestration/sr
 import { PaymentResultAdapter } from '../../apps/s3-payment-orchestration/src/unknown-resolution/adapters/payment-result.adapter';
 import { UnknownResolutionService } from '../../apps/s3-payment-orchestration/src/unknown-resolution/unknown-resolution-service.service';
 import { PaymentStateMachine } from '../../apps/s3-payment-orchestration/src/payments/payment-state-machine.service';
+import { PaymentAnalyticsProjector } from '../../apps/s3-payment-orchestration/src/payments/payment-analytics.projector';
 import { PaymentTransactionManager } from '../../apps/s3-payment-orchestration/src/payments/payment-transaction-manager.service';
 import { PaymentsService } from '../../apps/s3-payment-orchestration/src/payments/payments.service';
 import { PaymentSearchService } from '../../apps/s3-payment-orchestration/src/payments/payment-search-service.service';
@@ -383,17 +384,19 @@ export class MemoryQuoteRepository extends QuoteRepository {
 
 export class MemoryAgentCommissionRepository extends AgentCommissionRepository {
   readonly rows: AgentCommission[] = [];
+  readonly reads: Array<{ paymentRef: string; transaction?: PaymentTransaction }> = [];
   async save(row: AgentCommission) {
     this.rows.push(row);
     return row;
   }
-  async findByPayment(paymentRef: string) {
+  async findByPayment(paymentRef: string, transaction?: PaymentTransaction) {
+    this.reads.push({ paymentRef, transaction });
     return this.rows.filter((row) => row.paymentRef === paymentRef);
   }
   async findMany() {
     return this.rows;
   }
-  async create(data: any) {
+  async create(data: any, _transaction?: PaymentTransaction) {
     const row = {
       commissionId: uuid(3000 + this.rows.length),
       ...data,
@@ -1210,6 +1213,7 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
   const stateMachine = new PaymentStateMachine();
   const idempotency = new IdempotencyStore(idempotencyRows);
   const versions = new FeeRuleVersioningService(feeRules, audit, idempotency, unitOfWork);
+  const analytics = new PaymentAnalyticsProjector(commissions, outbox);
   const transactions = new PaymentTransactionManager(
     unitOfWork,
     payments,
@@ -1219,6 +1223,7 @@ export function buildS3(options: { now?: Date; trace?: string[] } = {}) {
     idempotency,
     audit,
     outbox,
+    analytics,
   );
   const fees = new FeesCommissionsService(
     quoteRows,

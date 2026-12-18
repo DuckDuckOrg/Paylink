@@ -104,6 +104,7 @@ describe('S3-PAY-03 - payBill', () => {
       'payment.funds_held',
       'payment.sent_to_biller',
       'payment.completed',
+      'payment.analytics.recorded',
     ]);
     expect(context.quote.consumedAt).toBeInstanceOf(Date);
     const record = [...context.s3.idempotencyRows.rows.values()][0];
@@ -440,5 +441,80 @@ describe('S3-PAY-03 - payBill', () => {
       rateBps: 4000,
     });
     expect(context.s3.commissions.rows[0].amountEgp.toFixed(2)).toBe('1.00');
+  });
+
+  const analytics = (context: Awaited<ReturnType<typeof arrange>>) =>
+    context.s3.outbox.events.filter((event) => event.eventType === 'payment.analytics.recorded');
+
+  it('#74 - a completed payment writes payment.analytics.recorded after payment.completed', async () => {
+    const context = await arrange();
+
+    await pay(context);
+
+    const types = context.s3.outbox.events.map((event) => event.eventType);
+    expect(types.slice(-2)).toEqual(['payment.completed', 'payment.analytics.recorded']);
+    expect(analytics(context)).toEqual([
+      expect.objectContaining({
+        aggregateType: 'PaymentAnalytics',
+        aggregateId: paymentOf(context).paymentRef,
+        payload: expect.objectContaining({
+          state: 'COMPLETED',
+          paymentCount: 1,
+          paymentAmountEgp: '100.00',
+          feeEgp: '2.50',
+          commissionEgp: '0.00',
+        }),
+      }),
+    ]);
+  });
+
+  it('#74 - an agent payment snapshot carries the accrued commission', async () => {
+    const context = await arrange({ actorType: 'AGENT' });
+
+    await pay(context);
+
+    expect(analytics(context)[0].payload).toMatchObject({
+      state: 'COMPLETED',
+      commissionEgp: '1.00',
+    });
+  });
+
+  it('#74 - a rejected payment writes one analytics row', async () => {
+    const context = await arrange();
+    context.s3.manual.blocked = true;
+
+    await errorCode(pay(context));
+
+    expect(analytics(context)).toEqual([
+      expect.objectContaining({
+        aggregateId: paymentOf(context).paymentRef,
+        payload: expect.objectContaining({ state: 'REJECTED', commissionEgp: '0.00' }),
+      }),
+    ]);
+  });
+
+  it('#74 - a failed payment writes one analytics row', async () => {
+    const context = await arrange();
+    context.s3.biller.paymentResult = { outcome: 'REFUSED', code: 'DECLINED' };
+
+    await pay(context);
+
+    expect(analytics(context)).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({ state: 'FAILED', commissionEgp: '0.00' }),
+      }),
+    ]);
+  });
+
+  it('#74 - UNKNOWN and PENDINGBATCH write no analytics row', async () => {
+    const unknown = await arrange();
+    unknown.s3.biller.payError = new BillerIntegrationError('TIMEOUT', 'no answer');
+    await pay(unknown);
+    expect(analytics(unknown)).toEqual([]);
+
+    const batch = await arrange();
+    batch.s3.catalog.services.get(SERVICE)!.batchOnly = true;
+    await pay(batch);
+    expect(analytics(batch)).toEqual([]);
   });
 });

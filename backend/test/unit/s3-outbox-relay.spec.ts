@@ -7,6 +7,7 @@ import { OutboxPoller } from '../../apps/s3-payment-orchestration/src/outbox/out
 import { OutboxService } from '../../apps/s3-payment-orchestration/src/outbox/outbox-service.service';
 import { OutboxEventRepository } from '../../apps/s3-payment-orchestration/src/outbox/repositories/outbox-event.repository';
 import { OutboxRelayWorker } from '../../apps/s3-payment-orchestration/src/outbox/workers/outbox-relay-worker.worker';
+import { OutboxServiceAdapter } from '../../apps/s3-payment-orchestration/src/payments/adapters/outbox-service.adapter';
 
 class FakeOutboxRepository extends OutboxEventRepository {
   rows: OutboxEvent[] = [];
@@ -129,5 +130,52 @@ describe('S3-PAY-03 - S3 relays its own outbox', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('#74 - the outbox row keeps the occurredAt supplied by the port', async () => {
+    const { repository, outbox } = build();
+    const occurredAt = new Date('2026-12-17T12:00:00Z');
+
+    await outbox.append({
+      eventType: 'payment.analytics.recorded',
+      aggregateType: 'PaymentAnalytics',
+      aggregateId: 'PL-1',
+      payload: {},
+      occurredAt,
+    });
+
+    expect(repository.rows[0].occurredAt).toEqual(occurredAt);
+  });
+
+  it('#74 - an omitted occurredAt falls back to now', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-12-17T12:00:00Z'));
+      const { repository, outbox } = build();
+
+      await append(outbox, 'pay-1');
+
+      expect(repository.rows[0].occurredAt).toEqual(new Date('2026-12-17T12:00:00Z'));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('#74 - the payment outbox adapter forwards occurredAt', async () => {
+    const repository = new FakeOutboxRepository();
+    const adapter = new OutboxServiceAdapter(
+      new OutboxService(repository, new OutboxEventFactory()),
+    );
+    const occurredAt = new Date('2026-12-17T12:00:00Z');
+
+    await adapter.append({
+      eventType: 'payment.analytics.recorded',
+      aggregateType: 'PaymentAnalytics',
+      aggregateId: 'PL-1',
+      payload: {},
+      occurredAt,
+    });
+
+    expect(repository.rows[0].occurredAt).toEqual(occurredAt);
   });
 });

@@ -19,6 +19,7 @@ export class OutboxServiceAdapter extends OutboxPort {
         aggregateType: input.aggregateType,
         aggregateId: input.aggregateId,
         payload: input.payload as Prisma.InputJsonValue,
+        occurredAt: input.occurredAt,
       },
       transaction instanceof PrismaPaymentTransaction ? transaction.client : undefined,
     );

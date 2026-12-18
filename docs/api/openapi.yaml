@@ -824,14 +824,13 @@ paths:
       operationId: resolveUnknownPayment
       summary: Resolve an Unknown payment with evidence
       description: |
-        Support only. Step-up is declared by the requirements but not enforced here:
-        S1's gateway does not forward X-Step-Up-Token for this route, so the
-        PAYMENT_RESOLVE action is reserved until an S1 gateway change lists it.
+        Support only. Step-up protected with PAYMENT_RESOLVE.
         The ledger is checked before the decision:
         captured funds resolve to COMPLETED, a released hold to FAILED. The hold
         is never released on silence.
       parameters:
         - $ref: "#/components/parameters/PaymentRefPath"
+        - $ref: "#/components/parameters/StepUpToken"
       requestBody:
         required: true
         content:
