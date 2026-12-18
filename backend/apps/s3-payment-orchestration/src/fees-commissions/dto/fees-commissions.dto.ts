@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { MONEY_EGP, PaginationQueryDto } from '@paylink/platform';
 import {
   IsIn,
@@ -11,6 +12,19 @@ import {
   Max,
   Min,
 } from 'class-validator';
+
+const IDEMPOTENCY_KEY = /^[\x21-\x7E]{8,128}$/;
+
+/** `Idempotency-Key` is optional but, when present, 8-128 visible ASCII. */
+export function parseIdempotencyKey(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  if (!IDEMPOTENCY_KEY.test(value)) {
+    throw new BadRequestException('Idempotency-Key must be 8-128 visible ASCII characters.');
+  }
+  return value;
+}
 
 export class CreateFeeRuleRequestDto {
   @IsUUID()

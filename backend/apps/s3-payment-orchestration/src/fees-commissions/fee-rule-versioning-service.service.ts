@@ -1,9 +1,13 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 
-/** Application class from the approved S-subsystem class diagram. */
+/** Monotonic fee-rule versioning; the repository's unique key enforces it. */
 @Injectable()
 export class FeeRuleVersioningService {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+  nextVersion(currentMax: number): number {
+    return currentMax + 1;
+  }
+
+  isEffectiveAt(rule: { effectiveFrom: Date; effectiveTo: Date | null }, at: Date): boolean {
+    return rule.effectiveFrom <= at && (rule.effectiveTo === null || at < rule.effectiveTo);
   }
 }

@@ -70,18 +70,20 @@ describe('F3 - PaymentsController', () => {
     await app.close();
   });
 
-  it('POST /billers/:billerId/services/:serviceId/inquiries returns 501 stub problem+json', async () => {
+  it('POST /billers/:billerId/services/:serviceId/inquiries returns 200 and delegates actor', async () => {
+    svc.inquireBill.mockResolvedValueOnce({ quoteId: 'q-1', totalEgp: '102.50' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/billers/b1/services/s1/inquiries')
+      .set({ 'x-actor-id': STEP_UP_HEADERS['x-actor-id'], 'x-actor-type': 'CUSTOMER' })
       .send({ fields: [{ fieldName: 'phone', value: '0100' }] });
-    expect(res.status).toBe(501);
-    expect(res.headers['content-type']).toContain('application/problem+json');
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.inquire',
-      instance: '/api/v1/billers/b1/services/s1/inquiries',
-    });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ quoteId: 'q-1', totalEgp: '102.50' });
+    expect(svc.inquireBill).toHaveBeenCalledWith(
+      'b1',
+      's1',
+      expect.objectContaining({ fields: [{ fieldName: 'phone', value: '0100' }] }),
+      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'CUSTOMER' },
+    );
   });
   it('POST /billers/:billerId/services/:serviceId/inquiries rejects empty billerFields', async () => {
     const res = await request(app.getHttpServer())
@@ -90,17 +92,24 @@ describe('F3 - PaymentsController', () => {
     expect(res.status).toBe(400);
   });
 
-  it('POST /payments returns 501 stub problem+json', async () => {
+  it('POST /payments returns 201, Location header, and delegates idempotencyKey and actor', async () => {
+    svc.payBill.mockResolvedValueOnce({ paymentRef: 'PL-2026-ABC', state: 'COMPLETED' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/payments')
+      .set({
+        'idempotency-key': 'idem-pay-ctrl-1',
+        'x-actor-id': STEP_UP_HEADERS['x-actor-id'],
+        'x-actor-type': 'CUSTOMER',
+      })
       .send({ quoteId: QUOTE_ID, billerFields: [{ fieldName: 'phone', value: '0100' }] });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'payments.pay',
-      instance: '/api/v1/payments',
-    });
+    expect(res.status).toBe(201);
+    expect(res.headers['location']).toBe('/api/v1/payments/PL-2026-ABC');
+    expect(res.body).toEqual({ paymentRef: 'PL-2026-ABC', state: 'COMPLETED' });
+    expect(svc.payBill).toHaveBeenCalledWith(
+      expect.objectContaining({ quoteId: QUOTE_ID }),
+      'idem-pay-ctrl-1',
+      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'CUSTOMER' },
+    );
   });
   it('POST /payments rejects invalid quoteId', async () => {
     const res = await request(app.getHttpServer())
@@ -119,12 +128,18 @@ describe('F3 - PaymentsController', () => {
       instance: '/api/v1/payments',
     });
   });
-  it('GET /payments delegates query', async () => {
+  it('GET /payments delegates query and actor', async () => {
     svc.searchPayments.mockResolvedValueOnce({ items: [] });
-    const res = await request(app.getHttpServer()).get('/api/v1/payments?state=COMPLETED');
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/payments?state=COMPLETED')
+      .set({ 'x-actor-id': STEP_UP_HEADERS['x-actor-id'], 'x-actor-type': 'CUSTOMER' });
     expect(res.status).toBe(200);
     expect(svc.searchPayments).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'COMPLETED' }),
+      {
+        actorId: STEP_UP_HEADERS['x-actor-id'],
+        actorType: 'CUSTOMER',
+      },
     );
   });
 
@@ -138,11 +153,16 @@ describe('F3 - PaymentsController', () => {
       instance: '/api/v1/payments/p1',
     });
   });
-  it('GET /payments/:paymentRef delegates paymentRef', async () => {
+  it('GET /payments/:paymentRef delegates paymentRef and actor', async () => {
     svc.getPayment.mockResolvedValueOnce({ paymentRef: 'p1' });
-    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1');
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/payments/p1')
+      .set({ 'x-actor-id': STEP_UP_HEADERS['x-actor-id'], 'x-actor-type': 'CUSTOMER' });
     expect(res.status).toBe(200);
-    expect(svc.getPayment).toHaveBeenCalledWith('p1');
+    expect(svc.getPayment).toHaveBeenCalledWith('p1', {
+      actorId: STEP_UP_HEADERS['x-actor-id'],
+      actorType: 'CUSTOMER',
+    });
   });
 
   it('GET /payments/:paymentRef/history returns 501 stub problem+json', async () => {
@@ -155,11 +175,16 @@ describe('F3 - PaymentsController', () => {
       instance: '/api/v1/payments/p1/history',
     });
   });
-  it('GET /payments/:paymentRef/history delegates paymentRef', async () => {
+  it('GET /payments/:paymentRef/history delegates paymentRef and actor', async () => {
     svc.getPaymentHistory.mockResolvedValueOnce([]);
-    const res = await request(app.getHttpServer()).get('/api/v1/payments/p1/history');
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/payments/p1/history')
+      .set({ 'x-actor-id': STEP_UP_HEADERS['x-actor-id'], 'x-actor-type': 'CUSTOMER' });
     expect(res.status).toBe(200);
-    expect(svc.getPaymentHistory).toHaveBeenCalledWith('p1');
+    expect(svc.getPaymentHistory).toHaveBeenCalledWith('p1', {
+      actorId: STEP_UP_HEADERS['x-actor-id'],
+      actorType: 'CUSTOMER',
+    });
   });
 
   it('POST /payments/:paymentRef/refunds returns 501 stub problem+json', async () => {
@@ -174,15 +199,22 @@ describe('F3 - PaymentsController', () => {
       instance: '/api/v1/payments/p1/refunds',
     });
   });
-  it('POST /payments/:paymentRef/refunds delegates params and body', async () => {
+  it('POST /payments/:paymentRef/refunds delegates params, body, key and actor', async () => {
     svc.requestRefund.mockResolvedValueOnce({ id: 'r1' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/payments/p1/refunds')
+      .set({
+        'idempotency-key': 'idem-refund-1',
+        'x-actor-id': STEP_UP_HEADERS['x-actor-id'],
+        'x-actor-type': 'CUSTOMER',
+      })
       .send({ reason: 'Duplicate' });
     expect(res.status).toBe(201);
     expect(svc.requestRefund).toHaveBeenCalledWith(
       'p1',
       expect.objectContaining({ reason: 'Duplicate' }),
+      'idem-refund-1',
+      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'CUSTOMER' },
     );
   });
 
@@ -218,16 +250,18 @@ describe('F3 - PaymentsController', () => {
       instance: '/api/v1/refunds/r1/approve',
     });
   });
-  it('POST /refunds/:refundRequestId/approve delegates refundRequestId', async () => {
+  it('POST /refunds/:refundRequestId/approve delegates refundRequestId, key and actor', async () => {
     svc.approveRefund.mockResolvedValueOnce({ id: 'r1', status: 'APPROVED' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/refunds/r1/approve')
-      .set(STEP_UP_HEADERS)
+      .set({ ...STEP_UP_HEADERS, 'x-actor-type': 'STAFF', 'idempotency-key': 'idem-approve-1' })
       .send({ reason: 'verified by admin' });
     expect(res.status).toBe(200);
     expect(svc.approveRefund).toHaveBeenCalledWith(
       'r1',
       expect.objectContaining({ reason: 'verified by admin' }),
+      'idem-approve-1',
+      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'STAFF' },
     );
   });
 
@@ -244,16 +278,18 @@ describe('F3 - PaymentsController', () => {
       instance: '/api/v1/refunds/r1/reject',
     });
   });
-  it('POST /refunds/:refundRequestId/reject delegates refundRequestId', async () => {
+  it('POST /refunds/:refundRequestId/reject delegates refundRequestId, key and actor', async () => {
     svc.rejectRefund.mockResolvedValueOnce({ id: 'r1', status: 'REJECTED' });
     const res = await request(app.getHttpServer())
       .post('/api/v1/refunds/r1/reject')
-      .set(STEP_UP_HEADERS)
+      .set({ ...STEP_UP_HEADERS, 'x-actor-type': 'STAFF', 'idempotency-key': 'idem-reject-1' })
       .send({ reason: 'insufficient evidence' });
     expect(res.status).toBe(200);
     expect(svc.rejectRefund).toHaveBeenCalledWith(
       'r1',
       expect.objectContaining({ reason: 'insufficient evidence' }),
+      'idem-reject-1',
+      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'STAFF' },
     );
   });
 });

@@ -1,9 +1,11 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
 
-/** Application class from the approved S-subsystem class diagram. */
 @Injectable()
 export class PaymentReferenceGenerator {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+  generate(now = new Date()): string {
+    const year = now.getUTCFullYear();
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase();
+    return `PL-${year}-${suffix}`;
   }
 }

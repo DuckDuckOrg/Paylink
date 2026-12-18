@@ -1,9 +1,17 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { Money } from '@paylink/platform';
 
-/** Application class from the approved S-subsystem class diagram. */
+export interface FeeRuleInputs {
+  flatAmountEgp?: { toString(): string } | string | null;
+  rateBps?: number | null;
+  minFeeEgp?: { toString(): string } | string | null;
+  maxFeeEgp?: { toString(): string } | string | null;
+  tierThresholdEgp?: { toString(): string } | string | null;
+}
+
 @Injectable()
 export class FlatFeeStrategy {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+  calculate(_amountEgp: string, rule: FeeRuleInputs): string {
+    return Money.from(rule.flatAmountEgp?.toString() ?? '0.00').amount;
   }
 }

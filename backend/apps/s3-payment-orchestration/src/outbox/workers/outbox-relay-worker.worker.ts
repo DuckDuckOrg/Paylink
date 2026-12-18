@@ -12,6 +12,7 @@ import { OutboxService } from '../outbox-service.service';
 @Injectable()
 export class OutboxRelayWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly topic: string;
+  private readonly paymentResultsTopic: string;
   private readonly enabled: boolean;
   private timer?: NodeJS.Timeout;
 
@@ -23,6 +24,7 @@ export class OutboxRelayWorker implements OnApplicationBootstrap, OnModuleDestro
   ) {
     const topics = config.get<Record<string, string>>('kafkaTopics');
     this.topic = topics?.payments ?? 'paylink.payments';
+    this.paymentResultsTopic = topics?.paymentResults ?? 'paylink.payment-results';
     this.enabled = config.get<boolean>('outboxRelayEnabled') ?? true;
   }
 
@@ -48,8 +50,10 @@ export class OutboxRelayWorker implements OnApplicationBootstrap, OnModuleDestro
 
     for (const event of events) {
       try {
+        const topic =
+          event.aggregateType === 'PaymentResult' ? this.paymentResultsTopic : this.topic;
         await this.publisher.publish({
-          topic: this.topic,
+          topic,
           key: event.aggregateId,
           value: event.payload,
           headers: {

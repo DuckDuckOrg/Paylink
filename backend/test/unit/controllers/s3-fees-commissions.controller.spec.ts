@@ -1,5 +1,4 @@
 import { jest } from '@jest/globals';
-import { NotImplementedException } from '@nestjs/common';
 import request from 'supertest';
 import { AppModule } from '../../../apps/s3-payment-orchestration/src/app.module';
 import { PrismaService } from '../../../apps/s3-payment-orchestration/src/database/prisma.service';
@@ -20,10 +19,10 @@ const PROMO = {
   endsAt: '2026-12-31T23:59:59.000Z',
   feeOverrideEgp: '10.00',
 };
-const notImpl = (msg: string) => new NotImplementedException(msg);
 const STEP_UP_HEADERS = {
   'x-step-up-token': 'su_test',
   'x-actor-id': '00000000-0000-4000-8000-000000000001',
+  'x-actor-type': 'STAFF',
   'x-session-id': '00000000-0000-4000-8000-000000000002',
 };
 
@@ -36,21 +35,11 @@ describe('F3 - FeesCommissionsController', () => {
     process.env.EVENTS_CONSUMER_ENABLED = 'false';
     process.env.OUTBOX_RELAY_ENABLED = 'false';
     svc = {
-      listFeeRules: jest.fn(async () => {
-        throw notImpl('fees.list');
-      }),
-      createFeeRule: jest.fn(async () => {
-        throw notImpl('fees.create');
-      }),
-      listPromotions: jest.fn(async () => {
-        throw notImpl('promotions.list');
-      }),
-      createPromotion: jest.fn(async () => {
-        throw notImpl('promotions.create');
-      }),
-      updatePromotion: jest.fn(async () => {
-        throw notImpl('promotions.update');
-      }),
+      listFeeRules: jest.fn(async () => ({ items: [], nextCursor: null })),
+      createFeeRule: jest.fn(async () => ({ feeRuleId: 'rule-1', version: 1 })),
+      listPromotions: jest.fn(async () => ({ items: [], nextCursor: null })),
+      createPromotion: jest.fn(async () => ({ promotionId: 'promo-1', status: 'ACTIVE' })),
+      updatePromotion: jest.fn(async () => ({ promotionId: 'p1', status: 'DISABLED' })),
     };
     const built = await buildServiceHarness({
       module: AppModule,
@@ -69,18 +58,13 @@ describe('F3 - FeesCommissionsController', () => {
     await app.close();
   });
 
-  it('GET /admin/fee-rules returns 501 stub problem+json', async () => {
+  it('GET /admin/fee-rules returns paginated envelope', async () => {
     const res = await request(app.getHttpServer()).get('/api/v1/admin/fee-rules');
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'fees.list',
-      instance: '/api/v1/admin/fee-rules',
-    });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ items: [], nextCursor: null });
   });
   it('GET /admin/fee-rules delegates query', async () => {
-    svc.listFeeRules.mockResolvedValueOnce({ items: [] });
+    svc.listFeeRules.mockResolvedValueOnce({ items: [], nextCursor: null });
     const res = await request(app.getHttpServer()).get(
       '/api/v1/admin/fee-rules?billerId=3f0d6c3c-8f6f-4f0e-9d8d-2f6b1a7c5e11',
     );
@@ -90,13 +74,19 @@ describe('F3 - FeesCommissionsController', () => {
     );
   });
 
-  it('POST /admin/fee-rules returns 501 stub problem+json', async () => {
+  it('POST /admin/fee-rules delegates body, actor and idempotency key after step-up', async () => {
+    svc.createFeeRule.mockClear();
     const res = await request(app.getHttpServer())
       .post('/api/v1/admin/fee-rules')
       .set(STEP_UP_HEADERS)
+      .set('idempotency-key', 'fee-rule-key-1')
       .send(FEE_RULE);
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({ status: 501, code: 'NOT_IMPLEMENTED', detail: 'fees.create' });
+    expect(res.status).toBe(201);
+    expect(svc.createFeeRule).toHaveBeenCalledWith(
+      expect.objectContaining({ billerId: FEE_RULE.billerId, formulaType: 'FLAT' }),
+      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'STAFF' },
+      'fee-rule-key-1',
+    );
   });
   it('POST /admin/fee-rules rejects invalid body', async () => {
     const res = await request(app.getHttpServer())
@@ -105,35 +95,40 @@ describe('F3 - FeesCommissionsController', () => {
       .send({ serviceType: 'ELECTRICITY' });
     expect(res.status).toBe(400);
   });
+  it('POST /admin/fee-rules rejects malformed idempotency key', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/admin/fee-rules')
+      .set(STEP_UP_HEADERS)
+      .set('idempotency-key', 'bad')
+      .send(FEE_RULE);
+    expect(res.status).toBe(400);
+  });
 
-  it('GET /admin/promotions returns 501 stub problem+json', async () => {
+  it('GET /admin/promotions returns paginated envelope', async () => {
     const res = await request(app.getHttpServer()).get('/api/v1/admin/promotions');
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'promotions.list',
-      instance: '/api/v1/admin/promotions',
-    });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ items: [], nextCursor: null });
   });
   it('GET /admin/promotions delegates query', async () => {
-    svc.listPromotions.mockResolvedValueOnce({ items: [] });
+    svc.listPromotions.mockResolvedValueOnce({ items: [], nextCursor: null });
     const res = await request(app.getHttpServer()).get('/api/v1/admin/promotions?status=ACTIVE');
     expect(res.status).toBe(200);
     expect(svc.listPromotions).toHaveBeenCalledWith(expect.objectContaining({ status: 'ACTIVE' }));
   });
 
-  it('POST /admin/promotions returns 501 stub problem+json', async () => {
+  it('POST /admin/promotions delegates body, actor and idempotency key after step-up', async () => {
+    svc.createPromotion.mockClear();
     const res = await request(app.getHttpServer())
       .post('/api/v1/admin/promotions')
       .set(STEP_UP_HEADERS)
+      .set('idempotency-key', 'promo-key-1')
       .send(PROMO);
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'promotions.create',
-    });
+    expect(res.status).toBe(201);
+    expect(svc.createPromotion).toHaveBeenCalledWith(
+      expect.objectContaining({ billerId: PROMO.billerId, name: 'Save 10' }),
+      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'STAFF' },
+      'promo-key-1',
+    );
   });
   it('POST /admin/promotions rejects invalid body', async () => {
     const res = await request(app.getHttpServer())
@@ -143,20 +138,13 @@ describe('F3 - FeesCommissionsController', () => {
     expect(res.status).toBe(400);
   });
 
-  it('PATCH /admin/promotions/:promotionId returns 501 stub problem+json', async () => {
+  it('PATCH /admin/promotions/:promotionId requires step-up', async () => {
     const res = await request(app.getHttpServer())
       .patch('/api/v1/admin/promotions/p1')
-      .set(STEP_UP_HEADERS)
       .send({ status: 'DISABLED' });
-    expect(res.status).toBe(501);
-    expect(res.body).toMatchObject({
-      status: 501,
-      code: 'NOT_IMPLEMENTED',
-      detail: 'promotions.update',
-      instance: '/api/v1/admin/promotions/p1',
-    });
+    expect(res.status).toBe(401);
   });
-  it('PATCH /admin/promotions/:promotionId delegates params and body', async () => {
+  it('PATCH /admin/promotions/:promotionId delegates params, body and actor', async () => {
     svc.updatePromotion.mockResolvedValueOnce({ id: 'p1' });
     const res = await request(app.getHttpServer())
       .patch('/api/v1/admin/promotions/p1')
@@ -166,6 +154,7 @@ describe('F3 - FeesCommissionsController', () => {
     expect(svc.updatePromotion).toHaveBeenCalledWith(
       'p1',
       expect.objectContaining({ status: 'DISABLED' }),
+      { actorId: STEP_UP_HEADERS['x-actor-id'], actorType: 'STAFF' },
     );
   });
 });

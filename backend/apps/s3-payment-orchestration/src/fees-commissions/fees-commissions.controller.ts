@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import { FeesCommissionsService } from './fees-commissions.service';
+import { Body, Controller, Get, Headers, Param, Patch, Post, Query } from '@nestjs/common';
+import { FeesCommissionsService, type FeeAdminActor } from './fees-commissions.service';
 import { RequireStepUp } from '../step-up/require-step-up.decorator';
 import {
   CreateFeeRuleRequestDto,
@@ -7,7 +7,18 @@ import {
   FeeRulesQueryDto,
   PromotionsQueryDto,
   UpdatePromotionRequestDto,
+  parseIdempotencyKey,
 } from './dto/fees-commissions.dto';
+
+const header = (value: string | string[] | undefined): string | undefined =>
+  (Array.isArray(value) ? value[0] : value) || undefined;
+
+const actorFromHeaders = (
+  headers: Record<string, string | string[] | undefined>,
+): FeeAdminActor => ({
+  actorId: header(headers['x-actor-id']),
+  actorType: header(headers['x-actor-type']),
+});
 
 @Controller('admin')
 export class FeesCommissionsController {
@@ -20,8 +31,15 @@ export class FeesCommissionsController {
 
   @Post('fee-rules')
   @RequireStepUp('FEE_RULE_CREATE')
-  createFeeRule(@Body() body: CreateFeeRuleRequestDto): Promise<unknown> {
-    return this.fees.createFeeRule(body);
+  createFeeRule(
+    @Body() body: CreateFeeRuleRequestDto,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ): Promise<unknown> {
+    return this.fees.createFeeRule(
+      body,
+      actorFromHeaders(headers),
+      parseIdempotencyKey(header(headers['idempotency-key'])),
+    );
   }
 
   @Get('promotions')
@@ -31,8 +49,15 @@ export class FeesCommissionsController {
 
   @Post('promotions')
   @RequireStepUp('PROMOTION_CREATE')
-  createPromotion(@Body() body: CreatePromotionRequestDto): Promise<unknown> {
-    return this.fees.createPromotion(body);
+  createPromotion(
+    @Body() body: CreatePromotionRequestDto,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ): Promise<unknown> {
+    return this.fees.createPromotion(
+      body,
+      actorFromHeaders(headers),
+      parseIdempotencyKey(header(headers['idempotency-key'])),
+    );
   }
 
   @Patch('promotions/:promotionId')
@@ -40,7 +65,8 @@ export class FeesCommissionsController {
   updatePromotion(
     @Param('promotionId') promotionId: string,
     @Body() body: UpdatePromotionRequestDto,
+    @Headers() headers: Record<string, string | string[] | undefined>,
   ): Promise<unknown> {
-    return this.fees.updatePromotion(promotionId, body);
+    return this.fees.updatePromotion(promotionId, body, actorFromHeaders(headers));
   }
 }
