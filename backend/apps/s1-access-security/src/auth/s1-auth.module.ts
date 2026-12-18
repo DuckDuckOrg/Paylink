@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@paylink/platform';
 import { AuthModule } from '@thallesp/nestjs-better-auth';
@@ -26,7 +27,7 @@ const authModule = AuthModule.forRootAsync({
       secret: config.get<string>('betterAuthSecret'),
       baseURL: config.get<string>('betterAuthUrl'),
       // The API contract declares actor and session ids as UUIDs.
-      advanced: { database: { generateId: 'uuid' } },
+      advanced: { database: { generateId: () => randomUUID() } },
       // The public contract's /auth/* routes are our controllers. Better
       // Auth's own handler lives beside them; once the stubs are real they
       // call auth.api, and the wrapper's controllers stay disabled.
