@@ -1,12 +1,33 @@
-import { NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+  UnauthorizedException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import type { Biller, BillerService, ServiceInputField } from '@prisma/client';
 import { BillerCatalogService } from '../../apps/s5-biller-integration/src/biller-catalog/biller-catalog.service';
+import { BillerValidator } from '../../apps/s5-biller-integration/src/biller-catalog/biller-validator.service';
+import type {
+  AuditEntryCommand,
+  BillerWriteResult,
+  BillerView,
+  CreateBillerCommand,
+  IdempotencyClaimCommand,
+  UpdateBillerCommand,
+} from '../../apps/s5-biller-integration/src/biller-catalog/domain/biller-catalog-command';
 import {
   BillerRepository,
   type BillerWithCatalog,
 } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller.repository';
+import { BillerCatalogWriter } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller-catalog-writer.repository';
 import { BillerServiceRepository } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller-service.repository';
 import { ServiceInputFieldRepository } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/service-input-field.repository';
+
+const ACTOR = {
+  actorId: '33333333-3333-4333-8333-333333333333',
+  actorType: 'STAFF',
+};
 
 const BILLER_A: Biller = {
   billerId: '11111111-1111-4111-8111-111111111111',
@@ -53,6 +74,60 @@ const FIELD_1: ServiceInputField = {
   required: true,
   validationRegex: '^[0-9]+$',
   displayOrder: 1,
+};
+
+const VIEW: BillerView = {
+  billerId: BILLER_A.billerId,
+  code: BILLER_A.code,
+  name: BILLER_A.name,
+  protocol: 'REST_JSON',
+  adapterKey: BILLER_A.adapterKey,
+  enabled: true,
+  timeoutMs: BILLER_A.timeoutMs,
+  settlementCycle: 'REAL_TIME',
+  services: [
+    {
+      serviceId: SERVICE_A.serviceId,
+      code: SERVICE_A.code,
+      name: SERVICE_A.name,
+      enabled: true,
+      fields: [FIELD_1, FIELD_2].map((field) => ({
+        fieldId: field.fieldId,
+        fieldName: field.fieldName,
+        dataType: field.dataType,
+        required: field.required,
+        validationRegex: field.validationRegex,
+        displayOrder: field.displayOrder,
+      })),
+    },
+  ],
+  createdAt: BILLER_A.createdAt.toISOString(),
+  updatedAt: BILLER_A.updatedAt.toISOString(),
+};
+
+const CREATE_REQUEST = {
+  code: 'GASCO',
+  name: 'GasCo',
+  protocol: 'REST_JSON' as const,
+  adapterKey: 'gasco',
+  timeoutMs: 5000,
+  settlementCycle: 'REAL_TIME' as const,
+  services: [
+    {
+      code: 'GAS',
+      name: 'Gas bill',
+      enabled: true,
+      fields: [
+        {
+          fieldName: 'meterNumber',
+          dataType: 'STRING' as const,
+          required: true,
+          validationRegex: '^GAS-[0-9]{5}$',
+          displayOrder: 1,
+        },
+      ],
+    },
+  ],
 };
 
 class FakeBillerRepo extends BillerRepository {
@@ -141,18 +216,66 @@ class FakeFieldRepo extends ServiceInputFieldRepository {
   }
 }
 
+class FakeWriter extends BillerCatalogWriter {
+  created: Array<{
+    command: CreateBillerCommand;
+    audit: AuditEntryCommand;
+    idempotency?: IdempotencyClaimCommand;
+  }> = [];
+  updated: Array<{
+    billerId: string;
+    command: UpdateBillerCommand;
+    audit: AuditEntryCommand;
+  }> = [];
+  disabled: Array<{ billerId: string; audit: AuditEntryCommand }> = [];
+  createResult: () => Promise<BillerWriteResult> = async () => ({
+    biller: VIEW,
+    replayed: false,
+  });
+  updateResult: () => Promise<BillerView | null> = async () => VIEW;
+  disableResult: () => Promise<BillerView | null> = async () => ({ ...VIEW, enabled: false });
+
+  async create(input: {
+    command: CreateBillerCommand;
+    audit: AuditEntryCommand;
+    idempotency?: IdempotencyClaimCommand;
+  }): Promise<BillerWriteResult> {
+    this.created.push(input);
+    return this.createResult();
+  }
+
+  async update(input: {
+    billerId: string;
+    command: UpdateBillerCommand;
+    audit: AuditEntryCommand;
+  }): Promise<BillerView | null> {
+    this.updated.push(input);
+    return this.updateResult();
+  }
+
+  async disable(input: { billerId: string; audit: AuditEntryCommand }): Promise<BillerView | null> {
+    this.disabled.push(input);
+    return this.disableResult();
+  }
+}
+
 function build() {
-  return new BillerCatalogService(
-    new FakeBillerRepo(),
+  const repository = new FakeBillerRepo();
+  const writer = new FakeWriter();
+  const service = new BillerCatalogService(
+    repository,
     new FakeBillerServiceRepo(),
     new FakeFieldRepo(),
+    writer,
+    new BillerValidator(),
   );
+  return { service, repository, writer };
 }
 
 describe('S5-CATALOG-01 - listBillers', () => {
   it('S5-CATALOG-01 - list billers returns active only by default', async () => {
-    const svc = build();
-    const res = await svc.listBillers({ limit: 25 });
+    const { service } = build();
+    const res = await service.listBillers({ limit: 25 });
     expect(res.items).toHaveLength(1);
     expect(res.items[0]).toMatchObject({
       billerId: BILLER_A.billerId,
@@ -164,17 +287,17 @@ describe('S5-CATALOG-01 - listBillers', () => {
   });
 
   it('S5-CATALOG-01 - includeDisabled returns disabled billers', async () => {
-    const svc = build();
-    const res = await svc.listBillers({ includeDisabled: true, limit: 25 });
+    const { service } = build();
+    const res = await service.listBillers({ includeDisabled: true, limit: 25 });
     expect(res.items.map((b: any) => b.billerId)).toEqual([BILLER_A.billerId, BILLER_B.billerId]);
   });
 
   it('S5-CATALOG-01 - paginates with cursor and limit', async () => {
-    const svc = build();
-    const first = await svc.listBillers({ includeDisabled: true, limit: 1 });
+    const { service } = build();
+    const first = await service.listBillers({ includeDisabled: true, limit: 1 });
     expect(first.items).toHaveLength(1);
     expect(first.nextCursor).toBe(BILLER_A.billerId);
-    const second = await svc.listBillers({
+    const second = await service.listBillers({
       includeDisabled: true,
       limit: 1,
       cursor: first.nextCursor as string,
@@ -187,8 +310,8 @@ describe('S5-CATALOG-01 - listBillers', () => {
 
 describe('S5-CATALOG-02 - getServiceFields', () => {
   it('S5-CATALOG-02 - returns ordered service fields', async () => {
-    const svc = build();
-    const res = await svc.getServiceFields(BILLER_A.billerId, SERVICE_A.serviceId);
+    const { service } = build();
+    const res = await service.getServiceFields(BILLER_A.billerId, SERVICE_A.serviceId);
     expect(res.items.map((f: any) => f.fieldName)).toEqual(['meterNumber', 'amount']);
     expect(res.items[0]).toMatchObject({
       fieldId: FIELD_1.fieldId,
@@ -198,16 +321,217 @@ describe('S5-CATALOG-02 - getServiceFields', () => {
   });
 
   it('S5-CATALOG-02 - unknown biller returns 404 problem+json', async () => {
-    const svc = build();
+    const { service } = build();
     await expect(
-      svc.getServiceFields('99999999-9999-4999-8999-999999999999', SERVICE_A.serviceId),
+      service.getServiceFields('99999999-9999-4999-8999-999999999999', SERVICE_A.serviceId),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('S5-CATALOG-02 - unknown service returns 404 problem+json', async () => {
-    const svc = build();
+    const { service } = build();
     await expect(
-      svc.getServiceFields(BILLER_A.billerId, '99999999-9999-4999-8999-999999999999'),
+      service.getServiceFields(BILLER_A.billerId, '99999999-9999-4999-8999-999999999999'),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('S5-CATALOG-03 - createBiller', () => {
+  it('S5-CATALOG-03 - creates the biller tree and returns the public view', async () => {
+    const { service, writer } = build();
+
+    await expect(service.createBiller(CREATE_REQUEST, ACTOR)).resolves.toEqual(VIEW);
+
+    expect(writer.created).toHaveLength(1);
+    expect(writer.created[0]!.command).toMatchObject({
+      code: 'GASCO',
+      services: [{ code: 'GAS', fields: [{ fieldName: 'meterNumber', displayOrder: 1 }] }],
+    });
+    expect(writer.created[0]!.audit).toMatchObject({
+      actorId: ACTOR.actorId,
+      actorType: 'STAFF',
+      action: 'ADMIN_CREATE_BILLER',
+      entityType: 'biller',
+    });
+    expect(writer.created[0]!.idempotency).toBeUndefined();
+  });
+
+  it('S5-CATALOG-03 - rejects a request without verified actor context', async () => {
+    const { service, writer } = build();
+
+    await expect(service.createBiller(CREATE_REQUEST)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(writer.created).toHaveLength(0);
+  });
+
+  it('S5-CATALOG-03 - duplicate field names are a 422', async () => {
+    const { service, writer } = build();
+    const request = {
+      ...CREATE_REQUEST,
+      services: [
+        {
+          ...CREATE_REQUEST.services[0]!,
+          fields: [
+            CREATE_REQUEST.services[0]!.fields[0]!,
+            { ...CREATE_REQUEST.services[0]!.fields[0]!, displayOrder: 2 },
+          ],
+        },
+      ],
+    };
+
+    await expect(service.createBiller(request, ACTOR)).rejects.toBeInstanceOf(
+      UnprocessableEntityException,
+    );
+    expect(writer.created).toHaveLength(0);
+  });
+
+  it('S5-CATALOG-03 - an invalid validationRegex is a 422', async () => {
+    const { service, writer } = build();
+    const request = {
+      ...CREATE_REQUEST,
+      services: [
+        {
+          ...CREATE_REQUEST.services[0]!,
+          fields: [{ ...CREATE_REQUEST.services[0]!.fields[0]!, validationRegex: '([' }],
+        },
+      ],
+    };
+
+    await expect(service.createBiller(request, ACTOR)).rejects.toBeInstanceOf(
+      UnprocessableEntityException,
+    );
+    expect(writer.created).toHaveLength(0);
+  });
+
+  it('S5-CATALOG-03 - a duplicate biller code surfaces as 409', async () => {
+    const { service, writer } = build();
+    writer.createResult = async () => {
+      throw new ConflictException({ code: 'DUPLICATE_RESOURCE', message: 'duplicate' });
+    };
+
+    await expect(service.createBiller(CREATE_REQUEST, ACTOR)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+  });
+
+  it('S5-CATALOG-03 - an Idempotency-Key becomes a scoped claim bound to the payload hash', async () => {
+    const { service, writer } = build();
+
+    await service.createBiller(CREATE_REQUEST, ACTOR, 'key-12345678');
+
+    const claim = writer.created[0]!.idempotency;
+    expect(claim).toMatchObject({
+      actorType: 'STAFF',
+      actorId: ACTOR.actorId,
+      endpoint: 'POST /admin/billers',
+      idempotencyKey: 'key-12345678',
+    });
+    expect(claim?.payloadHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(claim?.retentionUntil.getFullYear()).toBe(new Date().getFullYear() + 7);
+  });
+
+  it('S5-CATALOG-03 - a reused key with another payload is a 409', async () => {
+    const { service, writer } = build();
+    writer.createResult = async () => {
+      throw new ConflictException({
+        code: 'IDEMPOTENCY_KEY_REUSED',
+        message: 'different payload',
+      });
+    };
+
+    await expect(service.createBiller(CREATE_REQUEST, ACTOR, 'key-12345678')).rejects.toMatchObject(
+      { response: { code: 'IDEMPOTENCY_KEY_REUSED' } },
+    );
+  });
+
+  it('S5-CATALOG-03 - a replay returns the stored response', async () => {
+    const { service, writer } = build();
+    writer.createResult = async () => ({ biller: VIEW, replayed: true });
+
+    await expect(service.createBiller(CREATE_REQUEST, ACTOR, 'key-12345678')).resolves.toEqual(
+      VIEW,
+    );
+  });
+});
+
+describe('S5-CATALOG-04 - updateBiller', () => {
+  it('S5-CATALOG-04 - updates metadata and writes an audit row', async () => {
+    const { service, writer } = build();
+    writer.updateResult = async () => ({ ...VIEW, name: 'GasCo 2', timeoutMs: 9000 });
+
+    const result = await service.updateBiller(
+      BILLER_A.billerId,
+      { name: 'GasCo 2', timeoutMs: 9000 },
+      ACTOR,
+    );
+
+    expect(result).toMatchObject({ name: 'GasCo 2', timeoutMs: 9000 });
+    expect(writer.updated[0]).toMatchObject({
+      billerId: BILLER_A.billerId,
+      command: { name: 'GasCo 2', timeoutMs: 9000 },
+      audit: { action: 'ADMIN_UPDATE_BILLER' },
+    });
+  });
+
+  it('S5-CATALOG-04 - an unknown biller is a 404', async () => {
+    const { service, repository, writer } = build();
+    repository.rows = [];
+
+    await expect(
+      service.updateBiller(BILLER_A.billerId, { name: 'New name' }, ACTOR),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(writer.updated).toHaveLength(0);
+  });
+
+  it('S5-CATALOG-04 - an empty patch is a 400', async () => {
+    const { service } = build();
+
+    await expect(service.updateBiller(BILLER_A.billerId, {}, ACTOR)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+
+  it('S5-CATALOG-04 - a vanished biller between read and write is a 404', async () => {
+    const { service, writer } = build();
+    writer.updateResult = async () => null;
+
+    await expect(
+      service.updateBiller(BILLER_A.billerId, { enabled: false }, ACTOR),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('S5-CATALOG-05 - disableBiller', () => {
+  it('S5-CATALOG-05 - disables the biller and audits the change', async () => {
+    const { service, writer } = build();
+
+    const result = await service.disableBiller(BILLER_A.billerId, ACTOR);
+
+    expect(result).toMatchObject({ billerId: BILLER_A.billerId, enabled: false });
+    expect(writer.disabled[0]).toMatchObject({
+      billerId: BILLER_A.billerId,
+      audit: { action: 'ADMIN_DISABLE_BILLER', entityType: 'biller' },
+    });
+  });
+
+  it('S5-CATALOG-05 - disabling twice is idempotent', async () => {
+    const { service, writer } = build();
+
+    const first = await service.disableBiller(BILLER_A.billerId, ACTOR);
+    const second = await service.disableBiller(BILLER_A.billerId, ACTOR);
+
+    expect(first).toMatchObject({ enabled: false });
+    expect(second).toMatchObject({ enabled: false });
+    expect(writer.disabled).toHaveLength(2);
+  });
+
+  it('S5-CATALOG-05 - an unknown biller is a 404', async () => {
+    const { service, repository, writer } = build();
+    repository.rows = [];
+
+    await expect(service.disableBiller(BILLER_A.billerId, ACTOR)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(writer.disabled).toHaveLength(0);
   });
 });

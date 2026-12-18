@@ -17,6 +17,7 @@ import type { ActorContext } from '../../apps/s4-fraud-risk/src/fraud-checks/por
 import type { CreateLimitRuleRequestDto } from '../../apps/s4-fraud-risk/src/fraud-checks/dto/limit-rules.dto';
 import { PrismaService as S5Prisma } from '../../apps/s5-biller-integration/src/database/prisma.service';
 import { PrismaBillerRepository } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller.repository';
+import { PrismaBillerCatalogWriter } from '../../apps/s5-biller-integration/src/biller-catalog/repositories/biller-catalog-writer.repository';
 import { PrismaService as S6Prisma } from '../../apps/s6-notification/src/database/prisma.service';
 import { PrismaNotificationTaskRepository } from '../../apps/s6-notification/src/notifications/repositories/notification-task.repository';
 import { PrismaService as S7Prisma } from '../../apps/s7-reconciliation/src/database/prisma.service';
@@ -1071,6 +1072,315 @@ describeDb('repository diagram ports on Postgres', () => {
       await prisma.serviceInputField.deleteMany({ where: { service: { biller: { code } } } });
       await prisma.billerService.deleteMany({ where: { biller: { code } } });
       await prisma.biller.deleteMany({ where: { code } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S5-CATALOG-03 - writer commits biller tree, audit and idempotency together', async () => {
+    const prisma = new S5Prisma(config);
+    const writer = new PrismaBillerCatalogWriter(prisma);
+    const code = `ADM${unique()}`.slice(0, 32).toUpperCase();
+    const actorId = randomUUID();
+    const idempotencyKey = `idem-${unique()}`.slice(0, 120);
+    const occurredAt = now();
+    const retentionUntil = new Date(occurredAt);
+    retentionUntil.setFullYear(retentionUntil.getFullYear() + 7);
+
+    const input = {
+      command: {
+        code,
+        name: 'Admin Biller',
+        protocol: 'REST_JSON' as const,
+        adapterKey: 'admin',
+        timeoutMs: 5_000,
+        settlementCycle: 'REAL_TIME' as const,
+        services: [
+          {
+            code: 'SVC',
+            name: 'Svc',
+            enabled: true,
+            fields: [
+              {
+                fieldName: 'meter',
+                dataType: 'STRING' as const,
+                required: true,
+                validationRegex: '^[0-9]+$',
+                displayOrder: 1,
+              },
+            ],
+          },
+        ],
+      },
+      audit: {
+        actorType: 'STAFF' as const,
+        actorId,
+        actorLabel: 'STAFF:test',
+        action: 'ADMIN_CREATE_BILLER',
+        entityType: 'biller',
+        occurredAt,
+        retentionUntil,
+      },
+      idempotency: {
+        actorType: 'STAFF' as const,
+        actorId,
+        endpoint: 'POST /admin/billers',
+        idempotencyKey,
+        payloadHash: 'a'.repeat(64),
+        startedAt: occurredAt,
+        retentionUntil,
+      },
+    };
+
+    try {
+      const result = await writer.create(input);
+      expect(result.replayed).toBe(false);
+      expect(result.biller).toMatchObject({ code, enabled: true });
+      expect(result.biller.services[0]?.fields.map((field) => field.fieldName)).toEqual(['meter']);
+
+      await expect(
+        prisma.auditRecord.count({ where: { actorId, action: 'ADMIN_CREATE_BILLER' } }),
+      ).resolves.toBe(1);
+      await expect(
+        prisma.idempotencyRecord.findUnique({
+          where: {
+            actorType_actorId_endpoint_idempotencyKey: {
+              actorType: 'STAFF',
+              actorId,
+              endpoint: 'POST /admin/billers',
+              idempotencyKey,
+            },
+          },
+        }),
+      ).resolves.toMatchObject({ status: 'COMPLETED', responseStatus: 201 });
+
+      const replay = await writer.create(input);
+      expect(replay.replayed).toBe(true);
+      expect(replay.biller.billerId).toBe(result.biller.billerId);
+
+      const disableAudit = { ...input.audit, action: 'ADMIN_DISABLE_BILLER' };
+      const disabled = await writer.disable({
+        billerId: result.biller.billerId,
+        audit: disableAudit,
+      });
+      expect(disabled?.enabled).toBe(false);
+      const again = await writer.disable({
+        billerId: result.biller.billerId,
+        audit: disableAudit,
+      });
+      expect(again?.enabled).toBe(false);
+
+      await expect(
+        prisma.auditRecord.count({ where: { actorId, action: 'ADMIN_DISABLE_BILLER' } }),
+      ).resolves.toBe(1);
+      await expect(
+        prisma.biller.findUnique({ where: { billerId: result.biller.billerId } }),
+      ).resolves.toMatchObject({ enabled: false });
+    } finally {
+      await prisma.auditRecord.deleteMany({ where: { actorId } });
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId } });
+      await prisma.serviceInputField.deleteMany({ where: { service: { biller: { code } } } });
+      await prisma.billerService.deleteMany({ where: { biller: { code } } });
+      await prisma.biller.deleteMany({ where: { code } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S5-CATALOG-03 - a duplicate biller code rolls back the whole create', async () => {
+    const prisma = new S5Prisma(config);
+    const writer = new PrismaBillerCatalogWriter(prisma);
+    const code = `DUP${unique()}`.slice(0, 32).toUpperCase();
+    const actorId = randomUUID();
+    const secondActor = randomUUID();
+    const occurredAt = now();
+    const retentionUntil = new Date(occurredAt);
+    retentionUntil.setFullYear(retentionUntil.getFullYear() + 7);
+    const baseAudit = {
+      actorType: 'STAFF' as const,
+      actorLabel: 'STAFF:test',
+      action: 'ADMIN_CREATE_BILLER',
+      entityType: 'biller',
+      occurredAt,
+      retentionUntil,
+    };
+    const command = {
+      code,
+      name: 'Duplicate Biller',
+      protocol: 'REST_JSON' as const,
+      adapterKey: 'dup',
+      timeoutMs: 5_000,
+      settlementCycle: 'REAL_TIME' as const,
+      services: [
+        {
+          code: 'SVC',
+          name: 'Svc',
+          enabled: true,
+          fields: [
+            {
+              fieldName: 'meter',
+              dataType: 'STRING' as const,
+              required: true,
+              displayOrder: 1,
+            },
+          ],
+        },
+      ],
+    };
+
+    try {
+      await writer.create({
+        command,
+        audit: { ...baseAudit, actorId },
+        idempotency: {
+          actorType: 'STAFF',
+          actorId,
+          endpoint: 'POST /admin/billers',
+          idempotencyKey: `first-${unique()}`.slice(0, 120),
+          payloadHash: 'b'.repeat(64),
+          startedAt: occurredAt,
+          retentionUntil,
+        },
+      });
+
+      const secondKey = `second-${unique()}`.slice(0, 120);
+      await expect(
+        writer.create({
+          command,
+          audit: { ...baseAudit, actorId: secondActor },
+          idempotency: {
+            actorType: 'STAFF',
+            actorId: secondActor,
+            endpoint: 'POST /admin/billers',
+            idempotencyKey: secondKey,
+            payloadHash: 'c'.repeat(64),
+            startedAt: occurredAt,
+            retentionUntil,
+          },
+        }),
+      ).rejects.toMatchObject({ response: { code: 'DUPLICATE_RESOURCE' } });
+
+      await expect(prisma.biller.count({ where: { code } })).resolves.toBe(1);
+      await expect(prisma.auditRecord.count({ where: { actorId: secondActor } })).resolves.toBe(0);
+      await expect(
+        prisma.idempotencyRecord.count({ where: { idempotencyKey: secondKey } }),
+      ).resolves.toBe(0);
+    } finally {
+      await prisma.auditRecord.deleteMany({ where: { actorId: { in: [actorId, secondActor] } } });
+      await prisma.idempotencyRecord.deleteMany({
+        where: { actorId: { in: [actorId, secondActor] } },
+      });
+      await prisma.serviceInputField.deleteMany({ where: { service: { biller: { code } } } });
+      await prisma.billerService.deleteMany({ where: { biller: { code } } });
+      await prisma.biller.deleteMany({ where: { code } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S5-CATALOG-04 - writer updates biller metadata and writes audit', async () => {
+    const prisma = new S5Prisma(config);
+    const writer = new PrismaBillerCatalogWriter(prisma);
+    const code = `UPD${unique()}`.slice(0, 32).toUpperCase();
+    const actorId = randomUUID();
+    const occurredAt = now();
+    const retentionUntil = new Date(occurredAt);
+    retentionUntil.setFullYear(retentionUntil.getFullYear() + 7);
+
+    const createInput = {
+      command: {
+        code,
+        name: 'Original Name',
+        protocol: 'REST_JSON' as const,
+        adapterKey: 'upd',
+        timeoutMs: 5_000,
+        settlementCycle: 'REAL_TIME' as const,
+        services: [
+          {
+            code: 'SVC',
+            name: 'Svc',
+            enabled: true,
+            fields: [
+              {
+                fieldName: 'meter',
+                dataType: 'STRING' as const,
+                required: true,
+                displayOrder: 1,
+              },
+            ],
+          },
+        ],
+      },
+      audit: {
+        actorType: 'STAFF' as const,
+        actorId,
+        actorLabel: 'STAFF:test',
+        action: 'ADMIN_CREATE_BILLER',
+        entityType: 'biller',
+        occurredAt,
+        retentionUntil,
+      },
+    };
+
+    try {
+      const created = await writer.create(createInput);
+      expect(created.biller.name).toBe('Original Name');
+
+      const updateAudit = {
+        actorType: 'STAFF' as const,
+        actorId,
+        actorLabel: 'STAFF:test',
+        action: 'ADMIN_UPDATE_BILLER',
+        entityType: 'biller',
+        occurredAt: new Date(),
+        retentionUntil,
+      };
+      const updated = await writer.update({
+        billerId: created.biller.billerId,
+        command: { name: 'Updated Name', timeoutMs: 8000 },
+        audit: updateAudit,
+      });
+      expect(updated?.name).toBe('Updated Name');
+      expect(updated?.timeoutMs).toBe(8000);
+
+      await expect(
+        prisma.auditRecord.count({ where: { actorId, action: 'ADMIN_UPDATE_BILLER' } }),
+      ).resolves.toBe(1);
+    } finally {
+      await prisma.auditRecord.deleteMany({ where: { actorId } });
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId } });
+      await prisma.serviceInputField.deleteMany({ where: { service: { biller: { code } } } });
+      await prisma.billerService.deleteMany({ where: { biller: { code } } });
+      await prisma.biller.deleteMany({ where: { code } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('S5-CATALOG-04 - writer update returns null for unknown biller and writes no audit', async () => {
+    const prisma = new S5Prisma(config);
+    const writer = new PrismaBillerCatalogWriter(prisma);
+    const actorId = randomUUID();
+    const occurredAt = now();
+    const retentionUntil = new Date(occurredAt);
+    retentionUntil.setFullYear(retentionUntil.getFullYear() + 7);
+    const updateAudit = {
+      actorType: 'STAFF' as const,
+      actorId,
+      actorLabel: 'STAFF:test',
+      action: 'ADMIN_UPDATE_BILLER',
+      entityType: 'biller',
+      occurredAt,
+      retentionUntil,
+    };
+
+    try {
+      const updated = await writer.update({
+        billerId: '11111111-1111-4111-8111-111111111111',
+        command: { name: 'Updated Name' },
+        audit: updateAudit,
+      });
+      expect(updated).toBeNull();
+      await expect(
+        prisma.auditRecord.count({ where: { actorId, action: 'ADMIN_UPDATE_BILLER' } }),
+      ).resolves.toBe(0);
+    } finally {
       await prisma.$disconnect();
     }
   });

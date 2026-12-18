@@ -4,11 +4,15 @@ import {
   ForbiddenException,
   Get,
   Headers,
+  HttpCode,
+  HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
 } from '@nestjs/common';
+import type { ActorContext } from './biller-catalog.service';
 import { BillerCatalogService } from './biller-catalog.service';
 import { BillersQueryDto, CreateBillerRequestDto, UpdateBillerRequestDto } from './dto/billers.dto';
 
@@ -40,27 +44,43 @@ export class BillerCatalogController {
 
   @Get('billers/:billerId/services/:serviceId/fields')
   getServiceFields(
-    @Param('billerId') billerId: string,
-    @Param('serviceId') serviceId: string,
+    @Param('billerId', new ParseUUIDPipe()) billerId: string,
+    @Param('serviceId', new ParseUUIDPipe()) serviceId: string,
   ): Promise<unknown> {
     return this.catalog.getServiceFields(billerId, serviceId);
   }
 
   @Post('admin/billers')
-  createBiller(@Body() body: CreateBillerRequestDto): Promise<unknown> {
-    return this.catalog.createBiller(body);
+  createBiller(
+    @Body() body: CreateBillerRequestDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+    @Headers('x-actor-id') actorId?: string,
+    @Headers('x-actor-type') actorType?: string,
+  ): Promise<unknown> {
+    return this.catalog.createBiller(body, this.actor(actorId, actorType), idempotencyKey);
   }
 
   @Patch('admin/billers/:billerId')
   updateBiller(
-    @Param('billerId') billerId: string,
+    @Param('billerId', new ParseUUIDPipe()) billerId: string,
     @Body() body: UpdateBillerRequestDto,
+    @Headers('x-actor-id') actorId?: string,
+    @Headers('x-actor-type') actorType?: string,
   ): Promise<unknown> {
-    return this.catalog.updateBiller(billerId, body);
+    return this.catalog.updateBiller(billerId, body, this.actor(actorId, actorType));
   }
 
   @Post('admin/billers/:billerId/disable')
-  disableBiller(@Param('billerId') billerId: string): Promise<unknown> {
-    return this.catalog.disableBiller(billerId);
+  @HttpCode(HttpStatus.OK)
+  disableBiller(
+    @Param('billerId', new ParseUUIDPipe()) billerId: string,
+    @Headers('x-actor-id') actorId?: string,
+    @Headers('x-actor-type') actorType?: string,
+  ): Promise<unknown> {
+    return this.catalog.disableBiller(billerId, this.actor(actorId, actorType));
+  }
+
+  private actor(actorId?: string, actorType?: string): ActorContext {
+    return { actorId, actorType };
   }
 }
