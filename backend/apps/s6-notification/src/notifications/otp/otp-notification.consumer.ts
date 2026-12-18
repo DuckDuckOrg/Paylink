@@ -102,6 +102,7 @@ export class OtpNotificationConsumer implements OnApplicationBootstrap {
     try {
       const result = await this.gateway.sendOtp({
         recipientRef: event.actorId,
+        recipientAddress: event.recipientAddress,
         channel: event.channel,
         code: event.otp,
         message: renderOtpMessage(event.otp, expiresAt),

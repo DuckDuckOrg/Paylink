@@ -14,6 +14,8 @@ export interface OtpRequestedEventV1 {
   channel: 'SMS' | 'PUSH';
   otp: string;
   expiresAt: string;
+  /** Optional email (or other address) supplied by S1 at issue time. */
+  recipientAddress?: string;
 }
 
 export type OtpEventParseResult =
@@ -58,6 +60,12 @@ export function parseOtpRequestedEvent(value: unknown): OtpEventParseResult {
   if (typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt))) {
     return { ok: false, reason: 'invalid_expires_at' };
   }
+  if (
+    value.recipientAddress !== undefined &&
+    (typeof value.recipientAddress !== 'string' || value.recipientAddress.trim() === '')
+  ) {
+    return { ok: false, reason: 'invalid_recipient_address' };
+  }
 
   return {
     ok: true,
@@ -73,6 +81,9 @@ export function parseOtpRequestedEvent(value: unknown): OtpEventParseResult {
       channel: value.channel as 'SMS' | 'PUSH',
       otp: value.otp as string,
       expiresAt: value.expiresAt as string,
+      ...(typeof value.recipientAddress === 'string'
+        ? { recipientAddress: value.recipientAddress.trim() }
+        : {}),
     },
   };
 }

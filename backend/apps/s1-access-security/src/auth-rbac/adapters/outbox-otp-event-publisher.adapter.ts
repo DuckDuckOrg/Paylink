@@ -47,6 +47,7 @@ export class OutboxOtpEventPublisher extends OtpEventPublisher {
           channel: event.channel,
           otp: event.otp,
           expiresAt: event.expiresAt.toISOString(),
+          ...(event.recipientAddress ? { recipientAddress: event.recipientAddress } : {}),
         },
         occurredAt: new Date(),
       },

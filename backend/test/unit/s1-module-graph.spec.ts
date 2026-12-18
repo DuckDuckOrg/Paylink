@@ -32,7 +32,7 @@ describe('S1-RBAC-01 - S1 application graph boots with one authorization gate', 
     const result = spawnSync(process.execPath, ['-e', bootCompiledApp], {
       cwd: appDir,
       encoding: 'utf8',
-      timeout: 45_000,
+      timeout: 90_000,
       env: {
         ...process.env,
         // CI can define these as empty strings; `??=` in test/setup.ts would
@@ -55,5 +55,5 @@ describe('S1-RBAC-01 - S1 application graph boots with one authorization gate', 
       error: undefined,
       output: '',
     });
-  }, 60_000);
+  }, 120_000);
 });

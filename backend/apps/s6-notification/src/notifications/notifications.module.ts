@@ -5,7 +5,9 @@ import { DeduplicationService } from './deduplication-service.service';
 import { NotificationController } from './notification.controller';
 import { NotificationQueryService } from './notification-query-service.service';
 import { NotificationService } from './notification.service';
+import { ConsoleNotificationGateway } from './adapters/console-notification-gateway.adapter';
 import { MockNotificationGateway } from './adapters/mock-notification-gateway.adapter';
+import { SmtpNotificationGateway } from './adapters/smtp-notification-gateway.adapter';
 import { EventDedupeCache, RedisEventDedupeCache } from './ports/event-dedupe-cache.port';
 import {
   NotificationGatewayPort,
@@ -33,6 +35,28 @@ import {
   OtpNotificationRepository,
   PrismaOtpNotificationRepository,
 } from './otp/otp-notification.repository';
+
+function selectNotificationGateway(
+  mock: MockNotificationGateway,
+  consoleGateway: ConsoleNotificationGateway,
+  smtp: SmtpNotificationGateway,
+): NotificationGatewayPort {
+  const mode = (process.env.NOTIFICATION_DELIVERY ?? '').trim().toLowerCase();
+  if (mode === 'smtp') {
+    return smtp;
+  }
+  if (mode === 'console') {
+    return consoleGateway;
+  }
+  if (mode === 'mock') {
+    return mock;
+  }
+  // Production fails closed unless an explicit delivery mode is configured.
+  if (process.env.NODE_ENV === 'production') {
+    return new UnconfiguredNotificationGateway();
+  }
+  return consoleGateway;
+}
 
 @Module({
   imports: [MessagingModule],
@@ -63,11 +87,12 @@ import {
     DeduplicationService,
     {
       provide: NotificationGatewayPort,
-      useFactory: (mock: MockNotificationGateway) =>
-        process.env.NODE_ENV === 'production' ? new UnconfiguredNotificationGateway() : mock,
-      inject: [MockNotificationGateway],
+      useFactory: selectNotificationGateway,
+      inject: [MockNotificationGateway, ConsoleNotificationGateway, SmtpNotificationGateway],
     },
     MockNotificationGateway,
+    ConsoleNotificationGateway,
+    SmtpNotificationGateway,
     TemplateRenderer,
     NotificationEventConsumer,
     NotificationDispatcherWorker,
