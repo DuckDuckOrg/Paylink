@@ -18,7 +18,10 @@ export interface HoldOutcome {
 
 class HoldRefusedError extends Error {}
 export class SettleRefusedError extends Error {
-  constructor(message = 'S2 refused settlement') { super(message); this.name = 'SettleRefusedError'; }
+  constructor(message = 'S2 refused settlement') {
+    super(message);
+    this.name = 'SettleRefusedError';
+  }
 }
 
 /**
