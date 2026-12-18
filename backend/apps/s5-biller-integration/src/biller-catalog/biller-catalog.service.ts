@@ -2,11 +2,13 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { ActorType, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { BillerValidator } from './biller-validator.service';
+import { BillerCatalogCache } from './biller-catalog-cache.service';
 import type {
   AuditEntryCommand,
   CreateBillerCommand,
@@ -48,7 +50,21 @@ export class BillerCatalogService {
     protected readonly fieldRepository: ServiceInputFieldRepository,
     protected readonly writer: BillerCatalogWriter,
     protected readonly validator: BillerValidator,
+    @Optional() protected readonly cache?: BillerCatalogCache,
   ) {}
+
+  private async findBiller(billerId: string) {
+    const key = `biller:${billerId}`;
+    const cached = this.cache?.get(key);
+    if (cached) {
+      return cached;
+    }
+    const biller = await this.repository.findById(billerId);
+    if (biller) {
+      this.cache?.set(key, biller);
+    }
+    return biller;
+  }
 
   async listBillers(query: BillersQueryDto) {
     const limit = query.limit ?? 25;
@@ -62,7 +78,7 @@ export class BillerCatalogService {
   }
 
   async getServiceFields(billerId: string, serviceId: string) {
-    const biller = await this.repository.findById(billerId);
+    const biller = await this.findBiller(billerId);
     if (!biller) {
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'Biller not found.' });
     }
@@ -118,6 +134,7 @@ export class BillerCatalogService {
     if (!updated) {
       throw this.notFound();
     }
+    this.cache?.invalidate(`biller:${billerId}`);
     return updated;
   }
 
@@ -135,6 +152,7 @@ export class BillerCatalogService {
     if (!disabled) {
       throw this.notFound();
     }
+    this.cache?.invalidate(`biller:${billerId}`);
     return disabled;
   }
 
