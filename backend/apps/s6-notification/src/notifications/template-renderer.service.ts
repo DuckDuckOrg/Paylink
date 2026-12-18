@@ -15,7 +15,13 @@ export class TemplateRenderer {
       return `Payment ${ref} completed. Thank you.`;
     }
     if (state === 'FAILED') {
-      return `Payment ${ref} failed. Check the app for the reason.`;
+      return `Payment ${ref} failed. Open the app for the reason.`;
+    }
+    if (state === 'UNKNOWN') {
+      return `Payment ${ref} was sent to the biller. We are waiting for confirmation; the final result will follow.`;
+    }
+    if (state === 'PENDINGBATCH') {
+      return `Payment ${ref} was submitted to the biller. The final result will follow.`;
     }
     if (state === 'REFUNDED') {
       return `Payment ${ref} was refunded to your wallet.`;

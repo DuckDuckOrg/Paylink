@@ -23,6 +23,7 @@ import type { RegistrationService } from '../../apps/s2-account-ledger/src/accou
 import type { UpgradeTierService } from '../../apps/s2-account-ledger/src/account-ledger/upgrade-tier.service';
 import type { WalletService } from '../../apps/s2-account-ledger/src/account-ledger/wallet-service.service';
 import type { TopUpService } from '../../apps/s2-account-ledger/src/account-ledger/top-up-service.service';
+import type { CustomerService } from '../../apps/s2-account-ledger/src/account-ledger/customer-service.service';
 
 const TX = {} as Prisma.TransactionClient;
 
@@ -145,6 +146,7 @@ function build() {
     {} as WalletService,
     {} as TopUpService,
     new AccountBlockService(blocks),
+    {} as CustomerService,
     idempotency,
     new SerialUnitOfWork(),
   );

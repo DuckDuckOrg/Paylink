@@ -96,7 +96,7 @@ describe('S2 domain services', () => {
 
   it('delegates customer tier upgrades to the upgrade service', async () => {
     const upgrades = { upgrade: jest.fn(async () => ({ verificationTier: 'VERIFIED' })) };
-    const service = new CustomerService(upgrades as never);
+    const service = new CustomerService(upgrades as never, {} as never);
 
     await expect(service.upgradeTier('c-1', 'doc', 'staff-1')).resolves.toEqual({
       verificationTier: 'VERIFIED',

@@ -2,14 +2,27 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, buildQuery, idempotencyKey } from '../api';
 import {
   LEDGER_TRANSACTION_TYPES,
+  type CustomerSummary,
   type LedgerTransactionType,
   type PageResponse,
   type Principal,
   type TopUpView,
   type WalletBalance,
+  type WalletSummary,
   type WalletTransaction,
 } from '../types';
-import { Badge, JsonDetails, StatusAlert, formatTime, useApiAction } from './Ui';
+import {
+  Badge,
+  CopyValue,
+  EntityPicker,
+  FieldHint,
+  JsonDetails,
+  MoneyInput,
+  StatusAlert,
+  formatTime,
+  useApiAction,
+  type PickerOption,
+} from './Ui';
 
 export function WalletSection({ principal }: { principal: Principal }) {
   const isAgent = principal.actorType === 'AGENT';
@@ -32,9 +45,42 @@ export function WalletSection({ principal }: { principal: Principal }) {
   // Agent cash top-up (Agent -> Customer wallet)
   const [targetWalletId, setTargetWalletId] = useState('');
   const [targetCustomerId, setTargetCustomerId] = useState('');
+  const [customerOptions, setCustomerOptions] = useState<PickerOption[]>([]);
+  const [walletOptions, setWalletOptions] = useState<PickerOption[]>([]);
   const [cashAmount, setCashAmount] = useState('250.00');
 
   const { data, error, success, loading, run } = useApiAction();
+
+  const searchCustomers = useCallback(async (q: string) => {
+    const page = await api<PageResponse<CustomerSummary>>(
+      `/customers${buildQuery({ q, limit: 20 })}`,
+    );
+    setCustomerOptions(
+      page.items.map((customer) => ({
+        value: customer.customerId,
+        label: `${customer.fullName} (${customer.phoneMasked})`,
+      })),
+    );
+  }, []);
+
+  const searchWallets = useCallback(
+    async () => {
+      if (!targetCustomerId) {
+        setWalletOptions([]);
+        return;
+      }
+      const page = await api<PageResponse<WalletSummary>>(
+        `/wallets${buildQuery({ customerId: targetCustomerId, limit: 50 })}`,
+      );
+      setWalletOptions(
+        page.items.map((wallet) => ({
+          value: wallet.walletId,
+          label: `${wallet.ownerLabel} - ${wallet.walletType} (${wallet.status})`,
+        })),
+      );
+    },
+    [targetCustomerId],
+  );
 
   const loadWalletAndHistory = useCallback(
     async (targetId: string, cursor?: string | null) => {
@@ -115,11 +161,11 @@ export function WalletSection({ principal }: { principal: Principal }) {
             <div className="kv-grid" style={{ marginTop: '0.75rem' }}>
               <div>
                 <span className="kv-label">{isAgent ? 'Agent ID' : 'Customer ID'}</span>
-                <code className="mono">{principal.actorId}</code>
+                <CopyValue value={principal.actorId} />
               </div>
               <div>
                 <span className="kv-label">Wallet ID</span>
-                <code className="mono">{balance.walletId}</code>
+                <CopyValue value={balance.walletId} />
               </div>
             </div>
           </>
@@ -153,13 +199,7 @@ export function WalletSection({ principal }: { principal: Principal }) {
           >
             <label>
               Amount (EGP)
-              <input
-                value={cardAmount}
-                onChange={(e) => setCardAmount(e.target.value)}
-                pattern="\d{1,12}\.\d{2}"
-                placeholder="500.00"
-                required
-              />
+              <MoneyInput value={cardAmount} onChange={setCardAmount} required />
             </label>
             <label>
               Card token
@@ -213,31 +253,36 @@ export function WalletSection({ principal }: { principal: Principal }) {
             }}
           >
             <label>
-              Customer ID (UUID)
-              <input
+              Customer
+              <EntityPicker
                 value={targetCustomerId}
-                onChange={(e) => setTargetCustomerId(e.target.value)}
-                placeholder="Customer UUID"
+                onChange={(next) => {
+                  setTargetCustomerId(next);
+                  setTargetWalletId('');
+                }}
+                options={customerOptions}
+                onSearch={searchCustomers}
+                placeholder="Search name or phone, or paste a UUID"
                 required
               />
+              <FieldHint>Search needs 3+ characters.</FieldHint>
             </label>
             <label>
-              Customer Wallet ID (UUID)
-              <input
+              Customer Wallet
+              <EntityPicker
                 value={targetWalletId}
-                onChange={(e) => setTargetWalletId(e.target.value)}
-                placeholder="Customer Wallet UUID"
+                onChange={setTargetWalletId}
+                options={walletOptions}
+                onSearch={searchWallets}
+                placeholder={targetCustomerId ? 'Pick a wallet' : 'Pick a customer first'}
                 required
+                disabled={!targetCustomerId}
               />
+              <FieldHint>Only this customer&apos;s wallets are listed.</FieldHint>
             </label>
             <label>
               Amount (EGP)
-              <input
-                value={cashAmount}
-                onChange={(e) => setCashAmount(e.target.value)}
-                pattern="\d{1,12}\.\d{2}"
-                required
-              />
+              <MoneyInput value={cashAmount} onChange={setCashAmount} required />
             </label>
             <button type="submit" className="btn-primary" disabled={loading}>
               Submit Cash Top-Up

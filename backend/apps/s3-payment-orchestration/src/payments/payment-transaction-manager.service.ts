@@ -166,7 +166,13 @@ export class PaymentTransactionManager {
           eventType: input.outboxEventType,
           aggregateType: 'Payment',
           aggregateId: updated.paymentRef,
-          payload: input.outboxPayload,
+          // The state and owner make the event usable by S6 without a second
+          // lookup; callers still supply their outcome-specific fields.
+          payload: {
+            ...input.outboxPayload,
+            state: toState,
+            ...(updated.customerId ? { customerId: updated.customerId } : {}),
+          },
           occurredAt: input.now,
         },
         transaction,

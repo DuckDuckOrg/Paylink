@@ -252,11 +252,12 @@ devenv shell runs the same single-node KRaft layout locally on
 - `paylink.audit`
 
 Every service receives `KAFKA_BROKERS` and topic settings through platform
-config. S6 runs the producer (outbox relay) and the payment-result consumer;
-both connect lazily so services boot without waiting for Kafka. Set
-`OUTBOX_RELAY_ENABLED=false` or `EVENTS_CONSUMER_ENABLED=false` to switch the
-loops off (tests do). Topic auto-creation is disabled so a missing topic fails
-loudly.
+config. S3 publishes every payment event to `paylink.payments` (S7 analytics)
+and terminal customer outcomes to `paylink.payment-results` (S6). S6 runs the
+producer (outbox relay) and the payment-result consumer; both connect lazily so
+services boot without waiting for Kafka. Set `OUTBOX_RELAY_ENABLED=false` or
+`EVENTS_CONSUMER_ENABLED=false` to switch the loops off (tests do). Topic
+auto-creation is disabled so a missing topic fails loudly.
 
 ## Compose stack
 
@@ -344,7 +345,7 @@ use the full Compose flow above.
 - S1 is the only public entry point: it owns authentication, RBAC, webhook
   intake and the path-prefix gateway to S2–S7. The downstream services expose
   the same health contract on the internal network.
-- The 44 documented operations are implemented behind the gateway; there is no
+- The 46 documented operations are implemented behind the gateway; there is no
   remaining `501` business stub. Authentication is not faked.
 
 ## Deployment target comparison

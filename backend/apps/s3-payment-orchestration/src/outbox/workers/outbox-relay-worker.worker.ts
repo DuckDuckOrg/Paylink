@@ -1,5 +1,5 @@
 import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
-import { ConfigService } from '@paylink/platform';
+import { ConfigService, isPaymentResultEvent } from '@paylink/platform';
 import { OutboxPoller } from '../outbox-poller.service';
 import { OutboxPublisher } from '../outbox-publisher.port';
 import { OutboxService } from '../outbox-service.service';
@@ -12,6 +12,7 @@ import { OutboxService } from '../outbox-service.service';
 @Injectable()
 export class OutboxRelayWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly topic: string;
+  private readonly resultTopic: string;
   private readonly enabled: boolean;
   private timer?: NodeJS.Timeout;
 
@@ -23,6 +24,7 @@ export class OutboxRelayWorker implements OnApplicationBootstrap, OnModuleDestro
   ) {
     const topics = config.get<Record<string, string>>('kafkaTopics');
     this.topic = topics?.payments ?? 'paylink.payments';
+    this.resultTopic = topics?.paymentResults ?? 'paylink.payment-results';
     this.enabled = config.get<boolean>('outboxRelayEnabled') ?? true;
   }
 
@@ -48,8 +50,7 @@ export class OutboxRelayWorker implements OnApplicationBootstrap, OnModuleDestro
 
     for (const event of events) {
       try {
-        await this.publisher.publish({
-          topic: this.topic,
+        const message = {
           key: event.aggregateId,
           value: event.payload,
           headers: {
@@ -59,7 +60,15 @@ export class OutboxRelayWorker implements OnApplicationBootstrap, OnModuleDestro
             aggregateId: event.aggregateId,
             occurredAt: event.occurredAt.toISOString(),
           },
-        });
+        };
+        // S7 analytics needs every event on `payments`; S6 needs only customer
+        // results on `payment-results`. Publish both before marking the row.
+        const topics = isPaymentResultEvent(event.eventType)
+          ? [this.topic, this.resultTopic]
+          : [this.topic];
+        for (const topic of topics) {
+          await this.publisher.publish({ topic, ...message });
+        }
         await this.outbox.markPublished(event.eventId);
         published += 1;
       } catch {

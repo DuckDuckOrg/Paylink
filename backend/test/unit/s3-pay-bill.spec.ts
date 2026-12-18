@@ -112,6 +112,13 @@ describe('S3-PAY-03 - payBill', () => {
       'payment.completed',
       'payment.analytics.recorded',
     ]);
+    expect(
+      context.s3.outbox.events.find((event) => event.eventType === 'payment.completed')!.payload,
+    ).toMatchObject({
+      paymentRef: view.paymentRef,
+      state: 'COMPLETED',
+      customerId: view.customerId,
+    });
     expect(context.quote.consumedAt).toBeInstanceOf(Date);
     const record = [...context.s3.idempotencyRows.rows.values()][0];
     expect(record).toMatchObject({

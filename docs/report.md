@@ -1,6 +1,6 @@
 # PayLink: Requirements, Architecture and Design
 
-### Phase-1 Report — Advanced Software Engineering Project
+### Phase Report — Advanced Software Engineering Project
 
 | Document field     | Detail                                                                                         |
 | ------------------ | ---------------------------------------------------------------------------------------------- |
@@ -9,14 +9,15 @@
 | Teaching assistant | TA Hager                                                                                       |
 | Submitted by       | Ali Wael (20240354), Kevin Remon (20240431), Mohamed Ayman (20240481), Yossef Ayman (20240687) |
 | Submission date    | 27 November 2026                                                                               |
-| Document status    | Phase-1 submission                                                                             |
+| Last updated       | 18 December 2026 (Phase-2 delivery results)                                                    |
+| Document status    | Phase-1 submission, updated with the Phase-2 summary                                           |
 | Repository         | `https://github.com/DuckDuckOrg/Paylink`                                                       |
 
 <!-- pagebreak -->
 
 ## Abstract
 
-PayLink is a backend service for an Egyptian mobile-wallet and bill-payment platform that serves retail customers and authorised agents. The Phase-1 engineering specification covers wallet top-ups, bill inquiry and payment across four billers, fee and promotion calculation, agent commissions, transaction limits and fraud controls. Because the service holds monetary value, financial correctness is the dominant design constraint: the architecture must prevent double charges, lost funds and negative balances while preserving a complete and replayable audit trail. This report derives 31 functional requirements and 31 user stories from five business drivers, defines 11 measurable quality-attribute scenarios, proposes a seven-subsystem architecture documented with C4 and style views, specifies a domain model and a relational schema, and presents detailed behavioural designs for the payment lifecycle, a pay-a-bill interaction and a refund interaction. It also records the implementation status: the repository delivers seven independently deployable NestJS services, a shared platform library and a verified DevOps foundation, with the payment, refund, notification and reconciliation paths implemented end to end.
+PayLink is a backend service for an Egyptian mobile-wallet and bill-payment platform serving retail customers and authorised agents. Because it holds monetary value, financial correctness is the dominant design constraint: no double charge, no lost funds, no negative balance, and a complete, replayable audit trail. This report derives the requirements from five business drivers, defines measurable quality-attribute scenarios, proposes a seven-subsystem architecture documented with C4 and style views, specifies the domain and relational models, and presents the payment, pay-a-bill and refund behaviours. It also records the implementation status: seven independently deployable NestJS services, a shared platform library and a verified DevOps foundation, with the payment, refund, notification and reconciliation paths implemented end to end. The Phase-2 update adds customer and wallet lookup operations, completes payment-result notifications on SMS and push, and records the measured test and coverage results.
 
 **Keywords:** software architecture, financial systems, double-entry ledger, idempotency, state machine, C4 model, quality attributes.
 
@@ -25,31 +26,12 @@ PayLink is a backend service for an Egyptian mobile-wallet and bill-payment plat
 ## Contents
 
 1. [Introduction](#1-introduction)
-   1. [Project team](#11-project-team)
-   2. [Deliverables index](#12-deliverables-index)
 2. [Requirements specification](#2-requirements-specification)
-   1. [Business drivers](#21-business-drivers)
-   2. [Requirement coverage](#22-requirement-coverage)
-   3. [Biller contracts](#23-biller-contracts)
-   4. [Functional requirements](#24-functional-requirements)
-   5. [Non-functional requirements](#25-non-functional-requirements)
-   6. [User stories](#26-user-stories)
 3. [Architecture](#3-architecture)
-   1. [Diagrams](#31-diagrams)
-   2. [First-level decomposition](#32-first-level-decomposition)
-   3. [Load estimation and architectural response](#33-load-estimation-and-architectural-response)
-   4. [Architectural style fit](#34-architectural-style-fit)
-   5. [Data-store selection](#35-data-store-selection)
 4. [Domain model](#4-domain-model)
 5. [Data design](#5-data-design)
 6. [Behavioural design](#6-behavioural-design)
-   1. [Use-case model](#61-use-case-model)
-   2. [Payment lifecycle](#62-payment-lifecycle)
-   3. [Sequence diagrams](#63-sequence-diagrams)
 7. [Implementation foundation](#7-implementation-foundation)
-   1. [Technology stack](#71-technology-stack)
-   2. [Implementation status](#72-implementation-status)
-   3. [Verification procedure](#73-verification-procedure)
 8. [AI-assisted workflow and design decisions](#8-ai-assisted-workflow-and-design-decisions)
 9. [Conclusion](#9-conclusion)
 10. [References](#references)
@@ -57,33 +39,9 @@ PayLink is a backend service for an Egyptian mobile-wallet and bill-payment plat
 
 <!-- pagebreak -->
 
-### List of tables
-
-1. Project team membership
-2. Deliverables index
-3. Business drivers
-4. Requirement coverage
-5. Biller contracts
-6. Functional requirements
-7. Quality-attribute scenarios
-8. User stories
-9. Diagram inventory
-10. First-level decomposition
-11. Load estimation and architectural response
-12. Architectural style fit
-13. Data-store selection
-14. Domain-model areas
-15. Logical schema areas
-16. Representative lifecycle paths
-17. Sequence diagrams
-18. Technology stack
-19. Implementation status
-
-<!-- pagebreak -->
-
 ## 1. Introduction
 
-This report documents the Phase-1 engineering specification of PayLink. It states the problem context and normative requirements, evaluates the architecture against measurable quality attributes, specifies the domain and data models, describes the behavioural design, and records the implementation foundation delivered so far. Section 2 presents the requirements, Section 3 the architecture, Sections 4 and 5 the static models, Section 6 the behavioural models, Section 7 the implementation foundation, Section 8 the AI-assisted workflow, and Section 9 concludes the report. Section numbers cited inside the requirement and user-story tables refer to `requirements.md`.
+This report documents the engineering specification of PayLink: the problem context and normative requirements, the architecture evaluated against measurable quality attributes, the domain and data models, the behavioural design, and the implementation foundation. The Phase-1 text is kept and the Phase-2 delivery summary is appended in §7.4 and §9. Section numbers cited inside requirement and user-story text refer to [`requirements.md`](requirements.md).
 
 ### 1.1 Project team
 
@@ -117,42 +75,36 @@ This report documents the Phase-1 engineering specification of PayLink. It state
 | DEV        | Docker and Compose foundation                    |
 | CI         | Path-filtered GitHub Actions workflow            |
 
-Repository: `https://github.com/DuckDuckOrg/Paylink`
-
 <!-- pagebreak -->
 
 ## 2. Requirements specification
 
-PayLink is a backend service for an Egyptian mobile-wallet and bill-payment platform serving retail customers and authorised agents. Its scope includes wallet top-ups, bill inquiry and payment across four billers, fee and promotion calculation, agent commissions, transaction limits and fraud controls. Because the service manages monetary value, financial correctness is the primary design constraint: the system must prevent double charges, loss of funds and negative balances while preserving a complete and replayable audit trail. The normative specification is [`requirements.md`](requirements.md); this section summarises its scope and traces it to the design that follows.
+PayLink serves retail customers and authorised agents: wallet top-ups, bill inquiry and payment across four billers, fees and promotions, agent commissions, limits and fraud controls. The normative specification is [`requirements.md`](requirements.md); this section summarises it and traces it to the design.
 
 ### 2.1 Business drivers
 
 **Table 3.** Business drivers and their architectural significance.
 
-| ID  | Driver                                      | Why it matters                                                                |
-| --- | ------------------------------------------- | ----------------------------------------------------------------------------- |
-| BD1 | Financial integrity & regulatory compliance | Double charges or lost funds destroy trust and trigger regulatory penalties   |
-| BD2 | Rapid biller onboarding                     | New utility companies must be integrated without risky core changes           |
-| BD3 | Peak-load resilience                        | Month-end traffic spikes must not halt the platform or cascade biller outages |
-| BD4 | Multi-channel reach (App + Agents)          | Serves both direct mobile users and cash-paying customers via agents          |
-| BD5 | Fee & commission monetisation               | Revenue depends on accurate fees, commissions and promotions                  |
-
-<!-- pagebreak -->
+| ID  | Driver                                      | Why it matters                                                              |
+| --- | ------------------------------------------- | --------------------------------------------------------------------------- |
+| BD1 | Financial integrity & regulatory compliance | Double charges or lost funds destroy trust and trigger regulatory penalties |
+| BD2 | Rapid biller onboarding                     | New utility companies must be integrated without risky core changes         |
+| BD3 | Peak-load resilience                        | Month-end spikes must not halt the platform or cascade biller outages       |
+| BD4 | Multi-channel reach (App + Agents)          | Serves both direct mobile users and cash-paying customers via agents        |
+| BD5 | Fee & commission monetisation               | Revenue depends on accurate fees, commissions and promotions                |
 
 ### 2.2 Requirement coverage
 
 **Table 4.** Requirement sets, priority distribution and authoritative source.
 
-| Set                                      | Count | Priority split                                                                                                                                                       | Source                 |
+| Set                                      | Count | Priority split / focus                                                                                                                                               | Source                 |
 | ---------------------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
 | Functional requirements (FR-1 … FR-31)   | 31    | 22 Must, 8 Should, 1 Could                                                                                                                                           | `docs/requirements.md` |
 | User stories (US-01 … US-31)             | 31    | 22 Must, 8 Should, 1 Could                                                                                                                                           | `docs/requirements.md` |
 | Quality-attribute scenarios (QA1 … QA11) | 11    | Correctness, performance, resilience, modifiability, auditability, testability, reliability, cost, security, availability, observability                             | `docs/requirements.md` |
 | Constraints (C1 … C10)                   | 10    | Ledger-only balances, strict state machine, two-phase hold, runtime config, audit, simulated providers, atomic commit, durable dedup, bounded holds, versioned rules | `docs/requirements.md` |
 
-Key normative rules: exact `DECIMAL(14,2)` EGP amounts with half-up rounding; Egypt-local (`Africa/Cairo`) calendar days; globally unique payment references; scoped durable idempotency with payload hashes; balances derived from immutable ledger lines; and a compare-and-set payment state machine with payment state, history, ledger, audit, outbox and idempotency committed atomically.
-
-<!-- pagebreak -->
+Key normative rules: exact `DECIMAL(14,2)` EGP amounts with half-up rounding; Egypt-local (`Africa/Cairo`) calendar days; globally unique payment references; scoped durable idempotency with payload hashes; balances derived from immutable ledger lines; and a compare-and-set payment state machine whose state, history, ledger, audit, outbox and idempotency commit atomically.
 
 ### 2.3 Biller contracts
 
@@ -167,113 +119,25 @@ Key normative rules: exact `DECIMAL(14,2)` EGP amounts with half-up rounding; Eg
 
 ### 2.4 Functional requirements
 
-**Table 6.** Functional requirements and assigned priorities.
-
-| ID    | Requirement                                                                                                                                                                                                                                                                                                                                                                                     | Priority |
-| :---- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------- |
-| FR-1  | A customer can register and has a basic verification level                                                                                                                                                                                                                                                                                                                                      | Must     |
-| FR-2  | A customer can be upgraded to verified, which raises limits                                                                                                                                                                                                                                                                                                                                     | Should   |
-| FR-3  | A customer can view wallet balance (available and held) and transaction history                                                                                                                                                                                                                                                                                                                 | Must     |
-| FR-4  | A customer can top up by simulated card or authorized agent cash; the source is charged or the agent float debited, and an immutable top-up ledger entry is created atomically                                                                                                                                                                                                                  | Must     |
-| FR-5  | Every balance change creates immutable double-entry ledger lines; available and held are derived from the ledger and any projection is a rebuildable cache                                                                                                                                                                                                                                      | Must     |
-| FR-6  | An admin can add, edit and disable billers and services                                                                                                                                                                                                                                                                                                                                         | Must     |
-| FR-7  | A customer can see the list of billers and the input fields each requires                                                                                                                                                                                                                                                                                                                       | Must     |
-| FR-8  | A customer can inquire about a bill and see amount, fee, total, fee-rule version and a 5-minute quote without moving funds                                                                                                                                                                                                                                                                      | Must     |
-| FR-9  | A customer can pay a bill from the wallet                                                                                                                                                                                                                                                                                                                                                       | Must     |
-| FR-10 | A repeated request with the same scoped idempotency key returns the original stored result for payments, refunds, support decisions and no-op explanations; the record is claimed by a unique insert in the owning schema, completed in the same local transaction as the domain effect, retained per `retention_until` (never a TTL), with Redis only as a cache                               | Must     |
-| FR-11 | A payment follows the Section 2.5 state machine and no other transitions; transitions use compare-and-set and write state history                                                                                                                                                                                                                                                               | Must     |
-| FR-12 | Funds are held with double-entry lines before the biller call, settled on success, and released on failure with a `RefundRecord(type=HOLD_RELEASE)` — never a second credit                                                                                                                                                                                                                     | Must     |
-| FR-13 | A live-biller timeout becomes `Unknown` with bounded re-queries at 1, 5 and 15 minutes then T+1 reconciliation; NetCo becomes `PendingBatch` with T+2 maximum hold and support escalation                                                                                                                                                                                                       | Must     |
-| FR-14 | The system verifies TopUpNet callbacks over the exact raw body (signature, nonce, timestamp), durably inserts `(biller_id, event_id)` before acknowledging with `200`, and consumes the event in the same transaction as the legal state change; duplicate, replayed or out-of-order events cause no second financial effect                                                                    | Must     |
-| FR-15 | The system supports four billers with distinct formats: ElectroCo (REST/JSON), AquaCo (SOAP/XML), TopUpNet (async REST/callback) and NetCo (CSV batch), each behind an isolated adapter                                                                                                                                                                                                         | Must     |
-| FR-16 | Fees follow Section 2.6 including promotion windows, and the quoted fee version is locked at inquiry                                                                                                                                                                                                                                                                                            | Must     |
-| FR-17 | An agent can pay on behalf of a customer and accrues 40% of the collected service fee as commission, reversed on refund                                                                                                                                                                                                                                                                         | Should   |
-| FR-18 | Payments outside 5–10,000 EGP, above the single-payment cap or above the tier daily limit are rejected before hold with a clear reason; daily allowance is enforced atomically                                                                                                                                                                                                                  | Must     |
-| FR-19 | The 6th accepted payment attempt within a rolling 60 seconds blocks the account for 10 minutes; the block is durable and idempotent retries are excluded                                                                                                                                                                                                                                        | Should   |
-| FR-20 | A support employee can search a payment by reference and see its full history                                                                                                                                                                                                                                                                                                                   | Must     |
-| FR-21 | A support employee can block and unblock an account with a reason                                                                                                                                                                                                                                                                                                                               | Should   |
-| FR-22 | A customer receives both SMS and push on completion, failure, TopUpNet pending, NetCo batch submission, NetCo final result and refund; notifications are deduplicated per `(event, channel)`                                                                                                                                                                                                    | Must     |
-| FR-23 | A failed notification is retried 3 times (4 attempts total) with exponential backoff then marked undelivered, without changing payment state                                                                                                                                                                                                                                                    | Should   |
-| FR-24 | An admin can edit fee, promotion and limit values at runtime; changes are versioned and affect only quotes created after the change                                                                                                                                                                                                                                                             | Must     |
-| FR-25 | Every money movement and admin action writes an immutable audit record with who, when, why and reason in the same local transaction as the change it records, in the owning service's schema; audit is retained for 7 years                                                                                                                                                                     | Must     |
-| FR-26 | The system produces a daily reconciliation report from settlement files for all four billers                                                                                                                                                                                                                                                                                                    | Should   |
-| FR-27 | A customer can request a refund of a completed payment within the refund window (support-approved reversal of principal, fee and commission); only `Completed` payments are refundable; a failed payment is settled by hold release and a late capture after `Failed` is a reconciliation discrepancy, not a second credit; a rejected request may be resubmitted while the window remains open | Must     |
-| FR-28 | An admin can view daily totals: payments, fees earned, commissions paid, failures per biller                                                                                                                                                                                                                                                                                                    | Could    |
-| FR-29 | Human actors authenticate with 2FA and are authorized by default-deny RBAC per Section 2.3; sensitive actions require step-up 2FA                                                                                                                                                                                                                                                               | Must     |
-| FR-30 | Webhooks are accepted only with a valid signature over the timestamp, nonce and raw body, a fresh timestamp and an unused nonce; `200` means durable intake only, not financial completion; duplicates, replays and out-of-order callbacks cannot change settled state                                                                                                                          | Must     |
-| FR-31 | Each service commits the records it owns atomically in one local transaction: payment state, history, ledger lines, audit, outbox, idempotency record and retry state. Cross-service steps are saga steps with a named compensation; ledger zero-sum invariants hold after every service commit                                                                                                 | Must     |
-
-<!-- pagebreak -->
+The 31 functional requirements are normative in [`requirements.md`](requirements.md) §2.4 and are not duplicated here. They cover accounts and wallets, top-ups, bill inquiry and payment, four biller integrations, fees and promotions, agent commission, limits and velocity, notifications, refunds, reconciliation, runtime configuration, audit, 2FA/RBAC, signed webhooks, idempotency and atomic per-service commits.
 
 ### 2.5 Non-functional requirements
 
-Non-functional requirements are expressed as quality-attribute scenarios. Each scenario specifies a stimulus, an environment or condition, and a measurable response.
-
-**Table 7.** Quality-attribute scenarios and response measures.
-
-| ID       | Quality Attribute                 | Scenario                                                                                                                                                                                          | Response Measure                                                                                                                                                                                                                        |
-| :------- | :-------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **QA1**  | **Correctness**                   | ≥20 concurrent requests hit one wallet where funds cover only some of them; duplicate payment/refund requests arrive with the same key; identical callbacks arrive concurrently and are reordered | Zero double charges, zero negative balances and zero duplicate biller submissions; exactly one callback row per `(biller_id,event_id)`; ledger zero-sum invariants hold after every test                                                |
-| **QA2**  | **Performance (throughput)**      | Customers and agents submit payment requests under peak load against the mock billers, spread over ≥50 wallets                                                                                    | 100 payments/s sustained for 60 s; p95 ≤ 500 ms and p99 ≤ 2 s for the accept/hold decision; error rate < 0.1% excluding injected biller failures                                                                                        |
-| **QA3**  | **Resilience (fault isolation)**  | One external biller returns 5xx or times out for 60 s while payments to other billers continue                                                                                                    | ≥99% of payments to healthy billers are still accepted; per-biller circuit breaker opens within 3 consecutive failures; no thread-pool or connection-pool exhaustion                                                                    |
-| **QA4**  | **Modifiability**                 | Engineering onboards a new biller with a new protocol/format (e.g. `GasCo`)                                                                                                                       | Change touches only the `biller-integration` feature and configuration; no other app changes; the new adapter passes contract tests                                                                                                     |
-| **QA5**  | **Auditability**                  | Any balance-changing transaction (top-up, hold, settlement, release, refund, commission) occurs                                                                                                   | 100% of money movements and admin actions have an audit record with who/when/why/reason in the same transaction; daily replay of audit ↔ ledger shows zero gaps                                                                         |
-| **QA6**  | **Testability**                   | Automated test suite runs against core payment, ledger, fee, limit and fraud rules in CI                                                                                                          | ≥70% line and ≥60% branch coverage on those domain modules; 100% coverage of ledger invariant checks; no live biller or gateway required                                                                                                |
-| **QA7**  | **Reliability**                   | A live biller call times out leaving `Unknown`, NetCo result file is late, or an SMS/push send fails                                                                                              | `Unknown` re-queried at 1/5/15 min and resolved or escalated by T+1; `PendingBatch` final by T+2; ≥99% of injected timeouts resolve within 24 h; notifications make ≤4 attempts then mark undelivered without changing payment state    |
-| **QA8**  | **Cost efficiency**               | Traffic fluctuates between off-peak days and month-end surges; retries and batch billers are active                                                                                               | Retries bounded at 3 per `Unknown` payment and 3 per notification; NetCo sends 1 file/day/biller; infrastructure sized for 100 TPS peak, not sustained 24 h; hot store ≤90 days; alert when monthly gateway spend reaches 80% of budget |
-| **QA9**  | **Security & privacy**            | Human actors log in and sensitive admin/support actions are attempted                                                                                                                             | 2FA enforced for all human roles; TLS 1.2+ in transit and PII encrypted at rest; no card PAN stored; secrets in a vault and rotatable without redeploy; PII access audited; high/critical findings = 0                                  |
-| **QA10** | **Availability & recoverability** | Database or biller integration is restored after a simulated failure                                                                                                                              | 99.9% monthly availability; RPO ≤ 5 min and RTO ≤ 1 h; monthly restore drill passes; replay from ledger/audit reproduces every balance exactly                                                                                          |
-| **QA11** | **Observability**                 | An operator investigates a failed or delayed payment                                                                                                                                              | Any payment reference is traceable across S1 → owning service → S5 → Kafka; metrics exist for TPS, oldest hold, `Unknown` count, biller error rate and notification lag; alerts fire within 1 min of a threshold breach                 |
-
-<!-- pagebreak -->
+Quality attributes are specified as measurable scenarios QA1–QA11 in [`requirements.md`](requirements.md) §2.5: correctness under concurrency, throughput (100 payments/s, p95 ≤ 500 ms), biller fault isolation, modifiability, auditability, testability (≥70% line coverage on domain modules), reliability of `Unknown`/batch/notification paths, cost efficiency, security and privacy, availability/recoverability (99.9%, RPO ≤ 5 min, RTO ≤ 1 h) and observability. Each scenario states its stimulus, environment and response measure.
 
 ### 2.6 User stories
 
-**Table 8.** User stories in _As a … I want … so that …_ form with Given/When/Then acceptance criteria. Each story is traceable to a functional requirement.
-
-| ID        | Story Title                                   | Priority & Ref   | User Story                                                                                                                                                                                                           | Acceptance Criteria (Given / When / Then)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| :-------- | :-------------------------------------------- | :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **US-01** | Register account                              | Must (`FR-1`)    | **As a** customer, **I want** to register an account, **so that** I can access PayLink wallet services.                                                                                                              | **Given** I provide valid registration details<br>**When** I submit the registration request<br>**Then** a customer account is created with the Basic verification level and I can authenticate.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| **US-02** | Upgrade verification tier                     | Should (`FR-2`)  | **As a** Basic customer, **I want** my account upgraded to the Verified tier, **so that** I receive higher single and daily transaction limits.                                                                      | **Given** I have an active Basic account and meet the verification criteria<br>**When** my verification is approved<br>**Then** my account tier updates to Verified and my single and daily limits reflect the Verified tier limits.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| **US-03** | View balance and history                      | Must (`FR-3`)    | **As a** customer, **I want** to view my available balance, held balance, and transaction history, **so that** I can track my funds accurately.                                                                      | **Given** I am authenticated<br>**When** I request my wallet balance and transaction history<br>**Then** I see my available and held balances computed from the ledger along with a chronological list of transactions.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| **US-04** | Top up wallet                                 | Must (`FR-4`)    | **As a** customer or agent-assisted customer, **I want** to top up my wallet via simulated card or agent cash, **so that** I have funds to pay bills.                                                                | **Given** I have an active wallet and a valid top-up source<br>**When** I submit a top-up request<br>**Then** the source is authorized (card) or the agent float is debited, a double-entry top-up ledger line is recorded atomically with audit, and my available balance increases only after that confirmation.                                                                                                                                                                                                                                                                                                                                                     |
-| **US-05** | Ledger-backed balance changes                 | Must (`FR-5`)    | **As a** regulator or auditor, **I want** every balance change recorded as an immutable ledger entry, **so that** all wallet balances are fully traceable.                                                           | **Given** any wallet-affecting operation occurs<br>**When** the financial step completes<br>**Then** immutable double-entry ledger lines are written, available and held balances are derived strictly from those lines, and any materialized projection is rebuildable and never authoritative.                                                                                                                                                                                                                                                                                                                                                                       |
-| **US-06** | Manage billers and services                   | Must (`FR-6`)    | **As an** admin, **I want** to add, edit, and disable billers and services, **so that** I can control available payment targets without redeploying.                                                                 | **Given** I am an authenticated admin<br>**When** I create, update, or disable a biller or service<br>**Then** the catalog changes take effect immediately at runtime and the action is recorded in the audit log.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| **US-07** | View biller catalog and input fields          | Must (`FR-7`)    | **As a** customer, **I want** to view active billers and their required input fields, **so that** I can submit valid bill inquiries.                                                                                 | **Given** enabled billers and services exist in the catalog<br>**When** I view the biller catalog<br>**Then** I see all active billers, their services, and the required input fields for each service.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| **US-08** | Bill inquiry before payment                   | Must (`FR-8`)    | **As a** customer, **I want** to run a bill inquiry and preview the bill amount, fee, and total before paying, **so that** I can confirm the exact cost.                                                             | **Given** I provide valid input fields for an active biller service<br>**When** I submit a bill inquiry<br>**Then** the system retrieves the bill amount, calculates the fee from Section 2.6, and returns amount, fee, total, fee-rule version and a 5-minute quote without deducting funds.                                                                                                                                                                                                                                                                                                                                                                          |
-| **US-09** | Pay bill from wallet                          | Must (`FR-9`)    | **As a** customer, **I want** to pay a bill from my wallet balance, **so that** I can settle bills digitally without waiting in queues.                                                                              | **Given** I have an active account, sufficient available balance, and a valid payment request<br>**When** I confirm the payment<br>**Then** the system processes the payment through the payment lifecycle and returns its resolved or pending status.                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| **US-10** | Idempotent payment request                    | Must (`FR-10`)   | **As a** customer, **I want** repeated payment requests with the same idempotency key to return the original result, **so that** network retries never double-charge me.                                             | **Given** a payment request with idempotency key $K$ has already been processed<br>**When** I submit a duplicate request with the same key $K$<br>**Then** the system returns the original stored response from the durable idempotency record and performs no duplicate ledger or biller operations; the same key with a different payload is rejected.                                                                                                                                                                                                                                                                                                               |
-| **US-11** | Enforce payment lifecycle                     | Must (`FR-11`)   | **As a** system operator, **I want** payments restricted strictly to legal lifecycle transitions, **so that** payment states remain consistent under all conditions.                                                 | **Given** a payment is in a specific lifecycle state<br>**When** an internal or external event triggers a state transition<br>**Then** only transitions defined in the Section 2.5 state machine succeed and any illegal transition is rejected and logged.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| **US-12** | Hold funds before biller call                 | Must (`FR-12`)   | **As a** customer, **I want** funds placed on hold before the external biller is called and released automatically on failure, **so that** I am never charged for an unfulfilled payment.                            | **Given** I initiate a valid bill payment<br>**When** the system prepares to call the external biller<br>**Then** the quoted total is placed on hold with double-entry lines first, settled on biller success, or released back to available with a `RefundRecord(HOLD_RELEASE)` audit record on biller failure — never a second credit.                                                                                                                                                                                                                                                                                                                               |
-| **US-13** | Resolve unknown biller timeout                | Must (`FR-13`)   | **As an** operations team member, **I want** timed-out biller calls marked `Unknown` and automatically re-queried, **so that** uncertain payment outcomes are resolved safely.                                       | **Given** an external biller request times out<br>**When** the timeout occurs<br>**Then** a live-biller timeout transitions the payment to `Unknown` with funds held and bounded re-queries at 1, 5 and 15 minutes before T+1 reconciliation; a NetCo payment transitions to `PendingBatch` and is escalated at T+2 if no result file arrives.                                                                                                                                                                                                                                                                                                                         |
-| **US-14** | Handle async callbacks idempotently           | Must (`FR-14`)   | **As a** system integrator, **I want** asynchronous callbacks from TopUpNet verified and deduplicated, **so that** repeated callbacks never trigger duplicate financial effects.                                     | **Given** TopUpNet sends a signed payment status callback<br>**When** the same callback is delivered twice, concurrently or after a stale status<br>**Then** the first delivery is durably stored once and acknowledged with `200`, the financial effect is applied asynchronously in one state-change transaction that marks the event consumed, and duplicates/replays return `200` without a second effect (a stale success on a released payment is flagged as a reconciliation discrepancy).                                                                                                                                                                      |
-| **US-15** | Support multiple biller formats               | Must (`FR-15`)   | **As a** developer, **I want** four billers with distinct protocols and formats supported behind isolated adapters, **so that** new billers can be onboarded without altering core payment logic.                    | **Given** adapters are configured for ElectroCo (REST/JSON), AquaCo (SOAP/XML), TopUpNet (async REST/callback) and NetCo (CSV batch)<br>**When** inquiries or payments are executed for each biller<br>**Then** each biller communicates through its dedicated adapter and resilience guard without modifying core orchestration logic, and adding a fifth biller (e.g. `GasCo`) touches only the integration module and configuration.                                                                                                                                                                                                                                |
-| **US-16** | Calculate fees and promotions                 | Must (`FR-16`)   | **As a** customer, **I want** service fees calculated according to biller rules and active promotion periods, **so that** I am charged the exact promotional or standard total.                                      | **Given** a biller has a configured fee rule and an optional active promotion period<br>**When** I run a bill inquiry or execute a payment<br>**Then** the system applies the exact Section 2.6 formula with half-up rounding, uses zero fee during an active promotion for that biller, and locks the fee-rule version in the quote.                                                                                                                                                                                                                                                                                                                                  |
-| **US-17** | Agent-assisted payment and commission         | Should (`FR-17`) | **As a** retail agent, **I want** to pay bills on behalf of customers and earn commission, **so that** I am compensated for assisted transactions.                                                                   | **Given** I am an authorized retail agent submitting a payment on behalf of a customer<br>**When** the payment completes successfully<br>**Then** a commission equal to 40% of the collected service fee is accrued to the agent payable ledger account and audit log, and reversed if the payment is refunded.                                                                                                                                                                                                                                                                                                                                                        |
-| **US-18** | Enforce payment limits                        | Must (`FR-18`)   | **As a** compliance officer, **I want** payments exceeding single-payment or tier daily limits rejected with a clear reason, **so that** regulatory and KYC limits are enforced.                                     | **Given** a customer has configured minimum, maximum, single-payment, and tier daily limits<br>**When** a payment attempt exceeds any applicable limit<br>**Then** the payment is rejected before placing a hold, no funds are captured, a clear rejection reason is returned, and the daily allowance is checked with an atomic per-customer counter.                                                                                                                                                                                                                                                                                                                 |
-| **US-19** | Velocity blocking                             | Should (`FR-19`) | **As a** fraud analyst, **I want** the 6th accepted payment attempt within 60 seconds to block the account for 10 minutes, **so that** automated abuse is contained immediately.                                     | **Given** an account has already made 5 accepted payment attempts within the past 60 seconds<br>**When** a 6th accepted attempt arrives within that window<br>**Then** the 6th attempt is rejected and the account is blocked for 10 minutes with durable block state, a clear reason and an audit record; idempotent retries and already-rejected attempts do not count toward the threshold.                                                                                                                                                                                                                                                                         |
-| **US-20** | Support payment lookup                        | Must (`FR-20`)   | **As a** support employee, **I want** to search any payment by reference and inspect its complete history, **so that** I can investigate and resolve customer inquiries quickly.                                     | **Given** I am an authenticated support employee<br>**When** I search for a payment by its unique reference<br>**Then** I view the payment details, full lifecycle state transitions, ledger entries, and associated audit records.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| **US-21** | Block and unblock account                     | Should (`FR-21`) | **As a** support employee, **I want** to manually block and unblock customer accounts with a documented reason, **so that** I can respond to fraud alerts or resolved disputes.                                      | **Given** I am an authenticated support employee<br>**When** I block or unblock an account and provide a reason<br>**Then** the account status updates immediately, subsequent payment attempts are blocked or permitted accordingly, and the action is audit logged.                                                                                                                                                                                                                                                                                                                                                                                                  |
-| **US-22** | Payment notifications                         | Must (`FR-22`)   | **As a** customer, **I want** to receive both SMS and push notifications when a payment completes or fails, **so that** I am immediately informed of the outcome.                                                    | **Given** a payment reaches `Completed`, `Failed`, `PendingBatch`, a NetCo final result or `Refunded`<br>**When** the outcome event is published<br>**Then** S6 Notification dispatches both an SMS and a push notification, deduplicated per `(event, channel)`.                                                                                                                                                                                                                                                                                                                                                                                                      |
-| **US-23** | Notification retry and undelivered status     | Should (`FR-23`) | **As an** operations team member, **I want** failed notifications retried up to 3 times before being marked undelivered, **so that** transient gateway failures are recovered without affecting payment state.       | **Given** an SMS or push notification fails to send through the external gateway<br>**When** the retry handler processes the failure<br>**Then** the system makes up to 3 retries (4 attempts total) with exponential backoff and marks the task undelivered if all fail, without altering payment state.                                                                                                                                                                                                                                                                                                                                                              |
-| **US-24** | Runtime configuration                         | Should (`FR-24`) | **As an** admin, **I want** to update service fees, promotion periods, and transaction limits at runtime without redeploying, **so that** business rules can adapt safely and immediately.                           | **Given** I am an authenticated admin<br>**When** I update fee rules, promotion windows, or single/daily limits<br>**Then** the changes are versioned, apply only to quotes created after the change without service redeployment, and are audit logged; existing locked quotes keep their original fee.                                                                                                                                                                                                                                                                                                                                                               |
-| **US-25** | Audit log for money/admin actions             | Must (`FR-25`)   | **As a** regulator or auditor, **I want** every money movement and administrative action recorded in an immutable audit log with actor, timestamp, and reason, **so that** the system maintains 100% accountability. | **Given** any money movement or administrative configuration/account action occurs<br>**When** the transaction is committed<br>**Then** an immutable audit record is stored in the same transaction capturing who performed the action, when it occurred, what entity changed, and why, with append-only retention of 7 years.                                                                                                                                                                                                                                                                                                                                         |
-| **US-26** | Daily reconciliation report                   | Should (`FR-26`) | **As a** support or finance operator, **I want** a daily reconciliation report generated from external biller settlement files, **so that** missing or mismatched transactions are detected.                         | **Given** a biller's daily settlement file is ingested<br>**When** the nightly reconciliation job runs<br>**Then** the system compares settlement records against recorded payments, flags any discrepancies without mutating balances automatically, and generates a reviewable report.                                                                                                                                                                                                                                                                                                                                                                               |
-| **US-27** | Refund payment (completed or captured failed) | Should (`FR-27`) | **As a** customer, **I want** to request a refund for a completed payment subject to support approval, **so that** erroneous settled charges can be reversed cleanly.                                                | **Given** I have a completed payment eligible for refund<br>**When** I submit a refund request and an authorized support employee approves it<br>**Then** a support-approved reversing entry credits my available balance and reverses the fee and agent commission, the payment moves to `Refunded`, and an audit record and notification are written; if the payment had merely failed with released funds, the response states that no captured charge exists and only a `RefundRecord(HOLD_RELEASE)` is created — no second credit; a repeated request with the same idempotency key returns the same stored result, including the no-captured-charge explanation. |
-| **US-28** | Daily admin totals                            | Could (`FR-28`)  | **As an** admin, **I want** to view daily aggregated totals for payments, fees earned, commissions paid, and failures per biller, **so that** I can monitor platform performance and revenue.                        | **Given** I am an authenticated admin<br>**When** I request the daily summary for a specific date<br>**Then** I see total payment volume, fees earned, agent commissions paid, and failure counts broken down per biller.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| **US-29** | Authenticate with 2FA and RBAC                | Must (`FR-29`)   | **As a** customer, agent, admin or support employee, **I want** to log in with 2FA and access only my permitted actions, **so that** accounts and financial controls cannot be abused.                               | **Given** I have valid credentials and a current OTP<br>**When** I authenticate and request an action outside my role<br>**Then** a token is issued only after successful 2FA, the action is allowed or denied by default-deny RBAC, sensitive actions require step-up 2FA, and every failure is audit logged.                                                                                                                                                                                                                                                                                                                                                         |
-| **US-30** | Verify and order webhooks                     | Must (`FR-30`)   | **As a** system integrator, **I want** every callback verified and ordered, **so that** replayed or stale status updates cannot change a settled payment.                                                            | **Given** TopUpNet sends a callback with signature, nonce and timestamp<br>**When** the same nonce is replayed, the signature is invalid, or an older status arrives after the payment advanced<br>**Then** the callback is acknowledged only after durable intake, processed once if legal, and invalid/replayed/stale deliveries are audited and ignored without changing money; a stale success on a released payment is flagged as a reconciliation discrepancy.                                                                                                                                                                                                   |
-| **US-31** | Atomic financial commit                       | Must (`FR-31`)   | **As a** regulator, **I want** each payment commit to include all financial records, **so that** no partial or unbalanced state can exist after a crash.                                                             | **Given** a payment reaches a state transition with a ledger effect<br>**When** the transaction commits<br>**Then** payment state, state history, ledger lines, audit, outbox, idempotency record and retry state are all committed together; after a simulated crash/restart, replay shows zero-sum ledger balances and no duplicate effects.                                                                                                                                                                                                                                                                                                                         |
+The 31 user stories (US-01 … US-31) map one-to-one to FR-1 … FR-31, each in _As a … I want … so that …_ form with Given/When/Then acceptance criteria, in [`requirements.md`](requirements.md) §2.6.
 
 <!-- pagebreak -->
 
 ## 3. Architecture
 
-The complete engineering design is documented in [`architecture/diagrams-and-design.md`](architecture/diagrams-and-design.md). C4 sources reside in `architecture/c4/` and per-subsystem style views in `architecture/style/`. Section 3.1 identifies the diagrams; the following subsections present the decomposition, load estimates, style evaluation and storage decisions.
+The complete design is in [`architecture/diagrams-and-design.md`](architecture/diagrams-and-design.md). C4 sources are in `architecture/c4/` and per-subsystem style views in `architecture/style/`.
 
 ### 3.1 Diagrams
 
-**Table 9.** Diagram inventory and source files.
+**Table 6.** Diagram inventory and source files.
 
 | ID    | Diagram                                                                 | Source                                |
 | ----- | ----------------------------------------------------------------------- | ------------------------------------- |
@@ -282,27 +146,25 @@ The complete engineering design is documented in [`architecture/diagrams-and-des
 | C4-L3 | Component views for S1, S2–S6 and S7                                    | `c4/c4-l3-*.puml`                     |
 | S1–S7 | Subsystem style views with justification and trade-off tables           | `style/s1-*.puml` … `style/s7-*.puml` |
 
-<!-- pagebreak -->
-
 ### 3.2 First-level decomposition
 
-**Table 10.** First-level subsystems, responsibilities and dominant quality attributes.
+**Table 7.** First-level subsystems, responsibilities and dominant quality attributes.
 
-| ID  | Subsystem                    | Responsibility                                                                       | Dominant QA                |
-| --- | ---------------------------- | ------------------------------------------------------------------------------------ | -------------------------- |
-| S1  | Access & Security Gateway    | 2FA, default-deny RBAC, rate limiting, signed webhook intake                         | Security, performance      |
-| S2  | Account & Ledger             | Accounts, wallets, double-entry ledger, holds, top-ups, refund ledger credits, audit | Correctness, auditability  |
-| S3  | Payment Orchestration        | State machine, idempotency, quotes, fees, commissions, Unknown resolution            | Correctness, reliability   |
-| S4  | Fraud & Risk Control         | Blocked accounts, amount/tier limits, velocity rule                                  | Correctness, modifiability |
-| S5  | Biller Catalog & Integration | Runtime catalog, four isolated adapters, per-biller circuit breakers                 | Modifiability, resilience  |
-| S6  | Notification                 | Its transactional outbox, dedup per `(event, channel)`, SMS and push with backoff    | Reliability, cost          |
-| S7  | Reconciliation & Reporting   | Nightly settlement comparison, discrepancy reports, daily totals                     | Auditability, correctness  |
+| ID  | Subsystem                    | Responsibility                                                                                                       | Dominant QA                |
+| --- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| S1  | Access & Security Gateway    | 2FA, default-deny RBAC, rate limiting, signed webhook intake                                                         | Security, performance      |
+| S2  | Account & Ledger             | Accounts, wallets, double-entry ledger, holds, top-ups, refund ledger credits, audit, customer/wallet lookup         | Correctness, auditability  |
+| S3  | Payment Orchestration        | State machine, idempotency, quotes, fees, commissions, Unknown resolution                                            | Correctness, reliability   |
+| S4  | Fraud & Risk Control         | Blocked accounts, amount/tier limits, velocity rule                                                                  | Correctness, modifiability |
+| S5  | Biller Catalog & Integration | Runtime catalog, four isolated adapters, per-biller circuit breakers                                                 | Modifiability, resilience  |
+| S6  | Notification                 | Its transactional outbox, dedup per `(event, channel)`, SMS and push with backoff, UNKNOWN then final payment result | Reliability, cost          |
+| S7  | Reconciliation & Reporting   | Nightly settlement comparison, discrepancy reports, daily totals                                                     | Auditability, correctness  |
 
-Traceability from each FR/QA to an owning subsystem (●) and supporting subsystems (○) is recorded in the design document; S2, S3 and S5 own most financial and integration requirements.
+Traceability from each FR/QA to an owning subsystem (●) and supporting subsystems (○) is in the design document; S2, S3 and S5 own most financial and integration requirements.
 
 ### 3.3 Load estimation and architectural response
 
-**Table 11.** Estimated load measures and the corresponding architectural response.
+**Table 8.** Estimated load measures and the corresponding architectural response.
 
 | Measure                                | Result                    | Architectural response                                                   |
 | -------------------------------------- | ------------------------- | ------------------------------------------------------------------------ |
@@ -312,13 +174,11 @@ Traceability from each FR/QA to an owning subsystem (●) and supporting subsyst
 | ~33,000 alerts/day                     | ~220/s peak               | Transactional outbox, worker queue, bounded retries                      |
 | ~30–77 GB/year append-only data        | 90-day hot window         | Hot/cold tiered storage; provision ≥40 GB                                |
 
-<!-- pagebreak -->
-
 ### 3.4 Architectural style fit
 
 The rating scale denotes strength of fit: five filled circles indicate a dominant style, three a supporting style, and one a marginal style; open circles denote a poor fit.
 
-**Table 12.** Fit of candidate architectural styles to each subsystem.
+**Table 9.** Fit of candidate architectural styles to each subsystem.
 
 | Subsystem | Client–Server | Layered | Modular monolith | Microservice | Pipe & Filter | Messaging | Event driven | Hexagonal |
 | --------- | ------------: | ------: | ---------------: | -----------: | ------------: | --------: | -----------: | --------: |
@@ -330,11 +190,9 @@ The rating scale denotes strength of fit: five filled circles indicate a dominan
 | S6        |         ●●○○○ |   ●●○○○ |            ●●○○○ |        ●●●○○ |         ●○○○○ |     ●●●●● |        ●●●●● |     ●●●○○ |
 | S7        |         ●●●○○ |   ●●●○○ |            ●●●●○ |        ●●○○○ |         ●●●○○ |     ●●○○○ |        ●●○○○ |     ●●○○○ |
 
-<!-- pagebreak -->
-
 ### 3.5 Data-store selection
 
-**Table 13.** Data categories, selected stores and selection rationale.
+**Table 10.** Data categories, selected stores and selection rationale.
 
 | Data                                      | Store                                          | Reason                                                                                    |
 | ----------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -350,9 +208,9 @@ The rating scale denotes strength of fit: five filled circles indicate a dominan
 
 ## 4. Domain model
 
-The domain model is specified in [`design/domain-class.puml`](design/domain-class.puml) (`@startuml PayLink_Domain_Class_Diagram`) and is organised into Accounts and Wallets, Biller Catalog, and Payment Processing. Implementation-level classes such as controllers, DTOs and repositories are deliberately excluded so that the model remains at the problem-domain level.
+The domain model is in [`design/domain-class.puml`](design/domain-class.puml) (`@startuml PayLink_Domain_Class_Diagram`), organised into Accounts and Wallets, Biller Catalog and Payment Processing. Controllers, DTOs and repositories are deliberately excluded.
 
-**Table 14.** Domain areas with their entities and selected value objects.
+**Table 11.** Domain areas with their entities and selected value objects.
 
 | Domain area          | Entities                                                                          | Selected value objects                                                                                                     |
 | -------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -360,15 +218,15 @@ The domain model is specified in [`design/domain-class.puml`](design/domain-clas
 | Biller Catalog       | Biller, Service                                                                   | FeeRule, FeeTier, PromotionWindow, RequiredInputField                                                                      |
 | Payment Processing   | Payment, PaymentTransition, NotificationTask, SettlementRecord, DiscrepancyReport | PaymentState, IdempotencyKey, RequerySchedule, CallbackResult, Commission, BillQuote, FieldValue, Discrepancy, DailyTotals |
 
-Modelling decisions follow the normative rules: money is a `Money` value object rather than a primitive; payment, ledger entry, hold, top-up and refund remain distinct concepts; enums represent lifecycle states and verification tiers; and composition/aggregation is used only where ownership is semantically justified.
+Money is a `Money` value object, not a primitive; payment, ledger entry, hold, top-up and refund stay distinct; enums represent lifecycle states and verification tiers; composition/aggregation is used only where ownership is semantically justified.
 
 <!-- pagebreak -->
 
 ## 5. Data design
 
-The logical schema is specified in [`design/er.puml`](design/er.puml) (`@startuml PayLink_ER_Diagram`). It mirrors the seven Prisma schemas under `backend/apps/*/prisma/schema.prisma`, one per service, deployed into one PostgreSQL server as schemas `s1_access` through `s7_recon`.
+The logical schema is in [`design/er.puml`](design/er.puml) (`@startuml PayLink_ER_Diagram`). It mirrors the seven Prisma schemas under `backend/apps/*/prisma/schema.prisma`, deployed into one PostgreSQL server as schemas `s1_access` through `s7_recon`.
 
-**Table 15.** Logical schema areas and key tables.
+**Table 12.** Logical schema areas and key tables.
 
 | Area                          | Key tables                                                                                                                                                 |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -385,17 +243,15 @@ Invariants: EGP `DECIMAL(14,2)` only; balances derived from `LEDGER_LINE` rows w
 
 ## 6. Behavioural design
 
-This section specifies the behavioural design through a use-case model, a payment lifecycle state machine and two detailed interaction sequences. The specifications constrain all later implementation work on the payment and refund paths.
-
 ### 6.1 Use-case model
 
-[`design/use-case.puml`](design/use-case.puml) (`@startuml use_case_diagram`) maps the actors — customers (basic and verified), retail agents, admin, support, finance operator, regulator and auditor, system operator, system integrator, developer, compliance officer, fraud analyst and external systems — to the functional requirements and user stories of Section 2.
+[`design/use-case.puml`](design/use-case.puml) (`@startuml use_case_diagram`) maps customers (basic and verified), retail agents, admin, support, finance operator, regulator and auditor, system operator, system integrator, developer, compliance officer, fraud analyst and external systems to the requirements and user stories of Section 2.
 
 ### 6.2 Payment lifecycle
 
-[`design/state.puml`](design/state.puml) (`@startuml payment_state_machine`) realises the payment state machine specified in Section 2.5 of `requirements.md` and required by FR-11. States: `Initiated`, `FundsHeld`, `SentToBiller`, `Unknown`, `PendingBatch`, `Completed`, `Failed`, `RefundRequested`, `Refunded`, `Rejected`. Transitions T1–T19 are guarded by compare-and-set; illegal transitions are rejected and audited. `T19` is the only dispatch-abort exit from `FundsHeld`; it is legal only before any external reference exists.
+[`design/state.puml`](design/state.puml) (`@startuml payment_state_machine`) realises the state machine of `requirements.md` §2.5 and FR-11. States: `Initiated`, `FundsHeld`, `SentToBiller`, `Unknown`, `PendingBatch`, `Completed`, `Failed`, `RefundRequested`, `Refunded`, `Rejected`. Transitions T1–T19 are guarded by compare-and-set; illegal transitions are rejected and audited. `T19` is the only dispatch-abort exit from `FundsHeld`, legal only before any external reference exists.
 
-**Table 16.** Representative paths through the payment lifecycle.
+**Table 13.** Representative paths through the payment lifecycle.
 
 | Case                | Path                                                                                       |
 | ------------------- | ------------------------------------------------------------------------------------------ |
@@ -410,7 +266,7 @@ A hold is never auto-released on silence. `Completed` is settled, not UML-final,
 
 ### 6.3 Sequence diagrams
 
-**Table 17.** Sequence diagrams and the interactions they specify.
+**Table 14.** Sequence diagrams and the interactions they specify.
 
 | ID         | Diagram                                         | Coverage                                                                                                                                                                                                                           |
 | ---------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -421,11 +277,9 @@ A hold is never auto-released on silence. `Completed` is settled, not UML-final,
 
 ## 7. Implementation foundation
 
-This section records the selected delivery technology, the artefacts currently implemented and the procedure used to verify them. It distinguishes the target design from the present state of the repository.
-
 ### 7.1 Technology stack
 
-**Table 18.** Runtime, framework, data, testing, quality and delivery choices.
+**Table 15.** Runtime, framework, data, testing, quality and delivery choices.
 
 | Area                 | Choice                                                        |
 | -------------------- | ------------------------------------------------------------- |
@@ -436,27 +290,26 @@ This section records the selected delivery technology, the artefacts currently i
 | Quality              | ESLint 9, Prettier 3                                          |
 | Delivery             | Docker / Docker Compose, GitHub Actions                       |
 
-<!-- pagebreak -->
-
 ### 7.2 Implementation status
 
-**Table 19.** Implemented artefacts and their source locations.
+**Table 16.** Implemented artefacts and their source locations.
 
-| Area         | Current state                                                                                                                                       | Source                                                  |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Services     | Seven NestJS apps, one per subsystem, each with its own package, lockfile and Dockerfile                                                            | `backend/apps/s1-access-security` … `s7-reconciliation` |
-| Feature code | Feature folders per app (`controller`, `service`, DTOs, entities, ports, repositories, adapters, workers); business routes are implemented RFC 7807 APIs | `backend/apps/<service>/src/<feature>/`                 |
-| Shared code  | `@paylink/platform`: bootstrap, cache, config, contracts, database, health, http, common                                                            | `backend/platform/`                                     |
-| Data         | Seven Prisma schemas and initial migrations, one per service                                                                                        | `backend/apps/<service>/prisma/`                        |
-| Containers   | Multi-stage Dockerfile, production and hot-reload Compose files, profile-gated `shell` service                                                      | `docker/`                                               |
-| CI           | `ci` gate plus path-filtered `lint`, `build`, `test` and `verify` jobs                                                                              | `.github/workflows/ci.yml`                              |
-| Verification | Format, lint, build, migrations, service health, Kafka topics, unauthenticated 401 check, image smoke test                                          | `scripts/verification/verify.sh`                        |
+| Area         | Current state                                                                                                                                                         | Source                                                                                                 |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Services     | Seven NestJS apps, one per subsystem, each with its own package, lockfile and Dockerfile                                                                              | `backend/apps/s1-access-security` … `s7-reconciliation`                                                |
+| Feature code | Feature folders per app (`controller`, `service`, DTOs, entities, ports, repositories, adapters, workers); 46 documented operations implemented as RFC 7807 APIs      | `backend/apps/<service>/src/<feature>/`                                                                |
+| Events       | Transactional outbox per producer; S3 publishes payment results to `paylink.payments` and `paylink.payment-results`; S6 consumes results and creates SMS + push tasks | `backend/apps/s3-payment-orchestration/src/outbox/`, `backend/apps/s6-notification/src/notifications/` |
+| Shared code  | `@paylink/platform`: bootstrap, cache, config, contracts, database, health, http, common                                                                              | `backend/platform/`                                                                                    |
+| Data         | Seven Prisma schemas and initial migrations, one per service                                                                                                          | `backend/apps/<service>/prisma/`                                                                       |
+| Containers   | Multi-stage Dockerfile, production and hot-reload Compose files, profile-gated `shell` service                                                                        | `docker/`                                                                                              |
+| CI           | `ci` gate plus path-filtered `lint`, `build`, `test` and `verify` jobs                                                                                                | `.github/workflows/ci.yml`                                                                             |
+| Verification | Format, lint, build, migrations, service health, Kafka topics, unauthenticated 401 check, image smoke test                                                            | `scripts/verification/verify.sh`                                                                       |
 
-This separation is deliberate: the diagrams and requirements define the target behaviour, and the repository delivers the seven-service implementation, the shared platform library and the DevOps foundation with the documented business routes implemented.
+The diagrams and requirements define the target behaviour; the repository delivers the seven-service implementation, the shared platform library and the DevOps foundation with the documented business routes implemented.
 
 ### 7.3 Verification procedure
 
-Run verification from the profile-gated `shell` service, which already has npm, the dependency tree, the source bind mount, Bash, the Docker CLI and the socket available. From the repository root:
+Run from the profile-gated `shell` service, which has npm, the dependency tree, the source bind mount, Bash, the Docker CLI and the socket available:
 
 ```bash
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.override.yml \
@@ -471,19 +324,43 @@ Then, inside the shell:
 
 The script migrates every schema, waits for each service and for `http://127.0.0.1:3000/api/v1/health/ready`, lists the Kafka topics, asserts that `/api/v1/auth/me` returns an unauthenticated `401` problem+json response, and smoke-tests a standalone image.
 
+### 7.4 Phase-2 delivery summary
+
+Measured on 18 December 2026:
+
+| Check                         | Result                                                        |
+| ----------------------------- | ------------------------------------------------------------- |
+| Unit + contract + boot suites | 121 suites passed, 18 integration suites skipped              |
+| Tests in the unit run         | 1173 passed, 130 skipped (1303 collected)                     |
+| Overall line coverage         | 71.91% (Jest global gate 68)                                  |
+| Domain-folder line coverage   | 94.83% (gate 70, `backend/scripts/check-domain-coverage.mjs`) |
+| Backend gate                  | `format:check`, `lint` and `build` pass                       |
+| Frontend                      | `tsc --noEmit` and `vite build` pass                          |
+
+Delivered in this phase:
+
+- **S2 lookup operations.** `GET /customers` and `GET /wallets` return picker rows with masked phone numbers, opaque keyset cursors and agent scoping (an agent needs `customerId` and sees customer wallets only). Documented surface: 46 operations.
+- **Payment notifications.** S3 publishes terminal outcomes to `paylink.payments` (S7 analytics) and `paylink.payment-results` (S6). The payload carries `state` and `customerId`. S6 creates one SMS and one push task per event, deduplicated per channel. `UNKNOWN` sends "sent to the biller, awaiting confirmation"; the later resolved event sends success or failure. The customer list is owner-scoped, so the owner field makes the tasks visible.
+- **Admin configuration UX.** Fee and limit rules are edited by creating a new immutable version, promotions edit every field, money inputs use exact two-place EGP, step-up state is shown per form with expiry checks, badges keep the raw code in the tooltip, and lists distinguish empty from failed.
+- **ElectroCo API v2.** Field-name translation, exact piaster conversion and HMAC signing stay inside the ElectroCo adapter (commit `53db5c5`).
+
+Integration suites were not re-run in this phase; the last recorded run is 13 passed, 1 skipped.
+
 <!-- pagebreak -->
 
 ## 8. AI-assisted workflow and design decisions
 
-AI assistance was used throughout the analysis and design work. Every suggestion was reviewed against the financial-integrity constraints, and the accepted, corrected and rejected outcomes are reflected in the decisions recorded in Section 8.1 and in `requirements.md`.
+AI assistance was used throughout analysis and design. Every suggestion was reviewed against the financial-integrity constraints, and accepted, corrected and rejected outcomes are reflected in `requirements.md` and in the design-pattern write-ups.
 
-The analysis resolved ambiguities A1–A17, recorded in `requirements.md`: the velocity boundary (the sixth accepted attempt within 60 seconds), `queryStatus(reference)` for `Unknown` re-queries, refund semantics for failed payments, notification channels, idempotency placement in `s3_payment`, bounded holds, the 30-day Cairo-local refund window, callback acknowledgement versus financial effect, `retention_until` as compliance retention, locked-transaction balance projection reads, per-service outbox ordering, and audit traceability fields. These decisions were reviewed rather than accepted uncritically: alternatives were compared against the financial-integrity constraints before being adopted.
+The analysis resolved ambiguities A1–A17, recorded in `requirements.md`: the velocity boundary (sixth accepted attempt within 60 seconds), `queryStatus(reference)` for `Unknown` re-queries, refund semantics for failed payments, notification channels, idempotency placement in `s3_payment`, bounded holds, the 30-day Cairo-local refund window, callback acknowledgement versus financial effect, `retention_until` as compliance retention, locked-transaction balance projection reads, per-service outbox ordering, and audit traceability fields. Alternatives were compared against the financial-integrity constraints before adoption.
 
 <!-- pagebreak -->
 
 ## 9. Conclusion
 
-Phase 1 establishes a complete engineering baseline for PayLink. The requirements set is enumerated and traceable to 31 user stories and 11 measurable quality-attribute scenarios. The proposed architecture decomposes the system into seven subsystems, evaluates candidate styles, selects stores according to consistency and retention needs, and documents the result at three C4 levels plus subsystem style views. The domain and data models preserve the normative rules of ledger-derived balances, scoped durable idempotency, bounded holds and atomic financial commits; the behavioural models make the payment lifecycle and its critical interactions explicit. The delivered repository provides seven independently deployable services, a shared platform library and a reproducible container and continuous-integration foundation, with the documented business routes implemented against the target design. The principal risk remains the gap between the specified financial controls and their measured behaviour under load, which is addressed by ledger-invariant, concurrency and hard-case testing.
+The project delivers a traceable requirements set, a seven-subsystem architecture evaluated against measurable quality attributes, domain and data models that preserve ledger-derived balances, scoped idempotency, bounded holds and atomic financial commits, and explicit behavioural models for the payment lifecycle and its critical interactions. Seven independently deployable services, a shared platform library and a reproducible container and CI foundation are in place, with 46 documented operations implemented.
+
+The Phase-2 update closes the customer-facing gaps: customer and wallet lookup replaces raw UUID entry, payment results reach the customer on SMS and push with a first UNKNOWN message and a final resolved message, admin fee/limit/promotion configuration works through versioned writes, and ElectroCo API v2 is absorbed inside its adapter. The measured unit run is 121 suites and 1173 passing tests, with 71.91% overall line coverage and 94.83% domain-folder coverage. The principal remaining risk is the gap between the specified financial controls and their measured behaviour under load, addressed by ledger-invariant, concurrency and hard-case testing; integration suites were not re-run in this phase.
 
 <!-- pagebreak -->
 
@@ -512,7 +389,7 @@ Phase 1 establishes a complete engineering baseline for PayLink. The requirement
 ## Appendix A — Glossary
 
 - **2FA** — Two-factor authentication; required for all human roles and for sensitive actions through step-up verification.
-- **Biller** — External utility or service provider integrated through an isolated adapter; ElectroCo, AquaCo, TopUpNet and NetCo in this design.
+- **Biller** — External utility or service provider integrated through an isolated adapter; ElectroCo, AquaCo, TopUpNet and NetCo.
 - **C4** — A four-level model for communicating software architecture through context, container, component and code diagrams.
 - **CAS** — Compare-and-set, the guarded update used to enforce legal payment-state transitions.
 - **Schema** — One of `s1_access` … `s7_recon`; each is owned by exactly one service and holds that service's authoritative rows.
@@ -522,7 +399,7 @@ Phase 1 establishes a complete engineering baseline for PayLink. The requirement
 - **Outbox** — A durable event log written in the same transaction as the domain effect to guarantee restart-safe publication.
 - **QA** — Quality-attribute scenario, numbered QA1 to QA11 in `requirements.md`.
 - **RBAC** — Role-based access control; authorisation is default-deny.
-- **RPO / RTO** — Recovery point objective and recovery time objective; the target values are at most five minutes and one hour respectively.
+- **RPO / RTO** — Recovery point objective and recovery time objective; at most five minutes and one hour.
 - **TPS** — Transactions per second; the peak design target is 100 payments per second.
 - **T+x** — A settlement deadline measured as x days after the payment or file event.
 - **US** — User story, numbered US-01 to US-31 in `requirements.md`.

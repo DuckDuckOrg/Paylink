@@ -10,7 +10,13 @@ import {
   Matches,
   ValidateNested,
 } from 'class-validator';
-import { BLOCK_SUBJECT_TYPES, LEDGER_TRANSACTION_TYPES, MONEY_EGP } from '@paylink/platform';
+import {
+  ACCOUNT_STATUSES,
+  BLOCK_SUBJECT_TYPES,
+  LEDGER_TRANSACTION_TYPES,
+  MONEY_EGP,
+  VERIFICATION_TIERS,
+} from '@paylink/platform';
 
 export class RegisterCustomerRequestDto {
   @Matches(/^01[0-9]{9}$/)
@@ -98,4 +104,39 @@ export class WalletHistoryQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsIn(LEDGER_TRANSACTION_TYPES)
   type?: (typeof LEDGER_TRANSACTION_TYPES)[number];
+}
+
+/** Support/admin/agent lookup for the UI picker; never returns national id or raw phone. */
+export class SearchCustomersQueryDto extends PaginationQueryDto {
+  @IsOptional()
+  @IsString()
+  @Length(1, 120)
+  q?: string;
+
+  @IsOptional()
+  @IsIn(VERIFICATION_TIERS)
+  verificationTier?: (typeof VERIFICATION_TIERS)[number];
+
+  @IsOptional()
+  @IsIn(ACCOUNT_STATUSES)
+  accountStatus?: (typeof ACCOUNT_STATUSES)[number];
+}
+
+/** Wallet lookup for support/admin and for an agent topping up a customer wallet. */
+export class ListWalletsQueryDto extends PaginationQueryDto {
+  @IsOptional()
+  @IsUUID()
+  customerId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  agentId?: string;
+
+  @IsOptional()
+  @IsIn(['CUSTOMER_WALLET', 'AGENT_FLOAT'])
+  walletType?: 'CUSTOMER_WALLET' | 'AGENT_FLOAT';
+
+  @IsOptional()
+  @IsIn(['ACTIVE', 'FROZEN'])
+  status?: 'ACTIVE' | 'FROZEN';
 }

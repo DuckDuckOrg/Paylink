@@ -1,4 +1,12 @@
-import { Body, Controller, Headers, HttpCode, Post, UnauthorizedException } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Headers,
+  HttpCode,
+  Post,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 import { ConfigService } from '@paylink/platform';
 import { AuthRbacService } from './auth-rbac.service';
@@ -46,7 +54,10 @@ export class InternalStepUpController {
     @Headers('x-internal-service-token') token?: string,
   ): Promise<{ valid: true; actorId: string; sessionId: string; action: string }> {
     if (!this.internalToken) {
-      throw new UnauthorizedException('Internal step-up verification is not configured.');
+      throw new ServiceUnavailableException({
+        code: 'STEP_UP_VERIFICATION_UNAVAILABLE',
+        message: 'Internal step-up verification is not configured.',
+      });
     }
     if (!token || token !== this.internalToken) {
       throw new UnauthorizedException('Invalid internal service token.');

@@ -515,3 +515,58 @@ pre {
   padding-left: 1.2rem;
   font-size: 0.85rem;
 }
+
+.copy-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.copy-value code {
+  font-size: 0.78rem;
+  word-break: break-all;
+}
+
+.btn-copy {
+  padding: 0.1rem 0.45rem;
+  font-size: 0.72rem;
+}
+
+.step-up-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  border: 1px solid var(--border);
+  background: var(--surface-sub);
+  align-self: center;
+}
+
+.step-up-chip-ok {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+}
+
+.step-up-chip-locked {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
+.step-up-expired {
+  opacity: 0.7;
+}
+
+.empty-state,
+.error-state {
+  margin: 0.5rem 0;
+  font-size: 0.88rem;
+}
+
+.error-state {
+  color: var(--danger);
+}

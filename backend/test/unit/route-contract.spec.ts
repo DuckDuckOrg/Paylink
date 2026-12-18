@@ -107,7 +107,7 @@ describe('HTTP route contract', () => {
 
   it('documents unique operations', () => {
     // The assignment baseline was 42; later slices added documented routes.
-    expect(documented.length).toBeGreaterThanOrEqual(44);
+    expect(documented.length).toBeGreaterThanOrEqual(46);
     expect(new Set(documented.map(asKey)).size).toBe(documented.length);
   });
 

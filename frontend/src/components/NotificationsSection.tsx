@@ -6,12 +6,25 @@ import {
   type NotificationTask,
   type PageResponse,
 } from '../types';
-import { Badge, JsonDetails, StatusAlert, formatTime, useApiAction } from './Ui';
+import {
+  Badge,
+  CopyValue,
+  FieldHint,
+  JsonDetails,
+  StatusAlert,
+  formatTime,
+  friendlyLabel,
+  useApiAction,
+} from './Ui';
+
+const CHANNELS = ['SMS', 'PUSH'] as const;
 
 export function NotificationsSection() {
   const [items, setItems] = useState<NotificationTask[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<NotificationStatus | ''>('');
+  const [channelFilter, setChannelFilter] = useState<'SMS' | 'PUSH' | ''>('');
+  const [paymentFilter, setPaymentFilter] = useState('');
   const [selected, setSelected] = useState<NotificationTask | null>(null);
   const { data, error, success, loading, run } = useApiAction();
 
@@ -31,47 +44,106 @@ export function NotificationsSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const visibleItems = items.filter(
+    (item) =>
+      (!channelFilter || item.channel === channelFilter) &&
+      (!paymentFilter ||
+        (item.paymentRef ?? '').toLowerCase().includes(paymentFilter.trim().toLowerCase())),
+  );
+
   return (
     <div className="stack">
       <StatusAlert error={error} success={success} />
       <section className="card">
         <div className="card-header">
-          <h2>My Notifications</h2>
-          <form
-            className="form-row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void run(() => loadList(), 'Notifications refreshed');
-            }}
+          <div>
+            <h2>My Notifications</h2>
+            <p className="hint">
+              SMS and push messages for your payments and sign-in codes. Raw status codes stay in
+              each badge tooltip and in the API response below.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={loading}
+            onClick={() => void run(() => loadList(), 'Notifications refreshed')}
           >
-            <label>
-              Status
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as NotificationStatus | '')}
-              >
-                <option value="">All</option>
-                {NOTIFICATION_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button type="submit" className="btn-secondary" disabled={loading}>
-              Filter
-            </button>
-          </form>
+            Refresh
+          </button>
         </div>
 
-        {items.length === 0 ? (
-          <p className="hint">No notifications yet.</p>
+        <form
+          className="form-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setItems([]);
+            void run(() => loadList(), 'Filter applied');
+          }}
+        >
+          <label>
+            Status
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as NotificationStatus | '')}
+            >
+              <option value="">All statuses</option>
+              {NOTIFICATION_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {friendlyLabel(s)} ({s})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Channel
+            <select
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value as 'SMS' | 'PUSH' | '')}
+            >
+              <option value="">All channels</option>
+              {CHANNELS.map((c) => (
+                <option key={c} value={c}>
+                  {friendlyLabel(c)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Payment Ref
+            <input
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value)}
+              placeholder="PL-2026-..."
+            />
+            <FieldHint>Filters the rows already loaded.</FieldHint>
+          </label>
+          <button type="submit" className="btn-secondary" disabled={loading}>
+            Apply Status Filter
+          </button>
+        </form>
+
+        {visibleItems.length === 0 ? (
+          error ? (
+            <p className="error-state">
+              Could not load notifications.{' '}
+              <button type="button" className="btn-ghost" onClick={() => void run(() => loadList())}>
+                Retry
+              </button>
+            </p>
+          ) : (
+            <p className="hint">
+              {items.length === 0
+                ? 'No notifications yet.'
+                : 'No loaded notification matches the channel or payment filter.'}
+            </p>
+          )
         ) : (
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Notification ID</th>
+                  <th>Notification</th>
                   <th>Channel</th>
                   <th>Status</th>
                   <th>Attempts</th>
@@ -81,20 +153,24 @@ export function NotificationsSection() {
                 </tr>
               </thead>
               <tbody>
-                {items.map((n) => (
+                {visibleItems.map((n) => (
                   <tr
                     key={n.notificationId}
                     className={
                       selected?.notificationId === n.notificationId ? 'row-selected' : undefined
                     }
                   >
-                    <td className="mono">{n.notificationId}</td>
-                    <td>{n.channel}</td>
+                    <td>
+                      <CopyValue value={n.notificationId} />
+                    </td>
+                    <td>
+                      <Badge value={n.channel} />
+                    </td>
                     <td>
                       <Badge value={n.status} />
                     </td>
                     <td>{n.attempts}</td>
-                    <td className="mono">{n.paymentRef ?? '—'}</td>
+                    <td>{n.paymentRef ? <CopyValue value={n.paymentRef} /> : '—'}</td>
                     <td>{formatTime(n.deliveredAt)}</td>
                     <td>
                       <button
@@ -138,8 +214,8 @@ export function NotificationsSection() {
           <h3>Notification Detail</h3>
           <div className="kv-grid">
             <div>
-              <span className="kv-label">ID</span>
-              <code className="mono">{selected.notificationId}</code>
+              <span className="kv-label">Notification</span>
+              <CopyValue value={selected.notificationId} />
             </div>
             <div>
               <span className="kv-label">Status</span>
@@ -148,22 +224,53 @@ export function NotificationsSection() {
             <div>
               <span className="kv-label">Channel / Attempts</span>
               <span>
-                {selected.channel} ({selected.attempts} attempt{selected.attempts === 1 ? '' : 's'})
+                {friendlyLabel(selected.channel)} ({selected.attempts} attempt
+                {selected.attempts === 1 ? '' : 's'})
               </span>
             </div>
             <div>
               <span className="kv-label">Payment Ref</span>
-              <code className="mono">{selected.paymentRef ?? '—'}</code>
+              {selected.paymentRef ? <CopyValue value={selected.paymentRef} /> : '—'}
+            </div>
+            <div>
+              <span className="kv-label">Next Due</span>
+              <span>{formatTime(selected.nextDueAt)}</span>
             </div>
             <div>
               <span className="kv-label">Delivered At</span>
               <span>{formatTime(selected.deliveredAt)}</span>
             </div>
-            <div>
-              <span className="kv-label">Last Error</span>
-              <span>{selected.lastError ?? '—'}</span>
-            </div>
           </div>
+
+          <h4 style={{ marginTop: '1rem' }}>Delivery Attempts</h4>
+          {selected.deliveries && selected.deliveries.length > 0 ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Attempt</th>
+                    <th>Provider Status</th>
+                    <th>Error</th>
+                    <th>Attempted</th>
+                    <th>Delivered</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selected.deliveries.map((delivery) => (
+                    <tr key={delivery.deliveryId}>
+                      <td>{delivery.attemptNo}</td>
+                      <td>{delivery.providerStatus ?? '—'}</td>
+                      <td>{delivery.errorCode ?? '—'}</td>
+                      <td>{formatTime(delivery.attemptedAt)}</td>
+                      <td>{formatTime(delivery.deliveredAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="hint">No delivery attempts yet.</p>
+          )}
         </section>
       ) : null}
 

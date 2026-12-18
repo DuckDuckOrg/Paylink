@@ -43,3 +43,6 @@ opencode/
 
 # runtime drop folders (mock billers, NetCo)
 var/
+
+# local demo notes (credentials checklist, never committed)
+video.md

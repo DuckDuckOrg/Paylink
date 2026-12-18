@@ -117,6 +117,26 @@ export interface CustomerView {
   updatedAt?: string;
 }
 
+/** Picker row from `GET /customers`; phone is masked on purpose. */
+export interface CustomerSummary {
+  customerId: string;
+  fullName: string;
+  phoneMasked: string;
+  verificationTier: VerificationTier;
+  accountStatus: 'ACTIVE' | 'BLOCKED';
+}
+
+/** Picker row from `GET /wallets`. */
+export interface WalletSummary {
+  walletId: string;
+  walletType: 'CUSTOMER_WALLET' | 'AGENT_FLOAT';
+  currency: 'EGP';
+  status: 'ACTIVE' | 'FROZEN';
+  customerId: string | null;
+  agentId: string | null;
+  ownerLabel: string;
+}
+
 export interface WalletBalance {
   walletId: string;
   walletType: 'CUSTOMER_WALLET' | 'AGENT_FLOAT';
@@ -298,15 +318,26 @@ export interface DailyTotalsView {
   failureAmountEgp: string;
 }
 
+export interface NotificationDeliveryView {
+  deliveryId: string;
+  attemptNo: number;
+  providerStatus: string | null;
+  errorCode: string | null;
+  attemptedAt: string;
+  deliveredAt: string | null;
+}
+
 export interface NotificationTask {
   notificationId: string;
   paymentRef: string | null;
   channel: 'SMS' | 'PUSH';
   status: NotificationStatus;
   attempts: number;
+  nextDueAt?: string;
   deliveredAt: string | null;
   createdAt?: string;
   lastError?: string | null;
+  deliveries?: NotificationDeliveryView[];
 }
 
 export interface AuditRecord {

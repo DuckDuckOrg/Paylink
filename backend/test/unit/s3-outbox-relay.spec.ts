@@ -51,7 +51,10 @@ class FakeOutboxRepository extends OutboxEventRepository {
 }
 
 const config = {
-  get: (key: string) => (key === 'kafkaTopics' ? { payments: 'paylink.payments' } : undefined),
+  get: (key: string) =>
+    key === 'kafkaTopics'
+      ? { payments: 'paylink.payments', paymentResults: 'paylink.payment-results' }
+      : undefined,
 } as unknown as ConfigService;
 
 function build() {
@@ -82,6 +85,30 @@ describe('S3-PAY-03 - S3 relays its own outbox', () => {
     expect(publisher.published[0].topic).toBe('paylink.payments');
     expect(publisher.published[0].headers?.eventId).toBe(repository.rows[0].eventId);
     expect(repository.rows.every((row) => row.status === 'PUBLISHED')).toBe(true);
+  });
+
+  it('publishes a customer result to both topics but a state event once', async () => {
+    const { publisher, outbox, relay } = build();
+    await outbox.append({
+      eventType: 'payment.completed',
+      aggregateType: 'Payment',
+      aggregateId: 'PL-1',
+      payload: { paymentRef: 'PL-1', state: 'COMPLETED' },
+    });
+    await outbox.append({
+      eventType: 'payment.funds_held',
+      aggregateType: 'Payment',
+      aggregateId: 'PL-1',
+      payload: { paymentRef: 'PL-1', state: 'FUNDSHELD' },
+    });
+
+    await expect(relay.relayOnce()).resolves.toBe(2);
+
+    expect(publisher.published.map((message) => message.topic)).toEqual([
+      'paylink.payments',
+      'paylink.payment-results',
+      'paylink.payments',
+    ]);
   });
 
   it('keeps the row pending and counts the attempt when publishing fails', async () => {

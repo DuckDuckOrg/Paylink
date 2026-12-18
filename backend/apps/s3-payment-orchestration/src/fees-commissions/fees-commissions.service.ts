@@ -221,6 +221,12 @@ export class FeesCommissionsService extends FeesCommissionsPort {
     promotionId: string,
     request: UpdatePromotionRequestDto,
   ): Promise<PromotionView> {
+    if (Object.keys(request).length === 0) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'At least one field is required.',
+      });
+    }
     const actor = await this.requireAdmin();
 
     return this.unitOfWork.run(async (transaction) => {

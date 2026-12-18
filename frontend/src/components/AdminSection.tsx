@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, buildQuery, idempotencyKey } from '../api';
+import { ApiError, api, buildQuery, idempotencyKey } from '../api';
 import {
   BILLER_PROTOCOLS,
   FEE_FORMULA_TYPES,
@@ -24,7 +24,23 @@ import {
   type StepUpToken,
   type VerificationTier,
 } from '../types';
-import { Badge, JsonDetails, StatusAlert, StepUpWidget, formatTime, useApiAction } from './Ui';
+import {
+  Badge,
+  CopyValue,
+  EntityPicker,
+  FieldHint,
+  JsonDetails,
+  MoneyInput,
+  StatusAlert,
+  StepUpChip,
+  StepUpWidget,
+  cairoHint,
+  formatTime,
+  moneyToHalalas,
+  stepUpHeaders,
+  toLocalDateTimeInputFromIso,
+  useApiAction,
+} from './Ui';
 
 const ADMIN_STEP_UP_ACTIONS: readonly StepUpAction[] = [
   'FEE_RULE_CREATE',
@@ -74,6 +90,7 @@ export function AdminSection({ principal }: { principal: Principal }) {
 
   // Fee rules
   const [feeRules, setFeeRules] = useState<FeeRuleView[]>([]);
+  const [feeLoadError, setFeeLoadError] = useState<string | null>(null);
   const [feeBillerId, setFeeBillerId] = useState('');
   const [formulaType, setFormulaType] = useState<FeeFormulaType>('FLAT');
   const [flatAmountEgp, setFlatAmountEgp] = useState('2.50');
@@ -81,9 +98,13 @@ export function AdminSection({ principal }: { principal: Principal }) {
   const [tierThresholdEgp, setTierThresholdEgp] = useState('100.00');
   const [minFeeEgp, setMinFeeEgp] = useState('');
   const [maxFeeEgp, setMaxFeeEgp] = useState('');
+  const [feeEffectiveFrom, setFeeEffectiveFrom] = useState(() => toLocalDateTimeInput());
+  const [feeEffectiveTo, setFeeEffectiveTo] = useState('');
+  const [feeEditSource, setFeeEditSource] = useState<FeeRuleView | null>(null);
 
   // Promotions
   const [promotions, setPromotions] = useState<PromotionView[]>([]);
+  const [promoLoadError, setPromoLoadError] = useState<string | null>(null);
   const [promoBillerId, setPromoBillerId] = useState('');
   const [promoName, setPromoName] = useState('Seasonal Waiver');
   const [promoOverrideEgp, setPromoOverrideEgp] = useState('0.00');
@@ -91,31 +112,93 @@ export function AdminSection({ principal }: { principal: Principal }) {
   const [promoEndsAt, setPromoEndsAt] = useState(() => toLocalDateTimeInput(7 * 86_400_000));
   const [patchPromoId, setPatchPromoId] = useState('');
   const [patchPromoStatus, setPatchPromoStatus] = useState<PromotionStatus>('DISABLED');
+  const [patchPromoStartsAt, setPatchPromoStartsAt] = useState('');
+  const [patchPromoEndsAt, setPatchPromoEndsAt] = useState('');
+  const [patchPromoOverride, setPatchPromoOverride] = useState('');
 
   // Limit rules
   const [limitRules, setLimitRules] = useState<LimitRuleView[]>([]);
+  const [limitLoadError, setLimitLoadError] = useState<string | null>(null);
   const [limitTier, setLimitTier] = useState<VerificationTier>('BASIC');
   const [minPayEgp, setMinPayEgp] = useState('5.00');
   const [maxPayEgp, setMaxPayEgp] = useState('10000.00');
   const [singleCapEgp, setSingleCapEgp] = useState('5000.00');
   const [dailyAllowEgp, setDailyAllowEgp] = useState('5000.00');
+  const [limitEffectiveFrom, setLimitEffectiveFrom] = useState(() => toLocalDateTimeInput());
+  const [limitEffectiveTo, setLimitEffectiveTo] = useState('');
+  const [limitEditSource, setLimitEditSource] = useState<LimitRuleView | null>(null);
+
+  // Step-up action currently selected in the widget; forms can ask for theirs.
+  const [stepUpAction, setStepUpAction] = useState<StepUpAction>('FEE_RULE_CREATE');
 
   // Analytics
   const [analyticsDate, setAnalyticsDate] = useState(todayCairo);
   const [analyticsBillerId, setAnalyticsBillerId] = useState('');
   const [dailyTotals, setDailyTotals] = useState<DailyTotalsView | null>(null);
 
-  const { data, error, success, loading, run, setError } = useApiAction();
+  const { data, error, success, loading, run, setError } = useApiAction({
+    onError: (caught) => {
+      // A used, expired or wrong-action token cannot be retried; make the
+      // admin request a new one instead of showing the same error twice.
+      if (caught instanceof ApiError && (caught.status === 401 || caught.status === 403)) {
+        setStepUp(null);
+      }
+    },
+  });
 
   const requireStepUp = (action: StepUpAction): Record<string, string> | null => {
-    if (!stepUp || stepUp.action !== action) {
-      setError(`Step-Up token for ${action} is required. Complete Step-Up 2FA at the top first.`);
+    const result = stepUpHeaders(stepUp, action);
+    if ('error' in result) {
+      setError(result.error);
+      if (stepUp && new Date(stepUp.expiresAt).getTime() <= Date.now()) {
+        setStepUp(null);
+      }
       return null;
     }
-    return {
-      'idempotency-key': idempotencyKey(),
-      'x-step-up-token': stepUp.stepUpToken,
-    };
+    return result.headers;
+  };
+
+  const billerOptions = billers.map((biller) => ({
+    value: biller.billerId,
+    label: `${biller.name} (${biller.code})${biller.enabled ? '' : ' - disabled'}`,
+  }));
+  const promotionOptions = promotions.map((promotion) => ({
+    value: promotion.promotionId,
+    label: `${promotion.name} (${promotion.status})`,
+  }));
+
+  const selectPromotionForPatch = (promotionId: string) => {
+    setPatchPromoId(promotionId);
+    const promotion = promotions.find((item) => item.promotionId === promotionId);
+    if (!promotion) return;
+    setPatchPromoStatus(promotion.status);
+    setPatchPromoStartsAt(toLocalDateTimeInputFromIso(promotion.startsAt));
+    setPatchPromoEndsAt(toLocalDateTimeInputFromIso(promotion.endsAt));
+    setPatchPromoOverride(promotion.feeOverrideEgp ?? '');
+  };
+
+  const selectFeeRuleForVersion = (rule: FeeRuleView) => {
+    setFeeEditSource(rule);
+    setFeeBillerId(rule.billerId);
+    setFormulaType(rule.formulaType);
+    setFlatAmountEgp(rule.flatAmountEgp ?? '');
+    setRateBps(rule.rateBps === null ? '' : String(rule.rateBps));
+    setTierThresholdEgp(rule.tierThresholdEgp ?? '');
+    setMinFeeEgp(rule.minFeeEgp ?? '');
+    setMaxFeeEgp(rule.maxFeeEgp ?? '');
+    setFeeEffectiveFrom(toLocalDateTimeInput());
+    setFeeEffectiveTo('');
+  };
+
+  const selectLimitRuleForVersion = (rule: LimitRuleView) => {
+    setLimitEditSource(rule);
+    setLimitTier(rule.verificationTier);
+    setMinPayEgp(rule.minPaymentEgp);
+    setMaxPayEgp(rule.maxPaymentEgp);
+    setSingleCapEgp(rule.singlePaymentCapEgp);
+    setDailyAllowEgp(rule.dailyAllowanceEgp);
+    setLimitEffectiveFrom(toLocalDateTimeInput());
+    setLimitEffectiveTo('');
   };
 
   const loadBillers = useCallback(
@@ -140,24 +223,42 @@ export function AdminSection({ principal }: { principal: Principal }) {
   );
 
   const loadFeeRules = useCallback(async () => {
-    const res = await api<PageResponse<FeeRuleView>>('/admin/fee-rules?limit=50');
-    setFeeRules(res.items);
-    return res;
+    try {
+      const res = await api<PageResponse<FeeRuleView>>('/admin/fee-rules?limit=50');
+      setFeeRules(res.items);
+      setFeeLoadError(null);
+      return res;
+    } catch (caught) {
+      setFeeLoadError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    }
   }, []);
 
   const loadPromotions = useCallback(async () => {
-    const res = await api<PageResponse<PromotionView>>('/admin/promotions?limit=50');
-    setPromotions(res.items);
-    if (res.items[0] && !patchPromoId) {
-      setPatchPromoId(res.items[0].promotionId);
+    try {
+      const res = await api<PageResponse<PromotionView>>('/admin/promotions?limit=50');
+      setPromotions(res.items);
+      setPromoLoadError(null);
+      // Functional update: a create that just selected a new id must not be
+      // overwritten by this loader's stale closure.
+      setPatchPromoId((prev) => prev || (res.items[0]?.promotionId ?? ''));
+      return res;
+    } catch (caught) {
+      setPromoLoadError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
     }
-    return res;
-  }, [patchPromoId]);
+  }, []);
 
   const loadLimitRules = useCallback(async () => {
-    const res = await api<PageResponse<LimitRuleView>>('/admin/limit-rules?limit=50');
-    setLimitRules(res.items);
-    return res;
+    try {
+      const res = await api<PageResponse<LimitRuleView>>('/admin/limit-rules?limit=50');
+      setLimitRules(res.items);
+      setLimitLoadError(null);
+      return res;
+    } catch (caught) {
+      setLimitLoadError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    }
   }, []);
 
   const loadDailyTotals = useCallback(async () => {
@@ -183,7 +284,13 @@ export function AdminSection({ principal }: { principal: Principal }) {
   return (
     <div className="stack">
       {isAdmin ? (
-        <StepUpWidget actions={ADMIN_STEP_UP_ACTIONS} activeToken={stepUp} onToken={setStepUp} />
+        <StepUpWidget
+          actions={ADMIN_STEP_UP_ACTIONS}
+          activeToken={stepUp}
+          onToken={setStepUp}
+          selectedAction={stepUpAction}
+          onSelectAction={setStepUpAction}
+        />
       ) : (
         <div className="alert alert-info">
           Auditor read-only view: you can inspect Fee Rules, Promotions, Limit Rules, and Daily Totals Analytics.
@@ -212,10 +319,11 @@ export function AdminSection({ principal }: { principal: Principal }) {
               />
             </label>
             <label>
-              Biller ID (optional)
-              <input
+              Biller (optional)
+              <EntityPicker
                 value={analyticsBillerId}
-                onChange={(e) => setAnalyticsBillerId(e.target.value)}
+                onChange={setAnalyticsBillerId}
+                options={billerOptions}
                 placeholder="All billers"
               />
             </label>
@@ -545,10 +653,19 @@ export function AdminSection({ principal }: { principal: Principal }) {
                 }}
               >
                 <label>
-                  Biller ID (UUID)
-                  <input
+                  Biller
+                  <EntityPicker
                     value={editBillerId}
-                    onChange={(e) => setEditBillerId(e.target.value)}
+                    onChange={(next) => {
+                      setEditBillerId(next);
+                      const biller = billers.find((item) => item.billerId === next);
+                      if (biller) {
+                        setEditName(biller.name);
+                        setEditTimeoutMs(String(biller.timeoutMs));
+                        setEditEnabled(biller.enabled);
+                      }
+                    }}
+                    options={billerOptions}
                     required
                   />
                 </label>
@@ -622,28 +739,58 @@ export function AdminSection({ principal }: { principal: Principal }) {
             <table>
               <thead>
                 <tr>
-                  <th>Biller ID</th>
+                  <th>Biller</th>
+                  <th>Rule</th>
                   <th>Ver</th>
                   <th>Formula</th>
                   <th>Flat</th>
                   <th>Rate BPS</th>
                   <th>Effective From</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
                 {feeRules.map((r) => (
-                  <tr key={r.feeRuleId}>
-                    <td className="mono">{r.billerId}</td>
+                  <tr
+                    key={r.feeRuleId}
+                    className={feeEditSource?.feeRuleId === r.feeRuleId ? 'row-selected' : undefined}
+                  >
+                    <td>
+                      <CopyValue value={r.billerId} />
+                    </td>
+                    <td>
+                      <CopyValue value={r.feeRuleId} />
+                    </td>
                     <td>v{r.version}</td>
-                    <td>{r.formulaType}</td>
+                    <td>
+                      <Badge value={r.formulaType} />
+                    </td>
                     <td className="mono">{r.flatAmountEgp ?? '—'}</td>
                     <td>{r.rateBps ?? '—'}</td>
                     <td>{formatTime(r.effectiveFrom)}</td>
+                    <td>
+                      {isAdmin ? (
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => selectFeeRuleForVersion(r)}
+                        >
+                          New version
+                        </button>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        ) : feeLoadError ? (
+          <p className="error-state">
+            Could not load fee rules: {feeLoadError}{' '}
+            <button type="button" className="btn-ghost" onClick={() => void run(loadFeeRules)}>
+              Retry
+            </button>
+          </p>
         ) : (
           <p className="hint">No fee rules found.</p>
         )}
@@ -656,11 +803,22 @@ export function AdminSection({ principal }: { principal: Principal }) {
               event.preventDefault();
               const headers = requireStepUp('FEE_RULE_CREATE');
               if (!headers) return;
+              const from = feeEffectiveFrom ? new Date(feeEffectiveFrom) : null;
+              const to = feeEffectiveTo ? new Date(feeEffectiveTo) : null;
+              if (!from || Number.isNaN(from.getTime())) {
+                setError('Effective From is required.');
+                return;
+              }
+              if (to && (Number.isNaN(to.getTime()) || to <= from)) {
+                setError('Effective To must be after Effective From.');
+                return;
+              }
               void run(async () => {
                 const payload: Record<string, unknown> = {
                   billerId: feeBillerId,
                   formulaType,
-                  effectiveFrom: new Date().toISOString(),
+                  effectiveFrom: from.toISOString(),
+                  ...(to ? { effectiveTo: to.toISOString() } : {}),
                 };
                 if (formulaType === 'FLAT' || formulaType === 'TIERED') {
                   payload.flatAmountEgp = flatAmountEgp;
@@ -680,14 +838,29 @@ export function AdminSection({ principal }: { principal: Principal }) {
                   body: JSON.stringify(payload),
                 });
                 setStepUp(null);
+                setFeeEditSource(null);
                 await loadFeeRules();
                 return created;
-              }, 'Fee rule version created');
+              }, feeEditSource ? 'New fee rule version created' : 'Fee rule version created');
             }}
           >
+            {feeEditSource ? (
+              <p className="hint">
+                Creating a new version from v{feeEditSource.version}. Earlier versions stay
+                immutable.{' '}
+                <button type="button" className="btn-ghost" onClick={() => setFeeEditSource(null)}>
+                  Cancel
+                </button>
+              </p>
+            ) : null}
             <label>
-              Biller ID *
-              <input value={feeBillerId} onChange={(e) => setFeeBillerId(e.target.value)} required />
+              Biller *
+              <EntityPicker
+                value={feeBillerId}
+                onChange={setFeeBillerId}
+                options={billerOptions}
+                required
+              />
             </label>
             <label>
               Formula Type
@@ -701,21 +874,20 @@ export function AdminSection({ principal }: { principal: Principal }) {
                   </option>
                 ))}
               </select>
+              <FieldHint>
+                FLAT: fixed fee. PERCENT_WITH_FLOOR: rate plus minimum. TIERED: flat below
+                threshold, rate above. ZERO: no fee.
+              </FieldHint>
             </label>
             {formulaType === 'FLAT' || formulaType === 'TIERED' ? (
               <label>
-                Flat Amount (EGP)
-                <input
-                  value={flatAmountEgp}
-                  onChange={(e) => setFlatAmountEgp(e.target.value)}
-                  pattern="\d{1,12}\.\d{2}"
-                  required
-                />
+                Flat Amount (EGP) *
+                <MoneyInput value={flatAmountEgp} onChange={setFlatAmountEgp} required />
               </label>
             ) : null}
             {formulaType === 'PERCENT_WITH_FLOOR' || formulaType === 'TIERED' ? (
               <label>
-                Rate (BPS, 100 = 1%)
+                Rate (BPS) *
                 <input
                   type="number"
                   min={0}
@@ -724,29 +896,55 @@ export function AdminSection({ principal }: { principal: Principal }) {
                   onChange={(e) => setRateBps(e.target.value)}
                   required
                 />
+                <FieldHint>100 BPS = 1%. Range 0..10000.</FieldHint>
               </label>
             ) : null}
             {formulaType === 'TIERED' ? (
               <label>
-                Tier Threshold (EGP)
-                <input
+                Tier Threshold (EGP) *
+                <MoneyInput
                   value={tierThresholdEgp}
-                  onChange={(e) => setTierThresholdEgp(e.target.value)}
-                  pattern="\d{1,12}\.\d{2}"
+                  onChange={setTierThresholdEgp}
                   required
                 />
+                <FieldHint>Below this amount the flat fee applies; above it the rate.</FieldHint>
               </label>
             ) : null}
             <label>
               Min Fee (optional)
-              <input value={minFeeEgp} onChange={(e) => setMinFeeEgp(e.target.value)} placeholder="1.00" />
+              <MoneyInput value={minFeeEgp} onChange={setMinFeeEgp} placeholder="1.00" />
             </label>
             <label>
               Max Fee (optional)
-              <input value={maxFeeEgp} onChange={(e) => setMaxFeeEgp(e.target.value)} placeholder="50.00" />
+              <MoneyInput value={maxFeeEgp} onChange={setMaxFeeEgp} placeholder="50.00" />
+              <FieldHint>Min Fee must not exceed Max Fee.</FieldHint>
             </label>
+            <label>
+              Effective From *
+              <input
+                type="datetime-local"
+                value={feeEffectiveFrom}
+                onChange={(e) => setFeeEffectiveFrom(e.target.value)}
+                required
+              />
+              <FieldHint>Your local time. Sent to the API as UTC ISO.</FieldHint>
+            </label>
+            <label>
+              Effective To (optional)
+              <input
+                type="datetime-local"
+                value={feeEffectiveTo}
+                onChange={(e) => setFeeEffectiveTo(e.target.value)}
+              />
+              <FieldHint>Must be after Effective From.</FieldHint>
+            </label>
+            <StepUpChip
+              action="FEE_RULE_CREATE"
+              token={stepUp}
+              onRequest={() => setStepUpAction('FEE_RULE_CREATE')}
+            />
             <button type="submit" className="btn-primary" disabled={loading}>
-              Create Fee Rule (Step-Up)
+              Create Fee Rule
             </button>
           </form>
         ) : null}
@@ -787,7 +985,9 @@ export function AdminSection({ principal }: { principal: Principal }) {
                     className={p.promotionId === patchPromoId ? 'row-selected' : undefined}
                   >
                     <td>{p.name}</td>
-                    <td className="mono">{p.billerId}</td>
+                    <td>
+                      <CopyValue value={p.billerId} />
+                    </td>
                     <td>
                       <Badge value={p.status} />
                     </td>
@@ -795,15 +995,17 @@ export function AdminSection({ principal }: { principal: Principal }) {
                     <td>
                       {formatTime(p.startsAt)} → {formatTime(p.endsAt)}
                     </td>
-                    <td className="mono">{p.promotionId}</td>
+                    <td>
+                      <CopyValue value={p.promotionId} />
+                    </td>
                     <td>
                       {isAdmin ? (
                         <button
                           type="button"
                           className="btn-ghost"
-                          onClick={() => setPatchPromoId(p.promotionId)}
+                          onClick={() => selectPromotionForPatch(p.promotionId)}
                         >
-                          Select
+                          Edit
                         </button>
                       ) : null}
                     </td>
@@ -812,6 +1014,13 @@ export function AdminSection({ principal }: { principal: Principal }) {
               </tbody>
             </table>
           </div>
+        ) : promoLoadError ? (
+          <p className="error-state">
+            Could not load promotions: {promoLoadError}{' '}
+            <button type="button" className="btn-ghost" onClick={() => void run(loadPromotions)}>
+              Retry
+            </button>
+          </p>
         ) : (
           <p className="hint">No promotions configured.</p>
         )}
@@ -822,6 +1031,16 @@ export function AdminSection({ principal }: { principal: Principal }) {
               className="form-grid"
               onSubmit={(event) => {
                 event.preventDefault();
+                const starts = new Date(promoStartsAt);
+                const ends = new Date(promoEndsAt);
+                if (Number.isNaN(starts.getTime()) || Number.isNaN(ends.getTime())) {
+                  setError('Both promotion dates are required.');
+                  return;
+                }
+                if (ends <= starts) {
+                  setError('Promotion end must be after start.');
+                  return;
+                }
                 const headers = requireStepUp('PROMOTION_CREATE');
                 if (!headers) return;
                 void run(async () => {
@@ -831,23 +1050,28 @@ export function AdminSection({ principal }: { principal: Principal }) {
                     body: JSON.stringify({
                       billerId: promoBillerId,
                       name: promoName,
-                      startsAt: new Date(promoStartsAt).toISOString(),
-                      endsAt: new Date(promoEndsAt).toISOString(),
+                      startsAt: starts.toISOString(),
+                      endsAt: ends.toISOString(),
                       feeOverrideEgp: promoOverrideEgp,
                     }),
                   });
                   setStepUp(null);
                   setPatchPromoId(created.promotionId);
+                  setPatchPromoStatus(created.status);
+                  setPatchPromoStartsAt(toLocalDateTimeInputFromIso(created.startsAt));
+                  setPatchPromoEndsAt(toLocalDateTimeInputFromIso(created.endsAt));
+                  setPatchPromoOverride(created.feeOverrideEgp ?? '');
                   await loadPromotions();
                   return created;
                 }, 'Promotion created');
               }}
             >
               <label>
-                Biller ID *
-                <input
+                Biller *
+                <EntityPicker
                   value={promoBillerId}
-                  onChange={(e) => setPromoBillerId(e.target.value)}
+                  onChange={setPromoBillerId}
+                  options={billerOptions}
                   required
                 />
               </label>
@@ -860,36 +1084,43 @@ export function AdminSection({ principal }: { principal: Principal }) {
                   maxLength={120}
                   required
                 />
+                <FieldHint>3 to 120 characters.</FieldHint>
               </label>
               <label>
-                Fee Override (EGP)
-                <input
-                  value={promoOverrideEgp}
-                  onChange={(e) => setPromoOverrideEgp(e.target.value)}
-                  pattern="\d{1,12}\.\d{2}"
-                  required
-                />
+                Fee Override (EGP) *
+                <MoneyInput value={promoOverrideEgp} onChange={setPromoOverrideEgp} required />
               </label>
               <label>
-                Starts At
+                Starts At *
                 <input
                   type="datetime-local"
                   value={promoStartsAt}
                   onChange={(e) => setPromoStartsAt(e.target.value)}
                   required
                 />
+                <FieldHint>
+                  Your local time. Cairo: {cairoHint(promoStartsAt) || '—'}. Sent as UTC ISO.
+                </FieldHint>
               </label>
               <label>
-                Ends At
+                Ends At *
                 <input
                   type="datetime-local"
                   value={promoEndsAt}
                   onChange={(e) => setPromoEndsAt(e.target.value)}
                   required
                 />
+                <FieldHint>
+                  Your local time. Cairo: {cairoHint(promoEndsAt) || '—'}. Must be after start.
+                </FieldHint>
               </label>
+              <StepUpChip
+                action="PROMOTION_CREATE"
+                token={stepUp}
+                onRequest={() => setStepUpAction('PROMOTION_CREATE')}
+              />
               <button type="submit" className="btn-primary" disabled={loading}>
-                Create Promotion (Step-Up)
+                Create Promotion
               </button>
             </form>
 
@@ -897,6 +1128,12 @@ export function AdminSection({ principal }: { principal: Principal }) {
               className="form-grid"
               onSubmit={(event) => {
                 event.preventDefault();
+                const starts = patchPromoStartsAt ? new Date(patchPromoStartsAt) : null;
+                const ends = patchPromoEndsAt ? new Date(patchPromoEndsAt) : null;
+                if (starts && ends && ends <= starts) {
+                  setError('Promotion end must be after start.');
+                  return;
+                }
                 const headers = requireStepUp('PROMOTION_UPDATE');
                 if (!headers) return;
                 void run(async () => {
@@ -905,25 +1142,31 @@ export function AdminSection({ principal }: { principal: Principal }) {
                     {
                       method: 'PATCH',
                       headers,
-                      body: JSON.stringify({ status: patchPromoStatus }),
+                      body: JSON.stringify({
+                        status: patchPromoStatus,
+                        ...(starts ? { startsAt: starts.toISOString() } : {}),
+                        ...(ends ? { endsAt: ends.toISOString() } : {}),
+                        feeOverrideEgp: patchPromoOverride === '' ? null : patchPromoOverride,
+                      }),
                     },
                   );
                   setStepUp(null);
                   await loadPromotions();
                   return updated;
-                }, `Promotion updated to ${patchPromoStatus}`);
+                }, 'Promotion saved');
               }}
             >
               <label>
-                Promotion ID (UUID)
-                <input
+                Promotion
+                <EntityPicker
                   value={patchPromoId}
-                  onChange={(e) => setPatchPromoId(e.target.value)}
+                  onChange={selectPromotionForPatch}
+                  options={promotionOptions}
                   required
                 />
               </label>
               <label>
-                New Status
+                Status
                 <select
                   value={patchPromoStatus}
                   onChange={(e) => setPatchPromoStatus(e.target.value as PromotionStatus)}
@@ -934,9 +1177,38 @@ export function AdminSection({ principal }: { principal: Principal }) {
                     </option>
                   ))}
                 </select>
+                <FieldHint>Only ACTIVE promotions apply to quotes.</FieldHint>
               </label>
+              <label>
+                Starts At
+                <input
+                  type="datetime-local"
+                  value={patchPromoStartsAt}
+                  onChange={(e) => setPatchPromoStartsAt(e.target.value)}
+                />
+                <FieldHint>Cairo: {cairoHint(patchPromoStartsAt) || '—'}</FieldHint>
+              </label>
+              <label>
+                Ends At
+                <input
+                  type="datetime-local"
+                  value={patchPromoEndsAt}
+                  onChange={(e) => setPatchPromoEndsAt(e.target.value)}
+                />
+                <FieldHint>Cairo: {cairoHint(patchPromoEndsAt) || '—'}</FieldHint>
+              </label>
+              <label>
+                Fee Override (EGP)
+                <MoneyInput value={patchPromoOverride} onChange={setPatchPromoOverride} />
+                <FieldHint>Empty clears the override.</FieldHint>
+              </label>
+              <StepUpChip
+                action="PROMOTION_UPDATE"
+                token={stepUp}
+                onRequest={() => setStepUpAction('PROMOTION_UPDATE')}
+              />
               <button type="submit" className="btn-secondary" disabled={loading}>
-                Update Promotion (Step-Up)
+                Save Promotion
               </button>
             </form>
           </div>
@@ -963,18 +1235,28 @@ export function AdminSection({ principal }: { principal: Principal }) {
               <thead>
                 <tr>
                   <th>Tier</th>
+                  <th>Rule</th>
                   <th>Ver</th>
                   <th>Min / Max</th>
                   <th>Single Cap</th>
                   <th>Daily Allowance</th>
                   <th>Effective From</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
                 {limitRules.map((r) => (
-                  <tr key={r.limitRuleId}>
+                  <tr
+                    key={r.limitRuleId}
+                    className={
+                      limitEditSource?.limitRuleId === r.limitRuleId ? 'row-selected' : undefined
+                    }
+                  >
                     <td>
                       <Badge value={r.verificationTier} />
+                    </td>
+                    <td>
+                      <CopyValue value={r.limitRuleId} />
                     </td>
                     <td>v{r.version}</td>
                     <td className="mono">
@@ -983,11 +1265,29 @@ export function AdminSection({ principal }: { principal: Principal }) {
                     <td className="mono">{r.singlePaymentCapEgp}</td>
                     <td className="mono">{r.dailyAllowanceEgp}</td>
                     <td>{formatTime(r.effectiveFrom)}</td>
+                    <td>
+                      {isAdmin ? (
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => selectLimitRuleForVersion(r)}
+                        >
+                          New version
+                        </button>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        ) : limitLoadError ? (
+          <p className="error-state">
+            Could not load limit rules: {limitLoadError}{' '}
+            <button type="button" className="btn-ghost" onClick={() => void run(loadLimitRules)}>
+              Retry
+            </button>
+          </p>
         ) : (
           <p className="hint">No limit rules configured.</p>
         )}
@@ -998,6 +1298,40 @@ export function AdminSection({ principal }: { principal: Principal }) {
             style={{ marginTop: '0.75rem' }}
             onSubmit={(event) => {
               event.preventDefault();
+              const min = moneyToHalalas(minPayEgp);
+              const max = moneyToHalalas(maxPayEgp);
+              const cap = moneyToHalalas(singleCapEgp);
+              const daily = moneyToHalalas(dailyAllowEgp);
+              if (min === null || max === null || cap === null || daily === null) {
+                setError('Every limit is EGP with two decimals, e.g. 5000.00.');
+                return;
+              }
+              if (min < 500n) {
+                setError('Min payment must be at least 5.00 EGP.');
+                return;
+              }
+              if (max > 1_000_000n) {
+                setError('Max payment must be at most 10000.00 EGP.');
+                return;
+              }
+              if (min > max || cap > max) {
+                setError('Min and single cap must not exceed max payment.');
+                return;
+              }
+              if (daily <= 0n) {
+                setError('Daily allowance must be positive.');
+                return;
+              }
+              const from = limitEffectiveFrom ? new Date(limitEffectiveFrom) : null;
+              const to = limitEffectiveTo ? new Date(limitEffectiveTo) : null;
+              if (!from || Number.isNaN(from.getTime())) {
+                setError('Effective From is required.');
+                return;
+              }
+              if (to && (Number.isNaN(to.getTime()) || to <= from)) {
+                setError('Effective To must be after Effective From.');
+                return;
+              }
               const headers = requireStepUp('LIMIT_RULE_CREATE');
               if (!headers) return;
               void run(async () => {
@@ -1010,15 +1344,26 @@ export function AdminSection({ principal }: { principal: Principal }) {
                     maxPaymentEgp: maxPayEgp,
                     singlePaymentCapEgp: singleCapEgp,
                     dailyAllowanceEgp: dailyAllowEgp,
-                    effectiveFrom: new Date().toISOString(),
+                    effectiveFrom: from.toISOString(),
+                    ...(to ? { effectiveTo: to.toISOString() } : {}),
                   }),
                 });
                 setStepUp(null);
+                setLimitEditSource(null);
                 await loadLimitRules();
                 return created;
-              }, `Created ${limitTier} limit rule`);
+              }, `Created ${limitTier} limit rule version`);
             }}
           >
+            {limitEditSource ? (
+              <p className="hint">
+                Creating a new version from v{limitEditSource.version}. Earlier versions stay
+                immutable.{' '}
+                <button type="button" className="btn-ghost" onClick={() => setLimitEditSource(null)}>
+                  Cancel
+                </button>
+              </p>
+            ) : null}
             <label>
               Tier
               <select
@@ -1036,33 +1381,54 @@ export function AdminSection({ principal }: { principal: Principal }) {
                   </option>
                 ))}
               </select>
+              <FieldHint>Basic and verified accounts have separate version chains.</FieldHint>
             </label>
             <label>
-              Min Payment (≥ 5.00)
-              <input value={minPayEgp} onChange={(e) => setMinPayEgp(e.target.value)} required />
+              Min Payment (EGP) *
+              <MoneyInput value={minPayEgp} onChange={setMinPayEgp} required />
+              <FieldHint>At least 5.00.</FieldHint>
             </label>
             <label>
-              Max Payment (≤ 10000.00)
-              <input value={maxPayEgp} onChange={(e) => setMaxPayEgp(e.target.value)} required />
+              Max Payment (EGP) *
+              <MoneyInput value={maxPayEgp} onChange={setMaxPayEgp} required />
+              <FieldHint>At most 10000.00.</FieldHint>
             </label>
             <label>
-              Single Cap
+              Single Payment Cap (EGP) *
+              <MoneyInput value={singleCapEgp} onChange={setSingleCapEgp} required />
+              <FieldHint>Must not exceed Max Payment.</FieldHint>
+            </label>
+            <label>
+              Daily Allowance (EGP) *
+              <MoneyInput value={dailyAllowEgp} onChange={setDailyAllowEgp} required />
+              <FieldHint>Must be greater than zero.</FieldHint>
+            </label>
+            <label>
+              Effective From *
               <input
-                value={singleCapEgp}
-                onChange={(e) => setSingleCapEgp(e.target.value)}
+                type="datetime-local"
+                value={limitEffectiveFrom}
+                onChange={(e) => setLimitEffectiveFrom(e.target.value)}
                 required
               />
+              <FieldHint>Your local time. Sent to the API as UTC ISO.</FieldHint>
             </label>
             <label>
-              Daily Allowance
+              Effective To (optional)
               <input
-                value={dailyAllowEgp}
-                onChange={(e) => setDailyAllowEgp(e.target.value)}
-                required
+                type="datetime-local"
+                value={limitEffectiveTo}
+                onChange={(e) => setLimitEffectiveTo(e.target.value)}
               />
+              <FieldHint>Must be after Effective From.</FieldHint>
             </label>
+            <StepUpChip
+              action="LIMIT_RULE_CREATE"
+              token={stepUp}
+              onRequest={() => setStepUpAction('LIMIT_RULE_CREATE')}
+            />
             <button type="submit" className="btn-primary" disabled={loading}>
-              Create Limit Rule (Step-Up)
+              Create Limit Rule
             </button>
           </form>
         ) : null}

@@ -227,6 +227,18 @@ describe('S3 promotion admin endpoints', () => {
       expect(built.promotions.rows[0].feeOverrideEgp).toBeNull();
     });
 
+    it('S3-FEE-05 - an empty patch is 400 and writes nothing', async () => {
+      const built = buildS3();
+      const stored = row();
+      built.promotions.rows.push(stored);
+
+      await expect(
+        built.fees.updatePromotion(stored.promotionId, {} as UpdatePromotionRequestDto),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(built.promotions.writes).toHaveLength(0);
+      expect(built.audit.entries).toHaveLength(0);
+    });
+
     it('S3-FEE-05 - an unknown promotionId is 404', async () => {
       const built = buildS3();
 

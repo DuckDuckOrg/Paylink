@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, idempotencyKey } from '../api';
+import { api, buildQuery } from '../api';
 import type {
   AccountBlockView,
+  CustomerSummary,
   CustomerView,
   PageResponse,
   PaymentDetail,
@@ -10,9 +11,21 @@ import type {
   StepUpAction,
   StepUpToken,
   WalletBalance,
+  WalletSummary,
   WalletTransaction,
 } from '../types';
-import { Badge, JsonDetails, StatusAlert, StepUpWidget, formatTime, useApiAction } from './Ui';
+import {
+  Badge,
+  CopyValue,
+  EntityPicker,
+  JsonDetails,
+  StatusAlert,
+  StepUpWidget,
+  formatTime,
+  stepUpHeaders,
+  useApiAction,
+  type PickerOption,
+} from './Ui';
 
 const SUPPORT_STEP_UP_ACTIONS: readonly StepUpAction[] = [
   'REFUND_APPROVE',
@@ -32,6 +45,8 @@ export function SupportSection() {
   const [walletLookupId, setWalletLookupId] = useState('');
   const [walletBalance, setWalletBalance] = useState<WalletBalance | null>(null);
   const [walletTx, setWalletTx] = useState<WalletTransaction[]>([]);
+  const [customerOptions, setCustomerOptions] = useState<PickerOption[]>([]);
+  const [walletOptions, setWalletOptions] = useState<PickerOption[]>([]);
 
   // Resolution
   const [resolutionOutcome, setResolutionOutcome] = useState<'COMPLETED' | 'FAILED'>('COMPLETED');
@@ -52,7 +67,34 @@ export function SupportSection() {
   const [blockedUntil, setBlockedUntil] = useState('');
   const [unblockReasonText, setUnblockReasonText] = useState('Review completed, cleared.');
 
-  const { data, error, success, loading, run, setError } = useApiAction();
+  const { data, error, success, loading, run, setError } = useApiAction({
+    onError: (caught) => {
+      const status = (caught as { status?: number }).status;
+      if (status === 401 || status === 403) setStepUp(null);
+    },
+  });
+
+  const searchCustomers = useCallback(async (q: string) => {
+    const page = await api<PageResponse<CustomerSummary>>(
+      `/customers${buildQuery({ q, limit: 20 })}`,
+    );
+    setCustomerOptions(
+      page.items.map((customer) => ({
+        value: customer.customerId,
+        label: `${customer.fullName} (${customer.phoneMasked})`,
+      })),
+    );
+  }, []);
+
+  const searchWallets = useCallback(async () => {
+    const page = await api<PageResponse<WalletSummary>>('/wallets?limit=50');
+    setWalletOptions(
+      page.items.map((wallet) => ({
+        value: wallet.walletId,
+        label: `${wallet.ownerLabel} - ${wallet.walletType} (${wallet.status})`,
+      })),
+    );
+  }, []);
 
   const loadQueue = useCallback(async () => {
     const page = await api<PageResponse<PaymentView>>('/payments?limit=25');
@@ -80,14 +122,15 @@ export function SupportSection() {
   };
 
   const requireStepUpHeader = (action: StepUpAction): Record<string, string> | null => {
-    if (!stepUp || stepUp.action !== action) {
-      setError(`Step-Up token for ${action} is required. Use the Step-Up 2FA bar above first.`);
+    const result = stepUpHeaders(stepUp, action);
+    if ('error' in result) {
+      setError(result.error);
+      if (stepUp && new Date(stepUp.expiresAt).getTime() <= Date.now()) {
+        setStepUp(null);
+      }
       return null;
     }
-    return {
-      'idempotency-key': idempotencyKey(),
-      'x-step-up-token': stepUp.stepUpToken,
-    };
+    return result.headers;
   };
 
   return (
@@ -134,12 +177,14 @@ export function SupportSection() {
                     key={p.paymentRef}
                     className={p.paymentRef === paymentRef ? 'row-selected' : undefined}
                   >
-                    <td className="mono">{p.paymentRef}</td>
+                    <td>
+                      <CopyValue value={p.paymentRef} />
+                    </td>
                     <td>
                       <Badge value={p.state} />
                     </td>
                     <td className="mono">{p.totalEgp}</td>
-                    <td className="mono">{p.customerId ?? '—'}</td>
+                    <td>{p.customerId ? <CopyValue value={p.customerId} /> : '—'}</td>
                     <td>{formatTime(p.createdAt)}</td>
                     <td>
                       <button
@@ -179,11 +224,13 @@ export function SupportSection() {
           }}
         >
           <label className="grow">
-            Wallet ID or Owner ID (UUID)
-            <input
+            Wallet
+            <EntityPicker
               value={walletLookupId}
-              onChange={(e) => setWalletLookupId(e.target.value)}
-              placeholder="Wallet UUID or Customer/Agent UUID"
+              onChange={setWalletLookupId}
+              options={walletOptions}
+              onSearch={searchWallets}
+              placeholder="Search a wallet or paste a UUID"
               required
             />
           </label>
@@ -402,10 +449,13 @@ export function SupportSection() {
             }}
           >
             <label>
-              Customer ID (UUID)
-              <input
+              Customer
+              <EntityPicker
                 value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
+                onChange={setCustomerId}
+                options={customerOptions}
+                onSearch={searchCustomers}
+                placeholder="Search name or phone, or paste a UUID"
                 required
               />
             </label>
@@ -468,8 +518,15 @@ export function SupportSection() {
             }}
           >
             <label>
-              Account ID (Customer/Agent UUID)
-              <input value={accountId} onChange={(e) => setAccountId(e.target.value)} required />
+              Account
+              <EntityPicker
+                value={accountId}
+                onChange={setAccountId}
+                options={customerOptions}
+                onSearch={searchCustomers}
+                placeholder="Customer/Agent UUID, or search a customer"
+                required
+              />
             </label>
             <label>
               Subject Type

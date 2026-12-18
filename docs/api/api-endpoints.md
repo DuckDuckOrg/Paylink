@@ -345,8 +345,10 @@ Class diagram: [`docs/design/class/s2-accounts-wallet.puml`](../design/class/s2-
 | #   | Method | Path                                   | Operation ID       | Roles                 | Step-up | Idem |
 | --- | ------ | -------------------------------------- | ------------------ | --------------------- | ------- | ---- |
 | 8   | POST   | `/customers`                           | `registerCustomer` | public                | —       | —    |
+| 8a  | GET    | `/customers`                           | `searchCustomers`  | ADMIN, SUPPORT, AGENT | —       | —    |
 | 9   | POST   | `/customers/{customerId}/verification` | `upgradeTier`      | SUPPORT               | req     | opt  |
 | 10  | GET    | `/wallets/{walletId}`                  | `getWalletBalance` | owner, SUPPORT        | —       | —    |
+| 10a | GET    | `/wallets`                             | `listWallets`      | ADMIN, SUPPORT, AGENT | —       | —    |
 | 11  | GET    | `/wallets/{walletId}/transactions`     | `getWalletHistory` | owner, SUPPORT        | —       | —    |
 | 12  | POST   | `/wallets/{walletId}/top-ups`          | `topUpWallet`      | owner CUSTOMER, AGENT | —       | req  |
 | 13  | POST   | `/accounts/{accountId}/block`          | `blockAccount`     | SUPPORT               | req     | req  |
@@ -368,6 +370,12 @@ FR-1. Public registration.
 `201` with `customerId`, `verificationTier: "BASIC"`, `accountStatus: "ACTIVE"`, `createdAt`. `Location: /api/v1/customers/{customerId}`.
 
 The national ID is hashed, never stored or returned in clear. The password is owned by S1's identity store and never stored in `s2_account`. Errors: `400`, `409` (phone already registered), `422`.
+
+#### 8a. `GET /customers`
+
+FR-1, FR-20. Picker lookup for support, admin and agents. Query: `q`, `verificationTier`, `accountStatus`, `limit`, `cursor`.
+
+`q` matches a phone prefix or a full-name substring. An `AGENT` must send `q` with at least 3 characters. Response items expose `customerId`, `fullName`, `phoneMasked`, `verificationTier`, `accountStatus`. The national ID hash and the raw phone are never returned. Ordered by `createdAt DESC, customerId DESC`; `nextCursor` is opaque and scoped to this endpoint. Errors: `400`, `401`, `403`.
 
 #### 9. `POST /customers/{customerId}/verification`
 
@@ -397,6 +405,12 @@ FR-3, FR-5.
 ```
 
 Balances are derived from ledger lines; the projection is a rebuildable cache. Errors: `401`, `403`, `404`.
+
+#### 10a. `GET /wallets`
+
+FR-3, FR-5. Picker lookup. Query: `customerId`, `agentId`, `walletType`, `status`, `limit`, `cursor`.
+
+An `AGENT` must send `customerId` and sees `CUSTOMER_WALLET` rows only. Items expose `walletId`, `walletType`, `currency`, `status`, `customerId`, `agentId`, `ownerLabel`. Ordered by `createdAt DESC, walletId DESC`. Errors: `400`, `401`, `403`.
 
 #### 11. `GET /wallets/{walletId}/transactions`
 
@@ -1203,7 +1217,7 @@ controllers and connects with its own database schema:
 S1 is the only public entry point. S2–S7 are reachable only inside the container
 network. Until the business logic exists, every endpoint above returns
 `501 application/problem+json`; `test/unit/route-contract.spec.ts` asserts that
-all 44 routes exist and map to the expected service.
+all 46 routes exist and map to the expected service.
 
 Internal-only operations, never exposed through the gateway:
 

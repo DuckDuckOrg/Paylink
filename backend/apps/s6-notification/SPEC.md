@@ -105,6 +105,17 @@ Rules:
 - OTP retention: S6 stores no OTP value; only event metadata, delivery outcomes and payload-free dead letters. The OTP exists in memory during handling and in Kafka until topic retention removes it.
 - Delivery provider: none in this repository. `UnconfiguredNotificationGateway` fails closed; real delivery is not claimed.
 
+### payment-result consumer
+
+- Source: Kafka topic `paylink.payment-results` (contract: S3 outbox relay).
+- Consumer group: `s6-notification`; separate from the OTP consumer.
+- Event types: `PAYMENT_RESULT_EVENT_TYPES` from `@paylink/platform` (`payment.completed`, `payment.failed`, `payment.pending_batch`, `payment.unknown`, `payment.resolved`, `payment.refunded`). Any other event on the topic is ignored.
+- Payload: `paymentRef`, `state`, `customerId` (S3 transition contract).
+- Success: one `SMS` task and one `PUSH` task per event. `dedupKey` is `<eventId>:<channel>`, `eventKey` is `payment.result.<state>`, and `ownerId` is the payload `customerId`.
+- Deduplication: one `processed_event(event_id, consumer)` row per channel scope (`s6-notification:sms`, `s6-notification:push`) plus the unique task `dedup_key`. Broker redelivery never creates a second task for a channel.
+- Owner: the customer list filters by `ownerId`; a missing `customerId` is logged and the task is still created so delivery is not lost.
+- Messages: `UNKNOWN` - sent to the biller, awaiting confirmation; `PENDINGBATCH` - submitted, final result follows; `COMPLETED` - success; `FAILED` - failure; `REFUNDED` - refunded. The later `payment.resolved` event carries the final state and sends the success or failure message.
+
 ## Traceability
 
 | SPEC id      | FR           | operationId       | Test file                                       | Status      |

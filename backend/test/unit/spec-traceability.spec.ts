@@ -82,7 +82,7 @@ const operations = documentedOperations();
 describe('SPEC traceability', () => {
   it('maps every OpenAPI operation to one SPEC id', () => {
     // The assignment baseline was 42; later slices added documented routes.
-    expect(operations).toHaveLength(44);
+    expect(operations).toHaveLength(46);
     for (const operation of operations) {
       expect(operation.service).toBeDefined();
       expect(operation.operationId).toBeDefined();

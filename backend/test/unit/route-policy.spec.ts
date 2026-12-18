@@ -123,7 +123,7 @@ const key = (method: string, path: string) => `${method} ${path}`;
 
 describe('F2 - route policy is the executable role matrix', () => {
   it('has one rule for every documented OpenAPI operation, and no extras', () => {
-    expect(operations).toHaveLength(44);
+    expect(operations).toHaveLength(46);
 
     const documented = operations.map((operation) => key(operation.method, operation.path));
     const executable = ROUTE_POLICY.map((rule) => key(rule.method, rule.path));

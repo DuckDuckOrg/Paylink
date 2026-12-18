@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, buildQuery, idempotencyKey } from '../api';
 import {
   PAYMENT_STATES,
+  type Biller,
+  type CustomerSummary,
   type PageResponse,
   type PaymentDetail,
   type PaymentHistoryItem,
@@ -10,7 +12,17 @@ import {
   type Principal,
   type RefundRequestView,
 } from '../types';
-import { Badge, JsonDetails, StatusAlert, formatTime, useApiAction } from './Ui';
+import {
+  Badge,
+  CopyValue,
+  EntityPicker,
+  JsonDetails,
+  StatusAlert,
+  formatTime,
+  friendlyLabel,
+  useApiAction,
+  type PickerOption,
+} from './Ui';
 
 export function PaymentsSection({
   principal,
@@ -34,8 +46,36 @@ export function PaymentsSection({
   const [detail, setDetail] = useState<PaymentDetail | null>(null);
   const [history, setHistory] = useState<PaymentHistoryItem[]>([]);
   const [refundReason, setRefundReason] = useState('Biller confirmed the bill was already paid.');
+  const [customerOptions, setCustomerOptions] = useState<PickerOption[]>([]);
+  const [billerOptions, setBillerOptions] = useState<PickerOption[]>([]);
 
   const { data, error, success, loading, run } = useApiAction();
+
+  const searchCustomers = useCallback(async (q: string) => {
+    const page = await api<PageResponse<CustomerSummary>>(
+      `/customers${buildQuery({ q, limit: 20 })}`,
+    );
+    setCustomerOptions(
+      page.items.map((customer) => ({
+        value: customer.customerId,
+        label: `${customer.fullName} (${customer.phoneMasked})`,
+      })),
+    );
+  }, []);
+
+  useEffect(() => {
+    if (isSupport) return;
+    void api<PageResponse<Biller>>('/billers?limit=100')
+      .then((page) =>
+        setBillerOptions(
+          page.items.map((biller) => ({
+            value: biller.billerId,
+            label: `${biller.name} (${biller.code})`,
+          })),
+        ),
+      )
+      .catch(() => setBillerOptions([]));
+  }, [isSupport]);
 
   const search = useCallback(
     async (cursor?: string | null) => {
@@ -121,27 +161,30 @@ export function PaymentsSection({
               <option value="">All states</option>
               {PAYMENT_STATES.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {friendlyLabel(s)} ({s})
                 </option>
               ))}
             </select>
           </label>
           {isSupport ? (
             <label>
-              Customer ID
-              <input
+              Customer
+              <EntityPicker
                 value={filterCustomerId}
-                onChange={(e) => setFilterCustomerId(e.target.value)}
-                placeholder="Customer UUID"
+                onChange={setFilterCustomerId}
+                options={customerOptions}
+                onSearch={searchCustomers}
+                placeholder="Search name or phone, or paste a UUID"
               />
             </label>
           ) : null}
           <label>
-            Biller ID
-            <input
+            Biller
+            <EntityPicker
               value={filterBillerId}
-              onChange={(e) => setFilterBillerId(e.target.value)}
-              placeholder="Biller UUID"
+              onChange={setFilterBillerId}
+              options={billerOptions}
+              placeholder={isSupport ? 'Biller UUID' : 'Pick a biller or paste a UUID'}
             />
           </label>
           <label>
@@ -181,7 +224,9 @@ export function PaymentsSection({
                     key={p.paymentRef}
                     className={p.paymentRef === selectedRef ? 'row-selected' : undefined}
                   >
-                    <td className="mono">{p.paymentRef}</td>
+                    <td>
+                      <CopyValue value={p.paymentRef} />
+                    </td>
                     <td>
                       <Badge value={p.state} />
                     </td>
@@ -245,15 +290,15 @@ export function PaymentsSection({
           <div className="kv-grid">
             <div>
               <span className="kv-label">Customer ID</span>
-              <code className="mono">{detail.customerId ?? '—'}</code>
+              {detail.customerId ? <CopyValue value={detail.customerId} /> : '—'}
             </div>
             <div>
               <span className="kv-label">Wallet ID</span>
-              <code className="mono">{detail.walletId ?? '—'}</code>
+              {detail.walletId ? <CopyValue value={detail.walletId} /> : '—'}
             </div>
             <div>
               <span className="kv-label">Agent ID</span>
-              <code className="mono">{detail.agentId ?? '—'}</code>
+              {detail.agentId ? <CopyValue value={detail.agentId} /> : '—'}
             </div>
             <div>
               <span className="kv-label">Refund Deadline</span>

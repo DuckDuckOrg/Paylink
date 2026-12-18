@@ -95,6 +95,8 @@ Rules:
     transact.
 - [ ] **S2-4 `feat(s2): implement audit search and detail`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/21))
   - SPEC `S2-AUDIT-01`, `S2-AUDIT-02`. Done when PII is redacted.
+- [ ] **S2-5 `feat(s2): add customer and wallet lookup endpoints`**
+  - SPEC `S2-WALLET-08`, `S2-WALLET-09`. Done when a picker can resolve a customer and wallet without raw UUID entry and an agent cannot enumerate accounts.
 
 ## S3 payment orchestration
 

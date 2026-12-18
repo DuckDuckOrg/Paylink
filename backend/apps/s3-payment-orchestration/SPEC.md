@@ -227,6 +227,15 @@ Rules:
 - Idempotency: optional `Idempotency-Key` (8-128 visible ASCII), scoped by `(actor_type, actor_id, endpoint, key)` and bound to the payload hash; same key and hash replays the stored `200`, a different hash is `409 IDEMPOTENCY_KEY_REUSED`, an in-flight duplicate is `409 STATE_CONFLICT`. Retention is 7 years (money-moving).
 - Example: `POST /api/v1/support/payments/PL-2026-000123/resolution` with `{"outcome":"FAILED","evidence":"Biller has no record of TUN-7712; hold released."}`.
 
+## Payment result outbox contract
+
+Not an HTTP endpoint. S3 is the producer for S6's customer notifications.
+
+- The outbox relay publishes every event to `paylink.payments` (S7 analytics) and additionally publishes `PAYMENT_RESULT_EVENT_TYPES` to `paylink.payment-results` (S6): `payment.completed`, `payment.failed`, `payment.pending_batch`, `payment.unknown`, `payment.resolved`, `payment.refunded`.
+- Every payment transition outbox payload carries `paymentRef`, `state` (the resulting state) and `customerId` when the payment has one. Outcome-specific fields stay as supplied.
+- An `UNKNOWN` event tells the customer the payment was sent and awaits confirmation; the later `payment.resolved` event carries the final `COMPLETED` or `FAILED` state.
+- The relay marks the outbox row published only after every topic publish succeeds. A failed publish leaves it pending for retry.
+
 ## Analytics outbox contract
 
 Not an HTTP endpoint and not a SPEC id: this is the `PaymentAnalytics` snapshot S3 emits for S7's daily totals (S7 read side: `backend/apps/s7-reconciliation/src/admin-analytics/`).

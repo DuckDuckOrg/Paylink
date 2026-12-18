@@ -1,15 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, idempotencyKey } from '../api';
+import { api, buildQuery, idempotencyKey } from '../api';
 import type {
   Biller,
   BillerService,
+  CustomerSummary,
   PageResponse,
   PaymentView,
   Principal,
   QuoteView,
   ServiceField,
 } from '../types';
-import { Badge, JsonDetails, StatusAlert, formatTime, useApiAction } from './Ui';
+import {
+  Badge,
+  EntityPicker,
+  FieldHint,
+  JsonDetails,
+  MoneyInput,
+  StatusAlert,
+  formatTime,
+  useApiAction,
+  type PickerOption,
+} from './Ui';
 
 export function PaySection({
   principal,
@@ -27,9 +38,21 @@ export function PaySection({
   const [batchAmountEgp, setBatchAmountEgp] = useState('150.00');
   const [quote, setQuote] = useState<QuoteView | null>(null);
   const [customerId, setCustomerId] = useState('');
+  const [customerOptions, setCustomerOptions] = useState<PickerOption[]>([]);
   const [payment, setPayment] = useState<PaymentView | null>(null);
 
   const { data, error, success, loading, run } = useApiAction();
+
+  const searchCustomers = useCallback(async (q: string) => {
+    const qs = buildQuery({ q, limit: 20 });
+    const page = await api<PageResponse<CustomerSummary>>(`/customers${qs}`);
+    setCustomerOptions(
+      page.items.map((customer) => ({
+        value: customer.customerId,
+        label: `${customer.fullName} (${customer.phoneMasked})`,
+      })),
+    );
+  }, []);
 
   const selectedBiller = billers.find((b) => b.billerId === selectedBillerId) ?? null;
   const selectedService: BillerService | null =
@@ -236,12 +259,7 @@ export function PaySection({
             {selectedBiller.settlementCycle === 'BATCH' ? (
               <label>
                 Amount (EGP) *
-                <input
-                  value={batchAmountEgp}
-                  onChange={(e) => setBatchAmountEgp(e.target.value)}
-                  pattern="\d{1,12}\.\d{2}"
-                  required
-                />
+                <MoneyInput value={batchAmountEgp} onChange={setBatchAmountEgp} required />
               </label>
             ) : null}
 
@@ -297,13 +315,18 @@ export function PaySection({
           >
             {isAgent ? (
               <label>
-                Customer ID (UUID) *
-                <input
+                Customer *
+                <EntityPicker
                   value={customerId}
-                  onChange={(e) => setCustomerId(e.target.value)}
-                  placeholder="Customer UUID"
+                  onChange={setCustomerId}
+                  options={customerOptions}
+                  onSearch={searchCustomers}
+                  placeholder="Search name or phone, or paste a UUID"
                   required
                 />
+                <FieldHint>
+                  Search needs 3+ characters. The customer ID is sent with the payment.
+                </FieldHint>
               </label>
             ) : null}
             <button type="submit" className="btn-primary" disabled={loading}>
