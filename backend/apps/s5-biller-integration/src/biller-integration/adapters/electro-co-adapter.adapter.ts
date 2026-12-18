@@ -4,7 +4,7 @@ import {
   ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ConfigService, Money } from '@paylink/platform';
 import {
   BillerAdapter,
@@ -217,8 +217,7 @@ export class ElectroCoAdapter extends BillerAdapter {
     return Money.from(`${minor / 100n}.${String(minor % 100n).padStart(2, '0')}`).amount;
   }
 
-  private signedHeaders(body: string): Record<string, string> {
-    const timestamp = String(Math.floor(Date.now() / 1000));
+  private signingSecret(): string {
     const secret =
       this.config.get<string>('ELECTROCO_SIGNING_SECRET') ??
       process.env.ELECTROCO_SIGNING_SECRET ??
@@ -229,12 +228,37 @@ export class ElectroCoAdapter extends BillerAdapter {
         message: 'ElectroCo v2 signing secret is not configured.',
       });
     }
-    const signature = createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');
+    return secret;
+  }
+
+  private signedHeaders(body: string): Record<string, string> {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac('sha256', this.signingSecret())
+      .update(`${timestamp}.${body}`)
+      .digest('hex');
     return {
       'content-type': 'application/json',
       'x-electro-timestamp': timestamp,
       'x-electro-signature': `sha256=${signature}`,
     };
+  }
+
+  /**
+   * Constant-time check for an ElectroCo-signed payload. Outgoing requests only
+   * sign; this is the counterpart for any inbound signed body (callback or
+   * re-query) and is kept in the adapter because v2 owns the format.
+   */
+  verifyV2Signature(body: string, timestamp: string, signature: string): boolean {
+    const expected = createHmac('sha256', this.signingSecret())
+      .update(`${timestamp}.${body}`)
+      .digest();
+    const receivedHex = signature.replace(/^sha256=/i, '');
+    if (!/^[0-9a-f]+$/i.test(receivedHex) || receivedHex.length % 2 !== 0) {
+      return false;
+    }
+    const received = Buffer.from(receivedHex, 'hex');
+    // timingSafeEqual throws on different lengths, so compare the length first.
+    return received.length === expected.length && timingSafeEqual(received, expected);
   }
 
   private async inquireV2(

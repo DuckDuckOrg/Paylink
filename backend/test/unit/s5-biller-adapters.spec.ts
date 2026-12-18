@@ -16,7 +16,7 @@ describe('S5 biller adapters v1 over HTTP', () => {
   let server: Server;
   let baseUrl: string;
   let mode: 'ok' | 'refuse' | 'timeout' | 'fault' = 'ok';
-  const v2Bodies: string[] = [];
+  const v2Requests: Array<{ body: string; timestamp: string; signature: string }> = [];
 
   beforeAll(async () => {
     server = createServer(async (req, res) => {
@@ -89,9 +89,9 @@ describe('S5 biller adapters v1 over HTTP', () => {
         return;
       }
       if (url.startsWith('/electro-v2/api/v2/')) {
-        v2Bodies.push(body);
         const timestamp = String(req.headers['x-electro-timestamp'] ?? '');
         const signature = String(req.headers['x-electro-signature'] ?? '');
+        v2Requests.push({ body, timestamp, signature });
         const expected =
           'sha256=' +
           createHmac('sha256', 'v2-secret').update(`${timestamp}.${body}`).digest('hex');
@@ -130,7 +130,7 @@ describe('S5 biller adapters v1 over HTTP', () => {
 
   beforeEach(() => {
     mode = 'ok';
-    v2Bodies.length = 0;
+    v2Requests.length = 0;
   });
 
   const makeFactory = () => {
@@ -294,11 +294,22 @@ describe('S5 biller adapters v1 over HTTP', () => {
 
     // Canonical field names are translated and EGP becomes integer piasters
     // inside the adapter only.
-    const inquiry = JSON.parse(v2Bodies[0]!) as { billFields: unknown };
+    const inquiry = JSON.parse(v2Requests[0]!.body) as { billFields: unknown };
     expect(inquiry.billFields).toEqual([{ meter_no: 'M-1' }]);
-    const pay = JSON.parse(v2Bodies[1]!) as { amountPiasters: number; billFields: unknown };
+    const pay = JSON.parse(v2Requests[1]!.body) as {
+      amountPiasters: number;
+      billFields: unknown;
+    };
     expect(pay.amountPiasters).toBe(35050);
     expect(pay.billFields).toEqual([{ meter_no: 'M-1' }]);
+
+    // Signature verification is constant-time and rejects tampered or short input.
+    const [first] = v2Requests;
+    expect(adapter.verifyV2Signature(first!.body, first!.timestamp, first!.signature)).toBe(true);
+    expect(adapter.verifyV2Signature(`${first!.body} `, first!.timestamp, first!.signature)).toBe(
+      false,
+    );
+    expect(adapter.verifyV2Signature(first!.body, first!.timestamp, 'sha256=abcd')).toBe(false);
   });
 
   it('ElectroCo v2 fails closed when the signing secret is missing', async () => {
@@ -317,7 +328,7 @@ describe('S5 biller adapters v1 over HTTP', () => {
     ).rejects.toMatchObject({
       status: 503,
     });
-    expect(v2Bodies).toHaveLength(0);
+    expect(v2Requests).toHaveLength(0);
   });
 
   it('ResilienceGuard isolates a failing biller without tripping other billers', async () => {
