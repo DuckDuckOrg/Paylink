@@ -61,7 +61,7 @@ Rules:
   - fail when an implemented operation lacks a SPEC entry or a test reference.
     Done when CI runs it.
     Tests: `backend/test/unit/spec-traceability.spec.ts`.
-- [ ] **F9 `docs: align gateway story, API host and Portainer profile`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/13))
+- [x] **F9 `docs: align gateway story, API host and Portainer profile`** ([issue](https://github.com/DuckDuckOrg/Paylink/issues/13))
   - resolve the contradictions: S1-as-gateway mapping, one API base URL,
     Portainer optional.
     Done when no doc disagrees with another.

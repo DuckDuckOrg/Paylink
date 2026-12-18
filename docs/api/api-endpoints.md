@@ -3,7 +3,8 @@
 **Status:** Design proposal derived from `docs/requirements.md` and `docs/architecture/diagrams-and-design.md`.
 The source documents define logical operations, not HTTP routes. Paths, verbs, payloads and status codes below are proposed REST mappings. Each endpoint cites the catalog operation and functional requirements it implements.
 
-- Base URL: `https://api.paylink.eg/api/v1`
+- Canonical production base URL: `https://api.paylink.eg/api/v1`
+- `https://sandbox-api.paylink.eg/api/v1` is sandbox-only (the Sandbox server in `docs/api/openapi.yaml`), not a second production base URL.
 - Media type: `application/json; charset=utf-8`
 - Errors: `application/problem+json` (RFC 7807)
 - Money: JSON string with two decimals, e.g. `"123.45"`. EGP only. Never a JSON number.
