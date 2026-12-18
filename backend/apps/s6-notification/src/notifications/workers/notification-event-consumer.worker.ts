@@ -48,6 +48,7 @@ export class NotificationEventConsumer implements OnApplicationBootstrap {
 
     const payload = (message.value ?? {}) as Record<string, unknown>;
     const paymentRef = typeof payload.paymentRef === 'string' ? payload.paymentRef : undefined;
+    const state = typeof payload.state === 'string' ? payload.state : undefined;
     // shortcut: payment-result payload has no owner field yet, so ownerId stays null; set it from payload.customerId when S3 publishes it.
     const customerId =
       typeof payload.customerId === 'string' && isUUID(payload.customerId)
@@ -56,7 +57,7 @@ export class NotificationEventConsumer implements OnApplicationBootstrap {
     await this.events.handleOnce(eventId, CONSUMER, {
       ...(paymentRef ? { paymentRef } : {}),
       ownerId: customerId,
-      eventKey: 'payment.result',
+      eventKey: state ? `payment.result.${state}` : 'payment.result',
       channel: 'SMS',
       dedupKey: `${eventId}:SMS`,
       status: 'PENDING',

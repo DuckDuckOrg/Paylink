@@ -13,21 +13,35 @@ export interface OtpNotification {
   idempotencyKey: string;
 }
 
+export interface OutboundNotification {
+  recipientRef: string;
+  channel: NotificationChannel;
+  message: string;
+  /** Stable across retries so a provider can suppress a duplicate send. */
+  idempotencyKey: string;
+}
+
 export interface OtpDeliveryResult {
   providerMessageId?: string;
 }
 
+export type DeliveryReceipt = OtpDeliveryResult;
+
 /**
- * External delivery boundary. The in-repo adapter is unconfigured: no SMS or
- * push provider exists in this repository, so it fails closed instead of
- * pretending a message was sent.
+ * External delivery boundary. The in-repo adapter is a mock: no SMS or push
+ * provider exists in this repository, so production wiring is a config change.
  */
 export abstract class NotificationGatewayPort {
   abstract sendOtp(notification: OtpNotification): Promise<OtpDeliveryResult>;
+  abstract send(notification: OutboundNotification): Promise<DeliveryReceipt>;
 }
 
 export class UnconfiguredNotificationGateway extends NotificationGatewayPort {
   async sendOtp(): Promise<never> {
+    throw new ServiceUnavailableException('Notification gateway is not configured.');
+  }
+
+  async send(): Promise<never> {
     throw new ServiceUnavailableException('Notification gateway is not configured.');
   }
 }
