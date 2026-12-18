@@ -24,7 +24,7 @@ import { StaffRoleRepository } from './ports/staff-role.repository';
 import { TopUpRepository } from './ports/top-up.repository';
 import { RegistrationKeyCryptoService } from './registration-key-crypto.service';
 import { RegistrationKeyService } from './registration-key.service';
-import { FakeIdentityProvisioningAdapter } from './registration-provisioning.adapter';
+import { HttpIdentityProvisioningAdapter } from './http-identity-provisioning.adapter';
 import { RegistrationService } from './registration.service';
 import {
   AccountBlockRepository,
@@ -91,7 +91,7 @@ function requiredSetting(config: ConfigService, key: string): string {
     { provide: RegistrationUnitOfWork, useClass: PrismaRegistrationUnitOfWork },
     { provide: S2AuditRepository, useClass: PrismaRegistrationAuditRepository },
     { provide: S2OutboxEventRepository, useClass: PrismaS2OutboxEventRepository },
-    { provide: IdentityProvisioningPort, useClass: FakeIdentityProvisioningAdapter },
+    { provide: IdentityProvisioningPort, useClass: HttpIdentityProvisioningAdapter },
     { provide: IdempotencyRecordRepository, useClass: PrismaIdempotencyRecordRepository },
     { provide: LedgerRepository, useClass: PrismaLedgerRepository },
     { provide: HoldLedgerRepository, useClass: PrismaHoldLedgerRepository },
