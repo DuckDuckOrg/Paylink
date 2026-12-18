@@ -1,5 +1,14 @@
 import { useState } from 'react';
-import { ApiError, api, getToken, idempotencyKey, setToken } from './api';
+import {
+  ApiError,
+  api,
+  clearAuth,
+  getPrincipal,
+  idempotencyKey,
+  setPrincipal,
+  setToken,
+  type Principal,
+} from './api';
 
 type Tab = 'auth' | 'wallet' | 'billers' | 'pay' | 'payments' | 'admin' | 'notifications';
 
@@ -41,13 +50,12 @@ function Output({ result, error }: { result: unknown; error: string | null }) {
   return result === null ? null : <pre>{JSON.stringify(result, null, 2)}</pre>;
 }
 
-function AuthPanel() {
+function AuthPanel({ onAuthenticated }: { onAuthenticated: (principal: Principal) => void }) {
   const { result, error, call } = useCall();
   const [username, setUsername] = useState('customer1');
   const [password, setPassword] = useState('password123');
   const [challengeId, setChallengeId] = useState('');
   const [otp, setOtp] = useState('');
-  const [token, setTokenState] = useState(getToken());
 
   return (
     <section>
@@ -56,11 +64,14 @@ function AuthPanel() {
         onSubmit={(event) => {
           event.preventDefault();
           void call(async () => {
-            const challenge = await api<{ challengeId: string }>('/auth/login', {
+            const challenge = await api<{ challengeId: string; devOtp?: string }>('/auth/login', {
               method: 'POST',
               body: JSON.stringify({ username, password }),
             });
             setChallengeId(challenge.challengeId);
+            if (challenge.devOtp) {
+              setOtp(challenge.devOtp);
+            }
             return challenge;
           });
         }}
@@ -80,12 +91,15 @@ function AuthPanel() {
         onSubmit={(event) => {
           event.preventDefault();
           void call(async () => {
-            const pair = await api<{ accessToken: string }>('/auth/otp/verify', {
-              method: 'POST',
-              body: JSON.stringify({ challengeId, otp }),
-            });
+            const pair = await api<{ accessToken: string; principal: Principal }>(
+              '/auth/otp/verify',
+              {
+                method: 'POST',
+                body: JSON.stringify({ challengeId, otp }),
+              },
+            );
             setToken(pair.accessToken);
-            setTokenState(pair.accessToken);
+            onAuthenticated(pair.principal);
             return pair;
           });
         }}
@@ -109,22 +123,6 @@ function AuthPanel() {
       >
         <button type="submit">Read /auth/me</button>
       </form>
-
-      {token ? (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void call(async () => {
-              const response = await api('/auth/logout', { method: 'POST' });
-              setToken(null);
-              setTokenState(null);
-              return response;
-            });
-          }}
-        >
-          <button type="submit">Log out</button>
-        </form>
-      ) : null}
 
       <Output result={result} error={error} />
     </section>
@@ -444,32 +442,79 @@ function NotificationsPanel() {
   );
 }
 
+const visibleTabs = (principal: Principal): Tab[] => {
+  if (principal.actorType === 'CUSTOMER' || principal.actorType === 'AGENT') {
+    return ['wallet', 'billers', 'pay', 'payments', 'notifications'];
+  }
+  if (principal.actorType === 'STAFF') {
+    if (principal.role === 'ADMIN') {
+      return ['admin', 'payments', 'notifications'];
+    }
+    return ['payments', 'notifications'];
+  }
+  return [];
+};
+
 export function App() {
+  const [principal, setPrincipalState] = useState<Principal | null>(getPrincipal());
   const [tab, setTab] = useState<Tab>('auth');
+
+  if (!principal) {
+    return (
+      <>
+        <header>
+          <h1>PayLink</h1>
+        </header>
+        <main>
+          <AuthPanel
+            onAuthenticated={(next) => {
+              setPrincipal(next);
+              setPrincipalState(next);
+              setTab(visibleTabs(next)[0] ?? 'payments');
+            }}
+          />
+        </main>
+      </>
+    );
+  }
+
+  const tabs = visibleTabs(principal);
+  const active = tabs.includes(tab) ? tab : (tabs[0] ?? 'payments');
+
+  const logout = async () => {
+    try {
+      await api('/auth/logout', { method: 'POST' });
+    } catch {
+      // Expired token: clear the local state anyway.
+    }
+    clearAuth();
+    setPrincipalState(null);
+  };
+
   return (
     <>
-      <header>
+      <header className="bar">
         <h1>PayLink</h1>
+        <span className="who">
+          {principal.actorType}
+          {principal.role ? ` / ${principal.role}` : ''}
+        </span>
+        <button onClick={() => void logout()}>Log out</button>
       </header>
       <nav>
-        {TABS.map((entry) => (
-          <button
-            key={entry.id}
-            aria-pressed={tab === entry.id}
-            onClick={() => setTab(entry.id)}
-          >
-            {entry.label}
+        {tabs.map((id) => (
+          <button key={id} aria-pressed={active === id} onClick={() => setTab(id)}>
+            {TABS.find((entry) => entry.id === id)?.label ?? id}
           </button>
         ))}
       </nav>
       <main>
-        {tab === 'auth' ? <AuthPanel /> : null}
-        {tab === 'wallet' ? <WalletPanel /> : null}
-        {tab === 'billers' ? <BillersPanel /> : null}
-        {tab === 'pay' ? <PayPanel /> : null}
-        {tab === 'payments' ? <PaymentsPanel /> : null}
-        {tab === 'admin' ? <AdminPanel /> : null}
-        {tab === 'notifications' ? <NotificationsPanel /> : null}
+        {active === 'wallet' ? <WalletPanel /> : null}
+        {active === 'billers' ? <BillersPanel /> : null}
+        {active === 'pay' ? <PayPanel /> : null}
+        {active === 'payments' ? <PaymentsPanel /> : null}
+        {active === 'admin' ? <AdminPanel /> : null}
+        {active === 'notifications' ? <NotificationsPanel /> : null}
       </main>
     </>
   );
