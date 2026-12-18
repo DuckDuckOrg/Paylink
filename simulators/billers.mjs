@@ -53,7 +53,11 @@ const electro = createServer(async (req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/inquiries') {
     const body = JSON.parse((await readBody(req)) || '{}');
     await sleep(Number(field(body.fields, 'forceDelayMs') ?? 0));
-    const meter = field(body.fields, 'meter') ?? field(body.fields, 'meterNo') ?? 'M-OK-350';
+    const meter =
+      field(body.fields, 'meter') ??
+      field(body.fields, 'meterNumber') ??
+      field(body.fields, 'meterNo') ??
+      'M-OK-350';
     if (meter === 'M-INVALID') return json(res, 422, { reason: 'INVALID_METER' });
     if (field(body.fields, 'forceOutcome') === 'INQUIRY_ERROR') {
       return json(res, 502, { reason: 'BILLER_DOWN' });
@@ -92,7 +96,7 @@ const aqua = createServer(async (req, res) => {
   }
   const body = await readBody(req);
   await sleep(Number(xmlField(body, 'forceDelayMs') ?? 0));
-  const account = xmlField(body, 'account') ?? 'A-OK';
+  const account = xmlField(body, 'account') ?? xmlField(body, 'accountNumber') ?? 'A-OK';
   if (body.includes('<PaymentRequest>')) {
     if (account === 'A-OVER') {
       return xml(
@@ -166,7 +170,8 @@ const topup = createServer(async (req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/inquiries') {
     const body = JSON.parse((await readBody(req)) || '{}');
     await sleep(Number(field(body.fields, 'forceDelayMs') ?? 0));
-    if (field(body.fields, 'msisdn') === '0100INVALID') {
+    const msisdn = field(body.fields, 'msisdn') ?? field(body.fields, 'phoneNumber');
+    if (msisdn === '0100INVALID') {
       return json(res, 422, { reason: 'INVALID_MSISDN' });
     }
     return json(res, 200, { amountEgp: '50.00', currency: 'EGP' });
