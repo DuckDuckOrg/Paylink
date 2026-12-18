@@ -46,8 +46,11 @@ The login identity is the phone-derived email: `01412509748@paylink.local`.
 S2 needs `S1_URL` (or the platform service URL) and the shared
 `INTERNAL_SERVICE_TOKEN` for this call.
 
-In development the OTP is not logged by S6 (by design) and is hashed in the
-database. Read the last delivered OTP from S1's outbox payload:
+In development the login `202` response includes `devOtp` when
+`AUTH_DEV_OTP_ECHO` is on (the default when `NODE_ENV=development`), so Postman
+can verify the OTP without a phone. Production never echoes it; the OTP is
+delivered by SMS/push. Otherwise read the last delivered OTP from S1's outbox
+payload:
 
 ```sql
 select payload from s1_access.outbox_event
@@ -56,6 +59,12 @@ order by occurred_at desc limit 1;
 ```
 
 The `otp` field is in that JSON. It is valid for 5 minutes and 5 attempts.
+
+The React client (`frontend/`) shows only the login page until a token and
+principal exist. After login it shows the pages allowed for the actor:
+customers and agents get wallet/billers/pay/payments/notifications; staff get
+payments/notifications, and admins also get the admin page. A `401` clears the
+stored session and returns to login.
 
 ## 2. Wallet
 
