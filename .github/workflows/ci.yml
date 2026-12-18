@@ -211,9 +211,13 @@ jobs:
       - name: Set up backend
         uses: ./.github/actions/setup-backend
 
-      - name: Test
+      - name: Test with coverage gate
         working-directory: backend
-        run: npm test -- --maxWorkers=2
+        run: npm run test:cov -- --maxWorkers=2
+
+      - name: Domain coverage gate
+        working-directory: backend
+        run: npm run coverage:domain
 
   security:
     name: security

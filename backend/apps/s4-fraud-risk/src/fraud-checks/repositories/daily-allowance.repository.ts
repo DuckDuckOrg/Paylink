@@ -7,8 +7,8 @@ export interface ReserveAllowanceInput {
   /** Egypt-local business day of the hold, stored as a DATE. */
   businessDate: Date;
   limitRuleId: string;
-  limitEgp: Prisma.Decimal;
-  amountEgp: Prisma.Decimal;
+  limitEgp: Prisma.Decimal | string;
+  amountEgp: Prisma.Decimal | string;
   paymentRef: string;
 }
 
@@ -21,7 +21,7 @@ export abstract class DailyAllowanceRepository {
   abstract release(
     customerId: string,
     businessDate: Date,
-    amountEgp: Prisma.Decimal,
+    amountEgp: Prisma.Decimal | string,
   ): Promise<void>;
 }
 
@@ -32,28 +32,37 @@ export class PrismaDailyAllowanceRepository extends DailyAllowanceRepository {
   }
 
   async reserve(input: ReserveAllowanceInput): Promise<boolean> {
+    const amount =
+      typeof input.amountEgp === 'string' ? new Prisma.Decimal(input.amountEgp) : input.amountEgp;
+    const limit =
+      typeof input.limitEgp === 'string' ? new Prisma.Decimal(input.limitEgp) : input.limitEgp;
     const rows = await this.prisma.$queryRaw<Array<{ consumed_egp: Prisma.Decimal }>>(Prisma.sql`
       INSERT INTO "s4_fraud"."daily_allowance"
         ("customer_id", "business_date", "limit_rule_id", "consumed_egp", "last_payment_ref", "row_version")
       VALUES
         (${input.customerId}::uuid, ${input.businessDate}::date, ${input.limitRuleId}::uuid,
-         ${input.amountEgp}, ${input.paymentRef}, 1)
+         ${amount}, ${input.paymentRef}, 1)
       ON CONFLICT ("customer_id", "business_date") DO UPDATE
         SET "consumed_egp" = "daily_allowance"."consumed_egp" + EXCLUDED."consumed_egp",
             "limit_rule_id" = EXCLUDED."limit_rule_id",
             "last_payment_ref" = EXCLUDED."last_payment_ref",
             "row_version" = "daily_allowance"."row_version" + 1
-        WHERE "daily_allowance"."consumed_egp" + EXCLUDED."consumed_egp" <= ${input.limitEgp}
+        WHERE "daily_allowance"."consumed_egp" + EXCLUDED."consumed_egp" <= ${limit}
       RETURNING "consumed_egp"
     `);
 
     return rows.length === 1;
   }
 
-  async release(customerId: string, businessDate: Date, amountEgp: Prisma.Decimal): Promise<void> {
+  async release(
+    customerId: string,
+    businessDate: Date,
+    amountEgp: Prisma.Decimal | string,
+  ): Promise<void> {
+    const amount = typeof amountEgp === 'string' ? new Prisma.Decimal(amountEgp) : amountEgp;
     await this.prisma.$executeRaw(Prisma.sql`
       UPDATE "s4_fraud"."daily_allowance"
-      SET "consumed_egp" = GREATEST("consumed_egp" - ${amountEgp}, 0),
+      SET "consumed_egp" = GREATEST("consumed_egp" - ${amount}, 0),
           "row_version" = "row_version" + 1
       WHERE "customer_id" = ${customerId}::uuid
         AND "business_date" = ${businessDate}::date

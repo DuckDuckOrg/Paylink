@@ -69,7 +69,7 @@ describe('S1-HOOK-01 - TopUpNet callback is verified and handed to S5', () => {
     expect(intake.rows[0].payloadHash).toHaveLength(64);
   });
 
-  it('returns success without a second intake when the provider event id repeats', async () => {
+  it('Hard Case 6 - returns success without a second intake when the provider event id repeats', async () => {
     const { intake, service } = build();
     const headers = { signature: sign('s3cret'), nonce, timestamp };
 

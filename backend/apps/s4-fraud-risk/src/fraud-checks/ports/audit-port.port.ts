@@ -1,5 +1,6 @@
-export class AuditPort {
-  notImplemented(operation: string): never {
-    throw new Error(`${operation} is not implemented`);
-  }
+import type { AuditEntry } from '../repositories/audit-record.repository';
+
+/** Audit boundary used by the fraud pipeline. */
+export abstract class AuditPort {
+  abstract record(entry: AuditEntry): Promise<void>;
 }

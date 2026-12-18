@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { BadRequestException, ConflictException, NotImplementedException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { SettlementFileImporter } from '../../apps/s7-reconciliation/src/reconciliation/workers/settlement-file-importer.worker';
 import { SettlementParserRegistry } from '../../apps/s7-reconciliation/src/reconciliation/settlement-parser-registry.service';
 import { CanonicalCsvSettlementParser } from '../../apps/s7-reconciliation/src/reconciliation/adapters/canonical-csv-settlement-parser.adapter';
@@ -103,10 +103,17 @@ describe('S7 settlement importer', () => {
     expect(result.lines).toHaveLength(2);
   });
 
-  it('refuses a biller format that has no real sample yet', async () => {
+  it('imports a NetCo pipe file through its own parser', async () => {
     const h = build();
-    await expect(h.importer.importFile(file({ billerCode: 'NETCO' }))).rejects.toBeInstanceOf(
-      NotImplementedException,
+    const result = await h.importer.importFile(
+      file({
+        billerCode: 'NETCO',
+        fileName: 'netco-2026-12-03.csv',
+        content: 'payment_ref|amount_egp|status|batch_ref\nPL-1|10.00|SUCCESS|B-1\n',
+      }),
     );
+
+    expect(result.lines).toHaveLength(1);
+    expect(result.lines[0]).toMatchObject({ paymentRef: 'PL-1', outcome: 'SUCCESS' });
   });
 });

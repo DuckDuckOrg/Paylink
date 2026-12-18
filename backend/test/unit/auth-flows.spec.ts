@@ -376,6 +376,28 @@ describe('S1-AUTH-01 - login', () => {
     expect(harness.audit.entries.map((entry) => entry.action)).toContain('OTP_CHALLENGE_LOGIN');
   });
 
+  it('S1-AUTH-01 - echoes the OTP only in development, never in production', async () => {
+    const previous = { nodeEnv: process.env.NODE_ENV, flag: process.env.AUTH_DEV_OTP_ECHO };
+    try {
+      process.env.NODE_ENV = 'development';
+      delete process.env.AUTH_DEV_OTP_ECHO;
+      const dev = await loginAs(build());
+      expect((dev.challenge as { devOtp?: string }).devOtp).toBe(dev.otp);
+
+      process.env.NODE_ENV = 'production';
+      process.env.AUTH_DEV_OTP_ECHO = 'true';
+      const prod = await loginAs(build());
+      expect((prod.challenge as { devOtp?: string }).devOtp).toBeUndefined();
+    } finally {
+      process.env.NODE_ENV = previous.nodeEnv;
+      if (previous.flag === undefined) {
+        delete process.env.AUTH_DEV_OTP_ECHO;
+      } else {
+        process.env.AUTH_DEV_OTP_ECHO = previous.flag;
+      }
+    }
+  });
+
   it('S1-AUTH-01 - bad credentials are one generic 401 whether or not the identity exists', async () => {
     const harness = build();
     harness.accounts.seed(customerAccount());

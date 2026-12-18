@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { FilterResult, PaymentFraudContext } from './domain/fraud-check';
+import { FraudFilter } from './fraud-filter.service';
 import { VelocityCounter } from './ports/velocity-counter.port';
 import { VelocityBlockRepository } from './repositories/velocity-block.repository';
 
@@ -23,11 +25,26 @@ export const VELOCITY_BLOCK_MS = 10 * 60 * 1000;
  * The block is durable in S4; the counter is only a Redis cache.
  */
 @Injectable()
-export class VelocityFilter {
+export class VelocityFilter extends FraudFilter {
   constructor(
     private readonly counter: VelocityCounter,
     private readonly blocks: VelocityBlockRepository,
-  ) {}
+  ) {
+    super();
+  }
+
+  order(): number {
+    return 30;
+  }
+
+  apply(context: PaymentFraudContext): Promise<FilterResult> {
+    return this.check({
+      subjectType: context.subjectType,
+      subjectId: context.subjectId,
+      attemptId: context.paymentRef,
+      at: context.occurredAt,
+    });
+  }
 
   async check(context: VelocityContext): Promise<VelocityDecision> {
     const at = context.at ?? new Date();

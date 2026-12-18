@@ -79,7 +79,7 @@ printf '\n== build ==\n'
 (cd "$BACKEND_DIR" && npm run build)
 
 printf '\n== unit tests ==\n'
-(cd "$BACKEND_DIR" && npm test -- --runInBand)
+(cd "$BACKEND_DIR" && npm test -- --maxWorkers=2)
 
 printf '\n== diagram syntax ==\n'
 if command -v plantuml >/dev/null 2>&1; then

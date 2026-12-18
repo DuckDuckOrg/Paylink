@@ -1,9 +1,12 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { UpgradeTierService } from './upgrade-tier.service';
 
-/** Application class from the approved S-subsystem class diagram. */
+/** Customer-facing entry to the tier upgrade flow; the policy lives in S2. */
 @Injectable()
 export class CustomerService {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+  constructor(private readonly upgrades: UpgradeTierService) {}
+
+  upgradeTier(customerId: string, evidence: string, actorId: string): Promise<unknown> {
+    return this.upgrades.upgrade(customerId, evidence, actorId);
   }
 }

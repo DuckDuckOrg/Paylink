@@ -97,6 +97,23 @@ describe('S7 reconciliation engine', () => {
     expect(h.discrepancies.rows.every((row) => row.status === 'OPEN')).toBe(true);
   });
 
+  it('Hard Case 7 - flags a settlement success for a payment PayLink recorded as FAILED', async () => {
+    const h = build();
+    await h.lines.saveMany(h.record.settlementRecordId, [
+      line({ paymentRef: 'PL-1', outcome: 'SUCCESS', status: 'PAID' }),
+    ]);
+    h.payments.snapshots = [snapshot({ paymentRef: 'PL-1', state: 'FAILED' })];
+
+    await h.engine.reconcile(BUSINESS_DATE, BILLER_ID);
+
+    expect(h.discrepancies.rows).toHaveLength(1);
+    expect(h.discrepancies.rows[0]).toMatchObject({
+      paymentRef: 'PL-1',
+      discrepancyType: 'STALE_SUCCESS',
+      status: 'OPEN',
+    });
+  });
+
   it('is idempotent per settlement record', async () => {
     const h = build();
     await h.lines.saveMany(h.record.settlementRecordId, [line()]);

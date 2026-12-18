@@ -1,9 +1,10 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 
-/** Application class from the approved S-subsystem class diagram. */
+export const MAX_NOTIFICATION_ATTEMPTS = 3;
+
 @Injectable()
 export class RetryHandler {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+  decide(attemptNo: number): 'RETRY' | 'UNDELIVERED' {
+    return attemptNo >= MAX_NOTIFICATION_ATTEMPTS ? 'UNDELIVERED' : 'RETRY';
   }
 }

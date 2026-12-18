@@ -1,9 +1,11 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 
-/** Application class from the approved S-subsystem class diagram. */
+const DELAYS_MS = [30_000, 120_000, 600_000];
+
 @Injectable()
 export class BackoffPolicy {
-  notImplemented(operation: string): never {
-    throw new NotImplementedException(operation);
+  nextDueAt(attemptNo: number, now: Date = new Date()): Date {
+    const delay = DELAYS_MS[Math.min(attemptNo - 1, DELAYS_MS.length - 1)] ?? DELAYS_MS[0];
+    return new Date(now.getTime() + delay);
   }
 }
