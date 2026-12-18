@@ -41,7 +41,9 @@ export class PrismaBillerRepository extends BillerRepository {
   }
 
   findByCode(code: string): Promise<Biller | null> {
-    return this.prisma.biller.findUnique({ where: { code } });
+    return this.prisma.biller.findFirst({
+      where: { code: { equals: code, mode: 'insensitive' } },
+    });
   }
 
   findAll(): Promise<Biller[]> {

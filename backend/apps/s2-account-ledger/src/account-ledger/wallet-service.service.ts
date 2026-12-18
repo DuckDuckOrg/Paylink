@@ -43,18 +43,18 @@ export class WalletService {
   ) {}
 
   async getBalance(walletId: string, actor: ActorContext) {
-    const wallet = await this.wallets.findById(walletId);
+    const wallet = await this.resolveWallet(walletId, actor);
     if (!wallet) throw new NotFoundException('Wallet not found');
     this.authorize(wallet, actor);
 
-    let projection = await this.projections.findByWallet(walletId);
+    let projection = await this.projections.findByWallet(wallet.walletId);
     if (!projection) {
       // The projection is a cache; ledger lines are authoritative. Two
       // concurrent reads can rebuild at once, so a unique loss re-reads.
-      const derived = await this.ledger.getBalances(walletId);
+      const derived = await this.ledger.getBalances(wallet.walletId);
       try {
         projection = await this.projections.create({
-          wallet: { connect: { walletId } },
+          wallet: { connect: { walletId: wallet.walletId } },
           availableEgp: new Prisma.Decimal(derived.availableEgp),
           heldEgp: new Prisma.Decimal(derived.heldEgp),
           sourcePosition: derived.sourcePosition,
@@ -64,7 +64,7 @@ export class WalletService {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
           throw error;
         }
-        projection = await this.projections.findByWallet(walletId);
+        projection = await this.projections.findByWallet(wallet.walletId);
         if (!projection) throw error;
       }
     }
@@ -82,7 +82,7 @@ export class WalletService {
   }
 
   async getHistory(walletId: string, query: WalletHistoryQueryDto, actor: ActorContext) {
-    const wallet = await this.wallets.findById(walletId);
+    const wallet = await this.resolveWallet(walletId, actor);
     if (!wallet) throw new NotFoundException('Wallet not found');
     this.authorize(wallet, actor);
 
@@ -93,7 +93,7 @@ export class WalletService {
     }
 
     const page = await this.ledger.listWalletLines({
-      walletId,
+      walletId: wallet.walletId,
       from,
       to,
       type: query.type,
@@ -113,6 +113,18 @@ export class WalletService {
       })),
       nextCursor: page.nextCursor ? encodeCursor(page.nextCursor) : null,
     };
+  }
+
+  private async resolveWallet(idOrOwner: string, actor: ActorContext): Promise<Wallet | null> {
+    const direct = await this.wallets.findById(idOrOwner);
+    if (direct) return direct;
+    const canLookupByOwner =
+      isSupport(actor) ||
+      (idOrOwner === actor.actorId &&
+        (actor.actorType === 'CUSTOMER' || actor.actorType === 'AGENT'));
+    if (!canLookupByOwner) return null;
+    const owned = await this.wallets.findByOwner(idOrOwner);
+    return owned[0] ?? null;
   }
 
   private authorize(wallet: Wallet, actor: ActorContext): void {

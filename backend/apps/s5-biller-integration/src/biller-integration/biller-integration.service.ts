@@ -56,6 +56,14 @@ export class BillerIntegrationService {
     private readonly resilience: ResilienceGuard,
   ) {}
 
+  async getServiceMetadataById(serviceId: string): Promise<ServiceCatalogMetadata> {
+    const service = await this.services.findById(serviceId);
+    if (!service) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Biller service not found.' });
+    }
+    return this.getServiceMetadata(service.billerId, service.serviceId);
+  }
+
   async getServiceMetadata(billerId: string, serviceId: string): Promise<ServiceCatalogMetadata> {
     const biller = await this.billers.findById(billerId);
     if (!biller) {

@@ -1142,6 +1142,9 @@ export class MemorySagaRepository extends SagaRepository {
   async find(sagaType: string, paymentRef: string) {
     return this.sagas.get(this.key(sagaType, paymentRef)) ?? null;
   }
+  async findById(sagaId: string) {
+    return [...this.sagas.values()].find((row) => row.sagaId === sagaId) ?? null;
+  }
   async setStatus(sagaId: string, status: SagaStatus) {
     this.byId(sagaId).status = status;
   }

@@ -205,6 +205,16 @@ describe('S2-WALLET-03 - getWalletBalance', () => {
     );
   });
 
+  it('S2-WALLET-03 - resolves own wallet when called with own actorId', async () => {
+    const h = build();
+    const ownerId = randomUUID();
+    const wallet = h.wallets.seed({ customerId: ownerId });
+    h.projections.seed(wallet.walletId, '100.00', '0.00');
+
+    const view = await h.service.getBalance(ownerId, customer(ownerId));
+    expect(view).toMatchObject({ walletId: wallet.walletId, availableEgp: '100.00' });
+  });
+
   it('S2-WALLET-03 - a missing projection is rebuilt from the ledger and saved', async () => {
     const h = build();
     const wallet = h.wallets.seed({ customerId: randomUUID() });

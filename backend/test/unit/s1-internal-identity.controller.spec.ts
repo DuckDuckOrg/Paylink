@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { UnauthorizedException } from '@nestjs/common';
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { InternalIdentityController } from '../../apps/s1-access-security/src/auth-rbac/internal-identity.controller';
 
 const BODY = {
@@ -13,7 +13,12 @@ const BODY = {
 const make = () => {
   const auth = { api: { signUpEmail: jest.fn(async () => ({ user: { id: 'u-1' } })) } };
   const prisma = {
-    user: { findUnique: jest.fn(async (): Promise<{ id: string } | null> => null) },
+    user: {
+      findUnique: jest.fn(
+        async (): Promise<{ id: string; provisioningKey?: string | null } | null> => null,
+      ),
+      update: jest.fn(async () => ({})),
+    },
   };
   const config = {
     get: (key: string) => (key === 'internalServiceToken' ? 'internal-token-1234' : undefined),
@@ -48,11 +53,15 @@ describe('S1 internal identity provisioning', () => {
         name: 'Test User',
       },
     });
+    expect(h.prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'u-1' },
+      data: { provisioningKey: 'pk-1' },
+    });
   });
 
   it('replays an existing identity without a second sign-up', async () => {
     const h = make();
-    h.prisma.user.findUnique.mockResolvedValueOnce({ id: 'u-9' });
+    h.prisma.user.findUnique.mockResolvedValueOnce({ id: 'u-9', provisioningKey: 'pk-1' });
     await expect(h.controller.provision(BODY, 'internal-token-1234')).resolves.toEqual({
       actorId: 'u-9',
       status: 'REPLAYED',
@@ -60,10 +69,35 @@ describe('S1 internal identity provisioning', () => {
     expect(h.auth.api.signUpEmail).not.toHaveBeenCalled();
   });
 
-  it('treats a concurrent unique-email race as a replay', async () => {
+  it('rejects a replay with a different provisioning key', async () => {
+    const h = make();
+    h.prisma.user.findUnique.mockResolvedValueOnce({
+      id: 'u-9',
+      provisioningKey: 'pk-original',
+    });
+
+    await expect(h.controller.provision(BODY, 'internal-token-1234')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(h.auth.api.signUpEmail).not.toHaveBeenCalled();
+  });
+
+  it('rejects a replay of a legacy identity with no stored provisioning key', async () => {
+    const h = make();
+    h.prisma.user.findUnique.mockResolvedValueOnce({ id: 'u-legacy' });
+
+    await expect(h.controller.provision(BODY, 'internal-token-1234')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(h.auth.api.signUpEmail).not.toHaveBeenCalled();
+  });
+
+  it('treats a concurrent unique-email race as a replay only with the same key', async () => {
     const h = make();
     h.auth.api.signUpEmail.mockRejectedValueOnce(new Error('unique'));
-    h.prisma.user.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'u-10' });
+    h.prisma.user.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'u-10', provisioningKey: 'pk-1' });
 
     await expect(h.controller.provision(BODY, 'internal-token-1234')).resolves.toEqual({
       actorId: 'u-10',

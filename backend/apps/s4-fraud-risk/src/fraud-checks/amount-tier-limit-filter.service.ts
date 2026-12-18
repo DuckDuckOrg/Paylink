@@ -17,11 +17,17 @@ const DEFAULT_RULES: Record<
   VERIFIED: { min: '5.00', max: '10000.00', singleCap: '10000.00', daily: '30000.00' },
 };
 
-const moneyStr = (value: { toString(): string } | string): string =>
-  Money.from(typeof value === 'string' ? value : value.toString()).amount;
+type MoneyInput = { toString(): string; toFixed?: (n: number) => string } | string;
 
-const toMinor = (value: { toString(): string } | string): bigint =>
-  BigInt(moneyStr(value).replace('.', ''));
+const moneyStr = (value: MoneyInput): string => {
+  if (typeof value === 'string') {
+    return Money.from(value).amount;
+  }
+  return Money.from(typeof value.toFixed === 'function' ? value.toFixed(2) : value.toString())
+    .amount;
+};
+
+const toMinor = (value: MoneyInput): bigint => BigInt(moneyStr(value).replace('.', ''));
 
 export function cairoBusinessDateString(instant: Date): string {
   const parts = new Intl.DateTimeFormat('en-CA', {

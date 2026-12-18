@@ -120,4 +120,43 @@ describe('S4 AmountTierLimitFilter', () => {
     });
     expect(afterRelease.allowed).toBe(true);
   });
+
+  it('S4-LIMIT-01 - handles Decimal-like rule values whose toString omits trailing zeros', async () => {
+    const decimal = (raw: string, fixed: string) => ({
+      toString: () => raw,
+      toFixed: () => fixed,
+    });
+    const limits = {
+      findEffective: jest.fn(async () => ({
+        limitRuleId: 'rule-decimal',
+        verificationTier: 'BASIC',
+        version: 1,
+        minPaymentEgp: decimal('5', '5.00'),
+        maxPaymentEgp: decimal('10000', '10000.00'),
+        singlePaymentCapEgp: decimal('5000', '5000.00'),
+        dailyAllowanceEgp: decimal('5000', '5000.00'),
+        effectiveFrom: new Date('2026-01-01T00:00:00Z'),
+        effectiveTo: null,
+        createdByStaffId: '00000000-0000-4000-8000-000000000000',
+      })),
+      findMaxVersion: jest.fn(async () => 1),
+      create: jest.fn(),
+    };
+    const allowances = {
+      reserve: jest.fn(async () => true),
+      release: jest.fn(async () => undefined),
+    };
+    const filter = new AmountTierLimitFilter(limits as never, allowances as never);
+    const decision = await filter.reserveAndCheck({
+      customerId: CUSTOMER_ID,
+      verificationTier: 'BASIC',
+      amountEgp: '25.00',
+      totalEgp: '25.00',
+      paymentRef: 'PL-DEC-1',
+    });
+    expect(decision.allowed).toBe(true);
+    expect(allowances.reserve).toHaveBeenCalledWith(
+      expect.objectContaining({ limitEgp: '5000.00', amountEgp: '25.00' }),
+    );
+  });
 });

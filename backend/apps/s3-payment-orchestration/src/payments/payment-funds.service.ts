@@ -122,6 +122,7 @@ export class PaymentFundsService {
       execute: async ({ sagaId, step }) => {
         const result = await this.ledger.settleHold(
           this.ledgerCommand(sagaId, step, payment, {
+            amountEgp: payment.amountEgp.toFixed(2),
             feeEgp: payment.feeEgp.toFixed(2),
             commissionEgp: payment.agentId
               ? (

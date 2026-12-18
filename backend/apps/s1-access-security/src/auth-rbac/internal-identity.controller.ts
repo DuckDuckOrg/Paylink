@@ -1,4 +1,12 @@
-import { Body, Controller, Headers, HttpCode, Post, UnauthorizedException } from '@nestjs/common';
+import {
+  Body,
+  ConflictException,
+  Controller,
+  Headers,
+  HttpCode,
+  Post,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { IsIn, IsString, Length, Matches, MaxLength } from 'class-validator';
 import { AuthService } from '@thallesp/nestjs-better-auth';
 import { ConfigService } from '@paylink/platform';
@@ -66,6 +74,9 @@ export class InternalIdentityController {
     const email = `${body.phone}@paylink.local`;
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
+      if (!existing.provisioningKey || existing.provisioningKey !== body.provisioningKey) {
+        throw new ConflictException('Account already exists for this phone number.');
+      }
       return { actorId: existing.id, status: 'REPLAYED' };
     }
 
@@ -77,11 +88,18 @@ export class InternalIdentityController {
       if (!actorId) {
         throw new Error('identity provider returned no user id');
       }
+      await this.prisma.user.update({
+        where: { id: actorId },
+        data: { provisioningKey: body.provisioningKey },
+      });
       return { actorId, status: 'CREATED' };
     } catch (error) {
       // A concurrent first request may have created the same unique email.
       const raced = await this.prisma.user.findUnique({ where: { email } });
       if (raced) {
+        if (!raced.provisioningKey || raced.provisioningKey !== body.provisioningKey) {
+          throw new ConflictException('Account already exists for this phone number.');
+        }
         return { actorId: raced.id, status: 'REPLAYED' };
       }
       throw error;

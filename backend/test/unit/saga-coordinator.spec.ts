@@ -50,6 +50,10 @@ class MemorySagaRepository extends SagaRepository {
     return this.sagas.get(this.key(sagaType, paymentRef)) ?? null;
   }
 
+  async findById(sagaId: string): Promise<SagaRecord | null> {
+    return [...this.sagas.values()].find((candidate) => candidate.sagaId === sagaId) ?? null;
+  }
+
   async setStatus(sagaId: string, status: SagaStatus): Promise<void> {
     this.findOrThrow(sagaId).status = status;
   }

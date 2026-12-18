@@ -61,6 +61,11 @@ class InternalStatusQueryDto {
 export class InternalBillerIntegrationController {
   constructor(private readonly integration: BillerIntegrationService) {}
 
+  @Get('services/:serviceId')
+  getServiceMetadataById(@Param('serviceId') serviceId: string) {
+    return this.integration.getServiceMetadataById(serviceId);
+  }
+
   @Get('billers/:billerId/services/:serviceId')
   getServiceMetadata(@Param('billerId') billerId: string, @Param('serviceId') serviceId: string) {
     return this.integration.getServiceMetadata(billerId, serviceId);

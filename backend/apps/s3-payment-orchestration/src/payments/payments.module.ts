@@ -4,16 +4,14 @@ import { OutboxModule } from '../outbox/outbox.module';
 import { FeesCommissionsModule } from '../fees-commissions/fees-commissions.module';
 import { InfrastructureModule } from '../common/infrastructure.module';
 import { OutboxServiceAdapter } from './adapters/outbox-service.adapter';
-import {
-  UnavailableBillerCatalogAdapter,
-  UnavailableBillerIntegrationAdapter,
-  UnavailableFraudCheckAdapter,
-  UnavailableLedgerAdapter,
-  UnavailableWalletLookupAdapter,
-} from './adapters/fail-closed.adapters';
+import { HttpBillerCatalogAdapter } from './adapters/http-biller-catalog.adapter';
+import { HttpBillerIntegrationAdapter } from './adapters/http-biller-integration.adapter';
+import { HttpFraudCheckAdapter } from './adapters/http-fraud-check.adapter';
+import { HttpLedgerAdapter } from './adapters/http-ledger.adapter';
 import { HttpManualBlockAdapter } from './adapters/http-manual-block.adapter';
 import { HttpRefundResumeAdapter } from './adapters/http-refund-resume.adapter';
 import { HttpVelocityBlockAdapter } from './adapters/http-velocity-block.adapter';
+import { HttpWalletLookupAdapter } from './adapters/http-wallet-lookup.adapter';
 import { BusinessCalendar } from './business-calendar.service';
 import { PaymentActorGuard } from './payment-actor.guard';
 import { PaymentAnalyticsProjector } from './payment-analytics.projector';
@@ -109,11 +107,11 @@ import { RefundRecoveryWorker } from './workers/refund-recovery.worker';
     PaymentBlockPolicy,
     RetryPolicy,
     BusinessCalendar,
-    { provide: BillerCatalogPort, useClass: UnavailableBillerCatalogAdapter },
-    { provide: BillerIntegrationPort, useClass: UnavailableBillerIntegrationAdapter },
-    { provide: FraudCheckPort, useClass: UnavailableFraudCheckAdapter },
-    { provide: LedgerPort, useClass: UnavailableLedgerAdapter },
-    { provide: WalletLookupPort, useClass: UnavailableWalletLookupAdapter },
+    { provide: BillerCatalogPort, useClass: HttpBillerCatalogAdapter },
+    { provide: BillerIntegrationPort, useClass: HttpBillerIntegrationAdapter },
+    { provide: FraudCheckPort, useClass: HttpFraudCheckAdapter },
+    { provide: LedgerPort, useClass: HttpLedgerAdapter },
+    { provide: WalletLookupPort, useClass: HttpWalletLookupAdapter },
     { provide: ResilientHttpClient, useFactory: () => new ResilientHttpClient() },
     { provide: RefundResumePort, useClass: HttpRefundResumeAdapter },
     { provide: ManualBlockPort, useClass: HttpManualBlockAdapter },

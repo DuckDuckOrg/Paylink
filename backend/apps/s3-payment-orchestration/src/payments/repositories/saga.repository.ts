@@ -27,6 +27,7 @@ export abstract class SagaRepository {
     steps: SagaStepDefinition[],
   ): Promise<SagaRecord>;
   abstract find(sagaType: string, paymentRef: string): Promise<SagaRecord | null>;
+  abstract findById(sagaId: string): Promise<SagaRecord | null>;
   abstract setStatus(sagaId: string, status: SagaStatus): Promise<void>;
   abstract startStep(sagaId: string, step: string): Promise<void>;
   abstract completeStep(sagaId: string, step: string): Promise<void>;
@@ -82,6 +83,13 @@ export class PrismaSagaRepository extends SagaRepository {
   async find(sagaType: string, paymentRef: string): Promise<SagaRecord | null> {
     return this.prisma.sagaInstance.findUnique({
       where: { sagaType_paymentRef: { sagaType, paymentRef } },
+      include: { steps: { select: { step: true, status: true } } },
+    });
+  }
+
+  async findById(sagaId: string): Promise<SagaRecord | null> {
+    return this.prisma.sagaInstance.findUnique({
+      where: { sagaId },
       include: { steps: { select: { step: true, status: true } } },
     });
   }

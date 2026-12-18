@@ -1,27 +1,35 @@
+import type { Principal } from './types';
+
 const TOKEN_KEY = 'paylink.token';
+const REFRESH_KEY = 'paylink.refresh';
 const PRINCIPAL_KEY = 'paylink.principal';
 
-export interface Principal {
-  actorId: string;
-  actorType: 'CUSTOMER' | 'AGENT' | 'STAFF' | 'SYSTEM';
-  role?: string | null;
-  sessionId?: string;
-  accountStatus?: string;
-}
-
 export const getToken = (): string | null => localStorage.getItem(TOKEN_KEY);
+export const getRefreshToken = (): string | null => localStorage.getItem(REFRESH_KEY);
 
-export const setToken = (token: string | null): void => {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
+export const setTokens = (accessToken: string | null, refreshToken?: string | null): void => {
+  if (accessToken) {
+    localStorage.setItem(TOKEN_KEY, accessToken);
   } else {
     localStorage.removeItem(TOKEN_KEY);
+  }
+  if (refreshToken !== undefined) {
+    if (refreshToken) {
+      localStorage.setItem(REFRESH_KEY, refreshToken);
+    } else {
+      localStorage.removeItem(REFRESH_KEY);
+    }
   }
 };
 
 export const getPrincipal = (): Principal | null => {
   const raw = localStorage.getItem(PRINCIPAL_KEY);
-  return raw ? (JSON.parse(raw) as Principal) : null;
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as Principal;
+  } catch {
+    return null;
+  }
 };
 
 export const setPrincipal = (principal: Principal | null): void => {
@@ -33,16 +41,44 @@ export const setPrincipal = (principal: Principal | null): void => {
 };
 
 export const clearAuth = (): void => {
-  setToken(null);
+  setTokens(null, null);
   setPrincipal(null);
 };
 
+export interface ProblemDetails {
+  status?: number;
+  title?: string;
+  code?: string;
+  detail?: string;
+  message?: string | string[];
+  errors?: Array<{ field?: string; reason?: string }>;
+  requestId?: string;
+}
+
 export class ApiError extends Error {
+  readonly code?: string;
+  readonly detail: string;
+
   constructor(
     readonly status: number,
     readonly body: unknown,
   ) {
-    super(`HTTP ${status}`);
+    const problem = (body && typeof body === 'object' ? body : {}) as ProblemDetails;
+    const msgList = Array.isArray(problem.message) ? problem.message.join('; ') : problem.message;
+    const fieldErrors = Array.isArray(problem.errors)
+      ? problem.errors
+          .map((e) => [e.field, e.reason].filter(Boolean).join(': '))
+          .filter(Boolean)
+          .join('; ')
+      : '';
+    const detail =
+      [problem.detail || msgList || problem.title || `HTTP ${status}`, fieldErrors]
+        .filter(Boolean)
+        .join(' — ') || `HTTP ${status}`;
+
+    super(detail);
+    this.code = problem.code;
+    this.detail = detail;
   }
 }
 
@@ -57,14 +93,29 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
     },
   });
   const text = await response.text();
-  const body: unknown = text ? JSON.parse(text) : null;
-  if (!response.ok) {
-    if (response.status === 401 && token) {
-      clearAuth();
+  let body: unknown = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
     }
+  }
+  if (!response.ok) {
     throw new ApiError(response.status, body);
   }
   return body as T;
+}
+
+export function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') {
+      search.set(key, String(value));
+    }
+  }
+  const qs = search.toString();
+  return qs ? `?${qs}` : '';
 }
 
 export const idempotencyKey = (): string => crypto.randomUUID();

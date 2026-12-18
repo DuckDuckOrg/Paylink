@@ -55,7 +55,7 @@ const electro = createServer(async (req, res) => {
     await sleep(Number(field(body.fields, 'forceDelayMs') ?? 0));
     const meter = field(body.fields, 'meter') ?? field(body.fields, 'meterNo') ?? 'M-OK-350';
     if (meter === 'M-INVALID') return json(res, 422, { reason: 'INVALID_METER' });
-    if (field(body.fields, 'forceOutcome') === 'ERROR') {
+    if (field(body.fields, 'forceOutcome') === 'INQUIRY_ERROR') {
       return json(res, 502, { reason: 'BILLER_DOWN' });
     }
     return json(res, 200, { amountEgp: '350.00', currency: 'EGP' });

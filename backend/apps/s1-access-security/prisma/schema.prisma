@@ -34,6 +34,9 @@ model User {
   banReason        String?
   banExpires       DateTime?
   twoFactorEnabled Boolean?  @default(false)
+  /// Keyed provisioning key from the S2 registration saga. Stored on the
+  /// identity so a replay with a different payload cannot silently reuse it.
+  provisioningKey String?   @map("provisioning_key") @db.VarChar(200)
 
   sessions   Session[]
   accounts   Account[]
