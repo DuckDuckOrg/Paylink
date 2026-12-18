@@ -31,6 +31,32 @@ Sensitive writes also need step-up:
 
 `GET /auth/me` is safe at any point after step 3.
 
+### First user
+
+Register through S2; the real provisioning adapter creates the Better Auth
+identity in S1:
+
+```bash
+curl -sS -X POST http://localhost:3000/api/v1/customers \
+  -H 'content-type: application/json' \
+  -d '{"phone":"01412509748","password":"password123","fullName":"Test User","nationalId":"92416976567001"}'
+```
+
+The login identity is the phone-derived email: `01412509748@paylink.local`.
+S2 needs `S1_URL` (or the platform service URL) and the shared
+`INTERNAL_SERVICE_TOKEN` for this call.
+
+In development the OTP is not logged by S6 (by design) and is hashed in the
+database. Read the last delivered OTP from S1's outbox payload:
+
+```sql
+select payload from s1_access.outbox_event
+where event_type = 'auth.otp.requested'
+order by occurred_at desc limit 1;
+```
+
+The `otp` field is in that JSON. It is valid for 5 minutes and 5 attempts.
+
 ## 2. Wallet
 
 1. `GET /wallets/{walletId}` -> available and held balance.
