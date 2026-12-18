@@ -16,6 +16,7 @@ describe('S5 biller adapters v1 over HTTP', () => {
   let server: Server;
   let baseUrl: string;
   let mode: 'ok' | 'refuse' | 'timeout' | 'fault' = 'ok';
+  const v2Bodies: string[] = [];
 
   beforeAll(async () => {
     server = createServer(async (req, res) => {
@@ -88,6 +89,7 @@ describe('S5 biller adapters v1 over HTTP', () => {
         return;
       }
       if (url.startsWith('/electro-v2/api/v2/')) {
+        v2Bodies.push(body);
         const timestamp = String(req.headers['x-electro-timestamp'] ?? '');
         const signature = String(req.headers['x-electro-signature'] ?? '');
         const expected =
@@ -128,6 +130,7 @@ describe('S5 biller adapters v1 over HTTP', () => {
 
   beforeEach(() => {
     mode = 'ok';
+    v2Bodies.length = 0;
   });
 
   const makeFactory = () => {
@@ -280,7 +283,7 @@ describe('S5 biller adapters v1 over HTTP', () => {
     await expect(
       adapter.pay(ctx, {
         paymentRef: 'PL-V2',
-        amountEgp: '350.00',
+        amountEgp: '350.50',
         fields: [{ fieldName: 'meter', value: 'M-1' }],
       }),
     ).resolves.toEqual({ outcome: 'SUCCESS', externalReference: 'ELC-V2-1' });
@@ -288,6 +291,33 @@ describe('S5 biller adapters v1 over HTTP', () => {
       outcome: 'SUCCESS',
       externalReference: 'ELC-V2-1',
     });
+
+    // Canonical field names are translated and EGP becomes integer piasters
+    // inside the adapter only.
+    const inquiry = JSON.parse(v2Bodies[0]!) as { billFields: unknown };
+    expect(inquiry.billFields).toEqual([{ meter_no: 'M-1' }]);
+    const pay = JSON.parse(v2Bodies[1]!) as { amountPiasters: number; billFields: unknown };
+    expect(pay.amountPiasters).toBe(35050);
+    expect(pay.billFields).toEqual([{ meter_no: 'M-1' }]);
+  });
+
+  it('ElectroCo v2 fails closed when the signing secret is missing', async () => {
+    const config = {
+      get: (key: string) => {
+        if (key === 'ELECTROCO_URL') return `${baseUrl}/electro-v2`;
+        if (key === 'ELECTROCO_API_VERSION') return 'v2';
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    const adapter = new ElectroCoAdapter(new HttpBillerClient(), config);
+    const ctx = { billerId: 'b-e', billerCode: 'ELECTROCO', serviceCode: 'ELEC', timeoutMs: 500 };
+
+    await expect(
+      adapter.inquire(ctx, [{ fieldName: 'meter', value: 'M-1' }]),
+    ).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(v2Bodies).toHaveLength(0);
   });
 
   it('ResilienceGuard isolates a failing biller without tripping other billers', async () => {

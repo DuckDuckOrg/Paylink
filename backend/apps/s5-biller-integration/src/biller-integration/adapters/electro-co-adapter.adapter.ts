@@ -1,4 +1,9 @@
-import { BadGatewayException, Injectable, UnprocessableEntityException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  Injectable,
+  ServiceUnavailableException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { createHmac } from 'node:crypto';
 import { ConfigService, Money } from '@paylink/platform';
 import {
@@ -153,6 +158,21 @@ export class ElectroCoAdapter extends BillerAdapter {
   // ElectroCo API v2: renamed fields, piasters on the wire, signed requests.
   // Only this adapter knows the encoding; the domain keeps EGP.
 
+  /**
+   * Canonical field name -> ElectroCo v2 wire name. Unknown names pass through:
+   * the catalog can add a field before this map is updated, and a wrong guess
+   * is worse than the original name. Update when ElectroCo publishes the list.
+   */
+  private static readonly V2_FIELD_NAMES: Record<string, string> = {
+    meterNumber: 'meter_no',
+    meter: 'meter_no',
+    accountNumber: 'account_id',
+    account: 'account_id',
+    customerName: 'customer_name',
+    phoneNumber: 'phone_no',
+    phone: 'phone_no',
+  };
+
   private isV2(): boolean {
     return (
       (this.config.get<string>('ELECTROCO_API_VERSION') ??
@@ -161,19 +181,40 @@ export class ElectroCoAdapter extends BillerAdapter {
     );
   }
 
+  private toV2Fields(fields: BillerFieldInput[]): Array<Record<string, string>> {
+    return fields.map((field) => ({
+      [ElectroCoAdapter.V2_FIELD_NAMES[field.fieldName] ?? field.fieldName]: field.value,
+    }));
+  }
+
+  /** EGP string -> integer piasters with string math; never a float rounding. */
   private toPiasters(egp: string): number {
-    return Math.round(Number(Money.from(egp).amount) * 100);
+    const [whole, fraction] = Money.from(egp).amount.split('.');
+    const minor = BigInt(whole!) * 100n + BigInt(fraction!);
+    if (minor > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_AMOUNT',
+        message: 'ElectroCo v2 amount is too large.',
+      });
+    }
+    return Number(minor);
   }
 
   private fromPiasters(piasters: unknown): string {
-    const value = Number(piasters);
-    if (!Number.isFinite(value) || value < 0) {
+    const text =
+      typeof piasters === 'number' && Number.isSafeInteger(piasters)
+        ? String(piasters)
+        : typeof piasters === 'string'
+          ? piasters
+          : '';
+    if (!/^\d+$/.test(text)) {
       throw new BadGatewayException({
         code: 'BILLER_UNAVAILABLE',
         message: 'ElectroCo v2 returned an invalid amount.',
       });
     }
-    return Money.from((value / 100).toFixed(2)).amount;
+    const minor = BigInt(text);
+    return Money.from(`${minor / 100n}.${String(minor % 100n).padStart(2, '0')}`).amount;
   }
 
   private signedHeaders(body: string): Record<string, string> {
@@ -182,6 +223,12 @@ export class ElectroCoAdapter extends BillerAdapter {
       this.config.get<string>('ELECTROCO_SIGNING_SECRET') ??
       process.env.ELECTROCO_SIGNING_SECRET ??
       '';
+    if (!secret) {
+      throw new ServiceUnavailableException({
+        code: 'ELECTROCO_SIGNING_SECRET_MISSING',
+        message: 'ElectroCo v2 signing secret is not configured.',
+      });
+    }
     const signature = createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');
     return {
       'content-type': 'application/json',
@@ -194,7 +241,10 @@ export class ElectroCoAdapter extends BillerAdapter {
     context: BillerAdapterContext,
     fields: BillerFieldInput[],
   ): Promise<BillerInquiryResult> {
-    const body = JSON.stringify({ service: context.serviceCode, billFields: fields });
+    const body = JSON.stringify({
+      service: context.serviceCode,
+      billFields: this.toV2Fields(fields),
+    });
     const response = await this.http.request(`${this.baseUrl()}/api/v2/inquiries`, {
       method: 'POST',
       headers: this.signedHeaders(body),
@@ -225,7 +275,7 @@ export class ElectroCoAdapter extends BillerAdapter {
       paymentReference: command.paymentRef,
       service: context.serviceCode,
       amountPiasters: this.toPiasters(command.amountEgp),
-      billFields: command.fields,
+      billFields: this.toV2Fields(command.fields),
     });
     try {
       const response = await this.http.request(`${this.baseUrl()}/api/v2/payments`, {
