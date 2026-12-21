@@ -29,7 +29,7 @@
     "@nestjs/config": "^12.1.1",
     "@nestjs/core": "^12.6.3",
     "@types/express": "^5.0.0",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.12",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "dotenv": "^16.4.7",
