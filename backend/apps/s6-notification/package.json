@@ -17,7 +17,7 @@
   "dependencies": {
     "@nestjs/common": "^12.6.3",
     "@nestjs/config": "^12.1.1",
-    "@nestjs/core": "^12.6.3",
+    "@nestjs/core": "^12.7.3",
     "@nestjs/outbox": "1.0.0",
     "@nestjs/platform-express": "^12.6.3",
     "@paylink/platform": "file:../../platform",
