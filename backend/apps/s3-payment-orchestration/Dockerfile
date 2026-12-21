@@ -35,7 +35,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=shared \
 COPY --from=build /app/apps/s3-payment-orchestration/node_modules/.prisma ./apps/s3-payment-orchestration/node_modules/.prisma
 COPY --from=build /app/apps/s3-payment-orchestration/node_modules/@prisma/client ./apps/s3-payment-orchestration/node_modules/@prisma/client
 
-FROM alpine:3.24.2 AS runtime
+FROM alpine:3.25.1 AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 RUN apk add --no-cache openssl tini libstdc++ libgcc \
